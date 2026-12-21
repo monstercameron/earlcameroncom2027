@@ -1,0 +1,70 @@
+# earlcameron.com: one container serving HTTP/1.1, HTTP/2 and HTTP/3.
+#
+#   docker compose up -d --build        (or: podman compose up -d --build)
+#   docker compose kill -s HUP site     reload the TLS certificate
+#   docker compose logs -f site         JSON logs, one line per request
+#
+# Certificates, set in .env (see .env.example):
+#   - default: Let's Encrypt for ACME_DOMAINS, kept in the acme volume. Needs
+#     DNS for every name pointing here and port 443 or 80 reachable.
+#   - TLS_CERT_FILE / TLS_KEY_FILE: your own files (mount them; reloaded on
+#     change or SIGHUP). They must be readable by uid 65532.
+#   - TLS_SELF_SIGNED=1 with ACME_DOMAINS empty: a throwaway local cert.
+#
+# HTTP/3 (QUIC) wants larger UDP buffers than most hosts allow. On the host:
+#   sysctl -w net.core.rmem_max=7500000 net.core.wmem_max=7500000
+# Without that quic-go logs a warning and still works. If UDP 443 is not
+# reachable at all, the server keeps serving HTTP/1.1 and HTTP/2 and stops
+# advertising HTTP/3.
+services:
+  site:
+    build: .
+    image: ${IMAGE:-earlcameron:latest}
+    restart: unless-stopped
+    ports:
+      - "80:8080/tcp"     # redirects to HTTPS; health probes
+      - "443:8443/tcp"    # HTTP/1.1 and HTTP/2
+      - "443:8443/udp"    # HTTP/3
+    environment:
+      ACME_DOMAINS: ${ACME_DOMAINS-earlcameron.com,www.earlcameron.com}
+      ACME_EMAIL: ${ACME_EMAIL:-}       # expiry notices from Let's Encrypt (optional)
+      TLS_CERT_FILE: ${TLS_CERT_FILE:-}
+      TLS_KEY_FILE: ${TLS_KEY_FILE:-}
+      TLS_SELF_SIGNED: ${TLS_SELF_SIGNED:-0}
+      TLS_HOSTS: ${TLS_HOSTS:-localhost,127.0.0.1}
+      ALT_SVC_PORT: "443"               # the public UDP port browsers should use
+      DRAIN_DELAY: "5s"                 # keep serving after readiness drops
+      DRAIN_TIMEOUT: "25s"              # then cut what is left; under stop_grace_period
+      MAX_INFLIGHT: "256"               # pages rendering at once
+      QUEUE_TIMEOUT: "2s"               # wait for a slot, then 503 + Retry-After
+      LOG_LEVEL: "info"
+      # GOMEMLIMIT defaults to 90% of the memory limit below.
+    volumes:
+      - acme:/acme
+      - data:/data                       # blog posts and pictures: back this up
+      # - /etc/ssl/earlcameron:/certs:ro   # with TLS_CERT_FILE=/certs/fullchain.pem
+    stop_signal: SIGTERM
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "/server", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+          cpus: "2"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  acme:
+  data:

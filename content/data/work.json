@@ -1,0 +1,78 @@
+[
+ {
+  "r": "GoWebFrameWerks",
+  "name": "GoWebFrameWerks",
+  "href": "https://github.com/monstercameron/GoWebFrameWerks",
+  "what": "A full-stack Go web framework that compiles to WebAssembly, with fine-grained reactivity, typed HTML and typed RPC. Comes with a widget library and a server layer.",
+  "also": [
+   "GoWebFrameWidgets",
+   "GoWebFrameWire"
+  ],
+  "status": [
+   "exp",
+   "Experimental",
+   "v1.19, released this week"
+  ],
+  "role": "support",
+  "note": "This page is built with it."
+ },
+ {
+  "r": "CashFlux",
+  "name": "CashFlux",
+  "href": "https://monstercameron.github.io/CashFlux/",
+  "what": "A local-first household budgeting suite: 50 routes, live charts, a rules engine and an AI assistant, all in Go compiled to WebAssembly.",
+  "status": [
+   "live",
+   "Live demo",
+   "sample data, no sign-in"
+  ],
+  "role": "hero",
+  "code": "https://github.com/monstercameron/CashFlux"
+ },
+ {
+  "r": "ArticleFlux",
+  "name": "ArticleFlux",
+  "href": "https://feed.earlcameron.com/home",
+  "what": "A self-hosted feed reader written entirely in Go, with full-text search, text-to-speech and multiple users.",
+  "status": [
+   "live",
+   "Live",
+   "feed.earlcameron.com"
+  ],
+  "role": "support"
+ },
+ {
+  "r": "CodeFlux",
+  "name": "CodeFlux",
+  "href": "https://github.com/monstercameron/CodeFlux",
+  "what": "An experimental coding agent that assembles programs from small verified pieces instead of writing whole files.",
+  "status": [
+   "exp",
+   "Research",
+   "Open source"
+  ],
+  "role": "support"
+ },
+ {
+  "r": "SchemaFlux",
+  "name": "SchemaFlux",
+  "href": "https://github.com/monstercameron/SchemaFlux",
+  "what": "Typed LLM operations for Go: fluent builders over one execution path, with structured output you can rely on.",
+  "status": [
+   "",
+   "Library",
+   "Open source"
+  ]
+ },
+ {
+  "r": "SemanticScript",
+  "name": "SemanticScript",
+  "href": "https://github.com/monstercameron/SemanticScript",
+  "what": "A programming language designed for agents to write and people to audit, with its own toolchain.",
+  "status": [
+   "exp",
+   "Research",
+   "Open source"
+  ]
+ }
+]

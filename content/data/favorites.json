@@ -1,0 +1,350 @@
+[
+ {
+  "r": "EnglishScript",
+  "lang": "Python, compiled to WebAssembly",
+  "note": "A language where ambiguity is a compile error. Coding agents made the idea testable: I can describe a rule in English and have it held to one meaning.",
+  "tagline": "A programming language made of English sentences. The compiler accepts a sentence only if it has exactly one meaning, and says what is unclear when it doesn't.",
+  "demo_url": "https://monstercameron.github.io/EnglishScript/playground.html",
+  "stack": [
+   "Python, no dependencies",
+   "Pyodide (WebAssembly)",
+   "Lean 4 for proofs"
+  ],
+  "how_it_works": [
+   "Every noun, adjective and verb must be defined before it is used.",
+   "\"It\" and \"its\" are allowed only when exactly one thing is in view; \"the dragon\" must point at one dragon.",
+   "\"A and B or C\" is refused until brackets say which reading is meant. Money, numbers and percentages do not mix.",
+   "\"For example, ...\" sentences are tests that run with the program. \"In every case, ...\" is a promise proved before it runs.",
+   "The playground runs the same compiler in the browser, underlines what it cannot read and offers the correction."
+  ],
+  "interesting": [
+   "There is no AI in the compiler. The same program always means the same thing.",
+   "Pokémon Red, from Pallet Town to the Boulder Badge, is written in EnglishScript and plays in the browser.",
+   "Promises the built-in prover cannot settle are handed to Lean 4.",
+   "The site lists 42 concerns about the design, each measured against the compiler and given a verdict."
+  ],
+  "status": "Version 1.13. The playground and the Pokémon campaign run in the browser. Each release notes its open issues in the changelog.",
+  "created": "2023-06-22",
+  "stars": 0,
+  "image": {
+   "alt": "The EnglishScript playground: run, explain, check, prove and mount buttons above a program written as English sentences about dragons, treasure and tax",
+   "caption": "The playground. The program is the English; the compiler checks it has one meaning."
+  }
+ },
+ {
+  "r": "AnimeFluxStudio",
+  "name": "AnimeFlux Studio",
+  "code": "https://github.com/monstercameron/AnimeFluxStudio",
+  "lang": "TypeScript",
+  "note": "I like that a whole episode lives in one SQLite database, so I can block a shot by hand and then have an agent cut and mix it through the same data. Watching two rigs fence on the 3D stage before paying for a single render is the fun part.",
+  "tagline": "A local studio for directing anime episodes with AI video models: write the script, block every shot in 3D, generate the takes, then cut and master the episode.",
+  "demo_url": "https://monstercameron.github.io/AnimeFluxStudio/",
+  "stack": [
+   "React",
+   "Three.js",
+   "SQLite (node:sqlite)",
+   "FFmpeg",
+   "MCP server"
+  ],
+  "how_it_works": [
+   "Episodes, scenes, cast, scripts and world-bible entries live in one SQLite database, through the node:sqlite module built into Node 22.13 and later.",
+   "Shots are blocked on a Three.js stage with posable rigs, inverse kinematics for hands and feet, collision checks, props and camera cuts.",
+   "A pinned style keyframe and first frames repainted as 2D cels go to a video model (Meta Muse Video 2, Kling, Seedance or a local MiniMax H3) along with the voices and the 3D pre-vis.",
+   "Each generated take is checked for script fidelity against a speech-to-text transcript, style drift, frozen tails, black spans and loudness before it is accepted.",
+   "The built-in editor cuts, grades and mixes the episode on four audio buses with FFmpeg, then exports MP4 in stereo or 5.1 with chapters and soft subtitles."
+  ],
+  "interesting": [
+   "An MCP server exposes 249 tools in 41 modules, so an AI agent works on the same database as the page, and its changes show up in the open studio within seconds.",
+   "The rig has 17 bones, from the hips to each ankle, with five proportion presets: shonen, seinen, shojo, chibi and child.",
+   "The GitHub Pages demo is the studio itself reading a snapshot instead of a server, so you can pose rigs and move clips, but nothing is saved, sent or generated.",
+   "Files an agent can upload are limited to the assets/ and exports/ folders, so an agent that has read untrusted text cannot be steered into sending other files from the disk."
+  ],
+  "status": "Version 0.1.0 with a read-only live demo. Built and tested on Windows only, and the README says to expect rough edges.",
+  "created": "2026-12-08",
+  "stars": 0,
+  "image": {
+   "alt": "The AnimeFlux Screening page in the live demo: two low-poly samurai rigs face each other with katanas beside a red torii gate at night, with playback controls and a two-actor timesheet below.",
+   "caption": "The Screening page of the live demo, blocking cut 1 of 21, \"Two guards in the rain\", on the 3D stage."
+  }
+ },
+ {
+  "r": "DungeonFlux",
+  "code": "https://github.com/dungeonfluxgame/dungeonfluxGame",
+  "lang": "Rust",
+  "note": "It started as my ShellHacks 2026 build and kept growing. I like that the AI tells the story but never gets to touch the dice.",
+  "tagline": "An AI dungeon master for a living-room table: the adventure plays on a shared TV, each player joins from a phone, and a Rust rules engine decides every roll.",
+  "demo_url": "https://dungeonfluxdnd.com",
+  "stack": [
+   "Rust",
+   "Rust compiled to WebAssembly",
+   "gRPC over WebSocket",
+   "PostgreSQL",
+   "Lua"
+  ],
+  "how_it_works": [
+   "The shared screen shows a room code and a QR code, and players join by scanning it on their phones, with no app to install.",
+   "A Rust server owns the game state, the dice and the rules, which follow the D&D SRD 5.2.1.",
+   "The AI only narrates outcomes the rules engine and story directors have already decided, and the server strips private information before it builds each player's view.",
+   "The TV and phone screens are Rust compiled to WebAssembly, and they talk to the server with generated protobuf RPC over one binary WebSocket.",
+   "One session owner handles decisions in order, and PostgreSQL commits game state and planned AI and media work together."
+  ],
+  "interesting": [
+   "The Rust workspace has 55 crates under crates/, each keeping its internals private behind a small typed boundary.",
+   "A separate battle server runs 3D Gaussian-splat combat, including a 5-wave gauntlet, with battle rules written as server-only Lua scripts.",
+   "The design requires that replaying a saved game never calls a model or pays for the same generation twice.",
+   "Both game servers expose an MCP endpoint for switching runtime toggles and querying live logs."
+  ],
+  "status": "Active development. A local game is playable end to end on a development machine; hosted accounts and billing are in test mode and not deployed.",
+  "created": "2026-09-30",
+  "stars": 1,
+  "image": {
+   "alt": "DungeonFlux homepage: three adventurers in a candlelit harbor tavern behind the headline 'Tonight, nobody has to be the Game Master.'",
+   "caption": "The DungeonFlux homepage, ahead of the early-access pilot."
+  }
+ },
+ {
+  "r": "LatentSpaceBrowser",
+  "name": "LatentSpace",
+  "code": "https://github.com/monstercameron/LatentSpaceBrowser",
+  "lang": "JavaScript",
+  "note": "I wanted to see what browsing feels like when a language model is the web server and every link is a new request. Showing the dollar cost of each page keeps the curiosity honest.",
+  "tagline": "A generative encyclopedia in the browser. A language model writes each page when you ask for it, and every link opens a page that did not exist until you clicked.",
+  "demo_url": "https://monstercameron.github.io/LatentSpaceBrowser/",
+  "stack": [
+   "React and Vite",
+   "A2UI on Astryx components",
+   "Cerebras and OpenAI chat APIs",
+   "GitHub Pages"
+  ],
+  "how_it_works": [
+   "The page model, Qwen 3.8 27B on Cerebras by default, streams the article in a compact line format that the app expands into A2UI components as it arrives.",
+   "A second call reads every block and names the terms worth a page, and the app turns them into links without the model retyping the page.",
+   "The path you took to reach a topic is sent with each request, shown above the page and kept in the URL, so the same topic can read differently depending on how you got there.",
+   "Every page carries a receipt of tokens, time and dollars for each pass, the header keeps a running total, and an optional budget stops the spending.",
+   "The site is static, and the API key stays in the browser and goes only to the model provider."
+  ],
+  "interesting": [
+   "Taking styling out of the model's output cut a typical long article from about 8,200 output tokens to about 1,500 to 2,000.",
+   "On ten test pages, the refined link prompt covered 73% (GPT OSS) or 77% (Qwen) of the terms a judge picked as worth a page, up from 57% for the first strategy.",
+   "A page at the default Standard depth costs about $0.007 in all, and a Short page about a quarter of that.",
+   "The app registers 10 WebMCP tools, such as search, open_link and read_page, so an agent in a supporting browser can use it the way a reader does."
+  ],
+  "status": "Version 2.0.0 is live on GitHub Pages and needs your own Cerebras API key to write pages. The README calls it a research prototype.",
+  "created": "2025-11-27",
+  "stars": 5,
+  "image": {
+   "alt": "The LatentSpace start page on a warm paper background: a Trail panel on the left, the headline \"Every page is written the moment you ask for it\", and a prompt to add a Cerebras API key.",
+   "caption": "The live start page before a key is added. Pages are only written once you bring your own Cerebras key."
+  }
+ },
+ {
+  "r": "WASIBrowser",
+  "code": "https://github.com/monstercameron/WASIBrowser",
+  "lang": "Rust, C and Go",
+  "note": "I wanted to see what a browser looks like with no JavaScript in it at all. Getting a React-style component layer working in plain C convinced me any language could have its own way to build pages.",
+  "tagline": "A research browser where any language compiles to WebAssembly and drives the page through a small binary DOM interface, with no JavaScript engine anywhere.",
+  "demo_url": "",
+  "stack": [
+   "Rust",
+   "wasmtime",
+   "Blitz (Stylo, Taffy, Vello)",
+   "C, Go and Rust guests",
+   "Go RPC server"
+  ],
+  "how_it_works": [
+   "A Rust renderer runs wasmtime in the same process as the Blitz engine, so a guest's DOM write is a function call, not a message to another process.",
+   "Guests send writes as batches of fixed 16-byte op records plus a string heap, with tag, attribute and style names sent as 32-bit numbers instead of strings.",
+   "The host writes input events as 40-byte records into a buffer the guest registered once, and layout reads arrive as per-frame observations rather than synchronous calls.",
+   "Fetch and RPC calls return a request ID, and the reply arrives later as an event, so the guest never needs sockets or threads.",
+   "An app manifest lists the services and origins a guest may call; the host signs every RPC with ed25519 and rejects undeclared calls before any network traffic."
+  ],
+  "interesting": [
+   "Moving 55,002 operations from guest to engine takes 1.6 ms, about 29 ns per op, and a full click round trip takes 25 µs.",
+   "The same todo app built in Go, Rust and C produces byte-identical wire traffic, with wasm sizes of 2,680 KB, 98 KB and 16 KB.",
+   "One C header, gwbc.h, adds components, hooks and a keyed reconciler, and the 10-component task dashboard built with it is about 66 KB of wasm.",
+   "Each guest call runs under a CPU deadline and a 512 MiB memory cap, and a guest's styles are rewritten so they can't touch the browser's own toolbar."
+  ],
+  "status": "Research prototype. The renderer, three language bindings and an RPC storefront demo run on a development machine; the native QUIC transport and bundle verification are not built yet.",
+  "created": "2026-07-06",
+  "stars": 0,
+  "image": {
+   "alt": "Dark table from the repo's language comparison doc showing wasm sizes of 2,680 KB for Go, 98 KB for Rust and 16 KB for C, with identical wire traffic for all three",
+   "caption": "The same todo app measured in Go, Rust and C."
+  }
+ },
+ {
+  "r": "mailcraft-plus-plus",
+  "name": "MailCraft++",
+  "code": "https://github.com/monstercameron/mailcraft-plus-plus",
+  "lang": "Rust, Go and WebAssembly",
+  "note": "I wanted one Gmail inbox I host myself, where AI sorts and summarizes mail but never touches the originals in Gmail. The table that lists exactly what each model gets to see is the part I care about most.",
+  "tagline": "A self-hosted, single-user Gmail client built as a fork of the open-source MailCraft mail engine, with AI filing, summaries and reply help that can all be switched off.",
+  "demo_url": "",
+  "stack": [
+   "Rust compiled to WebAssembly",
+   "Go relay",
+   "Encrypted SQLite",
+   "Gmail IMAP and SMTP",
+   "Docker Compose"
+  ],
+  "how_it_works": [
+   "The MailCraft Rust mail engine runs in the browser as WebAssembly, and a small Go relay handles the Gmail connection, storage and model traffic, so provider keys stay on the server.",
+   "The relay checks Gmail about every five minutes, encrypts cached message data with AES-256-GCM before writing it to SQLite, and pushes changes to the open app over a WebSocket.",
+   "TypeSafe Jev scores each message against categories the owner describes in plain words, every category at 75% or above applies, and the first matching MailCraft rule picks the folder.",
+   "Before an excerpt goes to a model, the client masks common addresses, links, long number runs and credential patterns, and shows a preview of what will be sent.",
+   "Filing only changes the view in Personal Mail: Gmail keeps the originals, and Jev cannot create labels, archive or delete mail there."
+  ],
+  "interesting": [
+   "The browser loads up to 200 Inbox positions per page and fetches bodies on demand, while the relay keeps a separate 1 GB attachment cache.",
+   "Mail that Jev scores between 80% and 98% likely junk goes to GPT-6 Luna for a second opinion, and Luna decides without seeing Jev's score.",
+   "Up to ten Jev requests run at once, each with a 30-second timeout, and failed jobs retry after 3, 9 and 27 seconds, backing off to a 15-minute interval.",
+   "In a live check with two invented emails, a confirmed flight booking scored 96% for a Travel category and a fare promotion scored 10%."
+  ],
+  "status": "Released v0.21.0, with a companion Android app in a separate repository. One owner and one editing tab at a time, and no hosted demo.",
+  "created": "2026-12-15",
+  "stars": 0,
+  "image": {
+   "alt": "The Personal Mail web client in dark mode: a folder list, an inbox with a Reminder Tomorrow row, and a reading pane where a saved two-line summary sits above the original message with an Add to calendar link.",
+   "caption": "The desktop web client with fictional mail: the saved summary of a revised vendor quote sits above the original, with the deadline ready to add to the calendar."
+  }
+ },
+ {
+  "r": "GoWebFrameWire",
+  "code": "https://github.com/monstercameron/GoWebFrameWire",
+  "lang": "Go",
+  "note": "I like that one Go contract serves the browser over a WebSocket and a native gRPC client, so the permission check for each call lives in one place.",
+  "tagline": "The server layer for GoWebFrameWerks: it connects verified identity and per-call authorization to Werks handlers, with browser calls carried as gRPC over WebSockets.",
+  "demo_url": "https://monstercameron.github.io/GoWebFrameWire/",
+  "stack": [
+   "Go 1.28",
+   "gRPC over WebSockets",
+   "HTTP/2 Extended CONNECT",
+   "GoWebFrameWerks",
+   "PostgreSQL, MySQL and SQLite"
+  ],
+  "how_it_works": [
+   "The app defines each query once as shared Go types, and Wire registers it with an authenticator, a handler and a check that decides who may call it.",
+   "wire.New wraps a Werks app handler and admits each request on the reserved /_fw/rpc/ path before it reads the body or opens a stream.",
+   "Browser calls travel through a gRPC tunnel on /_fw/grpc-ws, where Wire checks each method against the registry and asks the app for a fresh service credential before forwarding over HTTP/2.",
+   "Each socket is bound to the caller's grant and credential revision, so after logout one RevokeSession call closes every socket still using that credential.",
+   "Optional modules add SQL providers, an S3 upload signer, an MCP adapter and application WebSockets, each pulled in only when an app uses it."
+  ],
+  "interesting": [
+   "The changelog runs through drafts up to 0.1.0-draft.42, then v0.1.0, v0.2.0 and v0.3.0 were all tagged on 2026-12-21.",
+   "The repo holds 13 go.mod files, so database drivers, S3 and MCP code stay out of the root module and are tagged separately.",
+   "The tunnel accepts both HTTP/1.1 Upgrade and RFC 8441 Extended CONNECT, and a rejected call never dials a backend.",
+   "The retry helper tries a call once by default; more attempts need a replay-safe operation, a deadline, a retry budget and an explicit attempt count."
+  ],
+  "status": "Early implementation, released v0.3.0 on Go 1.28rc1. The server pieces are tested, but the full v1 API is still a proposal.",
+  "created": "2026-12-20",
+  "stars": 0,
+  "image": {
+   "alt": "GoWebFrameWire site with the headline 'Go API proposal' next to a diagram of one browser WebSocket passing through Wire to LoadFeed and LiveEvents over HTTP/2",
+   "caption": "The v0.3.0 API proposal site."
+  }
+ },
+ {
+  "r": "CashFlux",
+  "code": "https://github.com/monstercameron/CashFlux",
+  "lang": "Go and WebAssembly",
+  "note": "I wanted a budgeting app where the numbers explain themselves and my data never has to leave the device. Building the encryption so the sync server can store everything and read nothing was the part I enjoyed most.",
+  "tagline": "A household budgeting app that runs a real SQLite database inside the browser tab, with accounts, budgets, goals, forecasts and reports all written in Go.",
+  "demo_url": "https://monstercameron.github.io/CashFlux/",
+  "stack": [
+   "Go compiled to WebAssembly",
+   "Pure-Go SQLite (ncruces/go-sqlite3)",
+   "IndexedDB",
+   "gRPC in a Web Worker",
+   "WebCrypto and passkeys"
+  ],
+  "how_it_works": [
+   "main.wasm opens SQLite in memory with a pure-Go driver, so there is no cgo and no server, and the money math always uses integer minor units with an explicit currency.",
+   "Changes persist to IndexedDB as one record per change in separate object stores, never as a whole-database blob, so two open tabs cannot overwrite each other.",
+   "Each workspace has a random 256-bit data key, and records are sealed under subkeys derived from it; the key itself is stored only wrapped by a passcode, a recovery code, a passkey or a device key.",
+   "A second binary, services.wasm, runs the gRPC transport for the optional self-hosted sync and AI proxy inside a Dedicated Web Worker, off the UI thread.",
+   "The domain packages (budgeting, ledger, goals, payoff, forecast, rules, formula) have no syscall/js imports, so go test exercises the whole financial engine natively."
+  ],
+  "interesting": [
+   "The sync server is treated as untrusted: it stores only wrapped keys and ciphertext whose authenticated data names the account, workspace, change and key version, so a blob moved to the wrong workspace fails to open.",
+   "A passcode unlock goes through PBKDF2-SHA-256 with 600,000 iterations, and the recovery code carries 128 bits of entropy; changing a passcode rewraps the key instead of re-encrypting the data.",
+   "The .sqlite export is a real database image produced by SQLite's own backup machinery, and import checks the 16-byte SQLite file header before touching anything.",
+   "The route registry holds 47 static screens plus user-built custom pages at /p/:slug, whose widgets use a sandboxed formula language with a nesting limit of 2000 so a corrupt import cannot overflow the stack."
+  ],
+  "status": "Alpha, at v1.19.10, with a live demo that loads sample data in the browser; the optional self-hosted sync is still evolving.",
+  "created": "2026-06-16",
+  "stars": 5,
+  "image": {
+   "alt": "The CashFlux Budgets screen in dark mode: $2,931.25 spent of a $3,558.33 monthly plan, a bar showing 7 budgets on track, 1 near limit and 2 over, and cards for left to spend, spent so far, monthly plan and needs attention.",
+   "caption": "Budgets at a glance, from the live demo's sample household."
+  }
+ },
+ {
+  "r": "GoWebFrameWerks",
+  "code": "https://github.com/monstercameron/GoWebFrameWerks",
+  "lang": "Go and WebAssembly",
+  "note": "I wanted the reactivity core to be something I could prove, not just test, so it has a TLA+ model and a fuzzer that runs the real code against it. It is also the first framework I have written where an agent gets a component right on the first try more often than not.",
+  "tagline": "A Go web framework where components run once and only the exact DOM text or attribute bound to a changed signal updates. The same Go code covers the server, the browser client, the CSS and the RPC layer.",
+  "demo_url": "https://monstercameron.github.io/GoWebFrameWerks/",
+  "stack": [
+   "Go compiled to WebAssembly",
+   "Fine-grained signals (rx)",
+   "Typed HTML and CSS builders",
+   "gRPC over WebSockets",
+   "TLA+ formal model"
+  ],
+  "how_it_works": [
+   "A component is a Go function that runs once on mount; reading a signal with Get(t) records the dependency explicitly, so there is no virtual DOM and no re-render.",
+   "Updates run in two phases: a push marks dependents dirty or check without running them, then memos recompute lazily on read and stop early when the value comes out unchanged.",
+   "HTML and SVG come from sealed, compile-checked Go builders, and CSS is written as Go values hashed with 64-bit FNV-1a into a fixed seven-layer @layer cascade.",
+   "Typed queries and actions are plain Go functions shared by server and client, with no code generation, and gRPC is multiplexed over one WebSocket.",
+   "The parallel package hands the already-compiled WebAssembly.Module to Web Workers, so the same binary runs on several cores without a second download."
+  ],
+  "interesting": [
+   "The scheduler is specified in TLA+ and model-checked with TLC, and a differential fuzzer drives the reference model and the real rx package in lockstep: 298k+ executions with 0 discrepancies.",
+   "The root Go module has no third-party dependencies at all; go.mod lists only the module name and Go 1.25.",
+   "Real multi-core Web Workers run on plain static hosting such as GitHub Pages, with no COOP or COEP headers.",
+   "The Scaling Workbench keeps a 100,000-row dataset inside the workers and mounts only about 20 live DOM nodes; the pointer-free column.Table uses 2.77x less memory at 100k rows."
+  ],
+  "status": "Released v1.19.0 with a live showcase of 15 demos, a restaurant app and a scaling workbench; the repository itself was created in December 2026.",
+  "created": "2026-12-18",
+  "stars": 0,
+  "image": {
+   "alt": "The GoWebFrameWerks Scaling Workbench: two same-binary Web Workers active, Go heap and Wasm memory telemetry, and a 100,000-row worker-resident dataset shown through a virtualized grid of stock-like rows.",
+   "caption": "The Scaling Workbench: 100,000 rows live in Web Workers and the page mounts only the handful it shows."
+  }
+ },
+ {
+  "r": "ArticleFlux",
+  "code": "https://github.com/monstercameron/ArticleFlux",
+  "lang": "Go and WebAssembly",
+  "note": "I missed Google Reader, and I wanted to see whether a browser app this size could be all Go, CSS included. My favourite part is FluxCast, which turns my unread feed into a spoken bulletin with music under it.",
+  "tagline": "A self-hosted feed reader in one Go binary with one SQLite file, whose browser client is also Go, talking real gRPC to the server over a WebSocket.",
+  "demo_url": "https://monstercameron.github.io/ArticleFlux/",
+  "stack": [
+   "Go server and Go WebAssembly client",
+   "gRPC over WebSocket (GoGRPCBridge)",
+   "SQLite with FTS5",
+   "CSS written in Go"
+  ],
+  "how_it_works": [
+   "One proto contract defines 66 RPCs across five services, and both the server and the WebAssembly client are generated from it.",
+   "GoGRPCBridge tunnels HTTP/2 gRPC frames over a WebSocket into an in-process grpc.Server, so streaming calls like WatchEvents push new articles to the screen without a refresh.",
+   "Sources and items are global and deduplicated, so a popular feed is polled once no matter how many people subscribe, and SQLite is opened as two pools: many readers and exactly one writer.",
+   "My Feed ranks unread items and stores each reason as ordered clauses, so every row says why it was picked.",
+   "FluxCast plans a spoken programme in four pure passes (fill, fit, anchor, key) with no clock, network or unseeded randomness, so the same input gives the same programme byte for byte."
+  ],
+  "interesting": [
+   "There is no .css file and no application .js file in the repository; seven build guards fail CI if one appears, or if SQL leaves the store package or syscall/js leaves the platform package.",
+   "FluxCast never cuts or speeds up audio to hit a time target; the only lever is how many words each story gets, and the fitter misses a target rather than cross a role's word limit.",
+   "The live demo is the shipping client with an invented instance compiled into the same WebAssembly module, so the browser tab is the server.",
+   "The development instance holds 153 feeds and 7,303 articles in a 126 MiB SQLite file, and CI fails if the wasm bundle grows more than 5% over its checked-in baseline."
+  ],
+  "status": "Working live demo, plus a hosted instance behind sign-in at feed.earlcameron.com; parts of FluxCast, such as the on-screen rundown and the editorial planner's model call, are not built yet.",
+  "created": "2026-07-27",
+  "stars": 0,
+  "image": {
+   "alt": "The ArticleFlux live demo: a three-pane reader with streams, feeds, categories and tags on the left, a list of articles each marked with its source colour in the middle, and an article open on the right.",
+   "caption": "The real client in the live demo, with each source's colour running down the edge of its rows."
+  }
+ }
+]

@@ -1,0 +1,50 @@
+# Build output: made by `fw build`, cmd/prebuild and go build
+/dist/*
+!/dist/.keep
+/prerendered/*
+!/prerendered/.keep
+/bin/
+/server
+/site
+*.wasm
+*.test
+*.out
+coverage*
+# Precompressed copies and JPEG fallbacks, made by cmd/prebuild
+public/**/*.br
+public/**/*.gz
+public/img/**/*.jpg
+
+# Caches, dependencies and tool output
+.fw/
+.cache/
+node_modules/
+tools/qa/out/
+*.log
+
+# Runtime data: the blog database, uploads, certificates
+/data/
+/acme/
+/certs/
+*.db
+*.db-shm
+*.db-wal
+*.pem
+*.key
+
+# Local settings (may hold paths and emails)
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+
+# Scratch and private notes: not part of the site
+.work/
+/design/
+/plan.md
+
+# Editors and systems
+.DS_Store
+.idea/
+.vscode/
+*.swp

@@ -1,0 +1,78 @@
+[
+ {
+  "r": "GoWebFrameWerks",
+  "name": "GoWebFrameWerks",
+  "href": "https://github.com/monstercameron/GoWebFrameWerks",
+  "what": "Un framework web full-stack en Go que compila a WebAssembly, con reactividad de grano fino, HTML tipado y RPC tipado. Incluye una biblioteca de widgets y una capa de servidor.",
+  "also": [
+   "GoWebFrameWidgets",
+   "GoWebFrameWire"
+  ],
+  "status": [
+   "exp",
+   "Experimental",
+   "v1.19, publicada esta semana"
+  ],
+  "role": "support",
+  "note": "Esta página está hecha con él."
+ },
+ {
+  "r": "CashFlux",
+  "name": "CashFlux",
+  "href": "https://monstercameron.github.io/CashFlux/",
+  "what": "Una suite local-first de presupuesto familiar: 50 rutas, gráficas en vivo, un motor de reglas y un asistente de IA, todo en Go compilado a WebAssembly.",
+  "status": [
+   "live",
+   "Demo en vivo",
+   "datos de ejemplo, sin iniciar sesión"
+  ],
+  "role": "hero",
+  "code": "https://github.com/monstercameron/CashFlux"
+ },
+ {
+  "r": "ArticleFlux",
+  "name": "ArticleFlux",
+  "href": "https://feed.earlcameron.com/home",
+  "what": "Un lector de feeds autoalojado escrito completamente en Go, con búsqueda de texto completo, texto a voz y varios usuarios.",
+  "status": [
+   "live",
+   "En vivo",
+   "feed.earlcameron.com"
+  ],
+  "role": "support"
+ },
+ {
+  "r": "CodeFlux",
+  "name": "CodeFlux",
+  "href": "https://github.com/monstercameron/CodeFlux",
+  "what": "Un agente de programación experimental que arma programas a partir de piezas pequeñas verificadas en lugar de escribir archivos completos.",
+  "status": [
+   "exp",
+   "Investigación",
+   "Código abierto"
+  ],
+  "role": "support"
+ },
+ {
+  "r": "SchemaFlux",
+  "name": "SchemaFlux",
+  "href": "https://github.com/monstercameron/SchemaFlux",
+  "what": "Operaciones de LLM tipadas para Go: constructores fluidos sobre una sola ruta de ejecución, con salida estructurada en la que puedes confiar.",
+  "status": [
+   "",
+   "Biblioteca",
+   "Código abierto"
+  ]
+ },
+ {
+  "r": "SemanticScript",
+  "name": "SemanticScript",
+  "href": "https://github.com/monstercameron/SemanticScript",
+  "what": "Un lenguaje de programación diseñado para que los agentes lo escriban y las personas lo auditen, con su propia cadena de herramientas.",
+  "status": [
+   "exp",
+   "Investigación",
+   "Código abierto"
+  ]
+ }
+]

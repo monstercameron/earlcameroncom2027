@@ -1,0 +1,547 @@
+//go:build !js || !wasm
+
+package ui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/monstercameron/GoWebFrameWerks/rpc"
+	"rsc.io/qr"
+
+	"github.com/monstercameron/earlcameroncom2027/blog"
+)
+
+// AdminCookie holds the editor's session. HttpOnly and Secure (rpc.SetCookie
+// enforces both); the server keeps only its hash.
+const AdminCookie = "ec_admin"
+
+// blogBackend is the store and sign-in state the handlers use. The server
+// sets it once at start (UseBlog); without it every blog call answers 503,
+// which is what the build-time prerender sees.
+var blogBackend struct {
+	store    *blog.Store
+	throttle *blog.Throttle
+	setup    *blog.SetupToken
+	log      *slog.Logger
+}
+
+// UseBlog connects the blog handlers to a store. If no author exists yet it
+// issues a one-time setup token and returns it, for the server to log.
+func UseBlog(ctx context.Context, s *blog.Store, logger *slog.Logger) (setupToken string, err error) {
+	blogBackend.store, blogBackend.throttle, blogBackend.setup, blogBackend.log = s, &blog.Throttle{}, &blog.SetupToken{}, logger
+	has, err := s.HasAuthor(ctx)
+	if err != nil || has {
+		return "", err
+	}
+	return blogBackend.setup.Issue(), nil
+}
+
+type adminKey struct{}
+
+type adminSession struct {
+	token string
+	ok    bool
+}
+
+// AdminSession reads the editor cookie on every request and records whether
+// it is a live session, so pages and RPC handlers (which run with the
+// request's context) can check it. It also keeps the editor out of caches
+// and search results, and sends signed-out visitors to the sign-in page.
+func AdminSession(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s := blogBackend.store
+		if s == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		var sess adminSession
+		if c, err := r.Cookie(AdminCookie); err == nil {
+			sess.token = c.Value
+			sess.ok, _ = s.Session(r.Context(), c.Value)
+		}
+		r = r.WithContext(context.WithValue(r.Context(), adminKey{}, sess))
+		if p := r.URL.Path; p == "/admin" || strings.HasPrefix(p, "/admin/") {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+			open := p == "/admin/login" || p == "/admin/setup"
+			switch {
+			case !sess.ok && !open:
+				http.Redirect(w, r, "/admin/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
+				return
+			case sess.ok && (p == "/admin" || p == "/admin/login"):
+				http.Redirect(w, r, "/admin/posts", http.StatusSeeOther)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func sessionOf(ctx context.Context) adminSession {
+	s, _ := ctx.Value(adminKey{}).(adminSession)
+	return s
+}
+
+var errSignedOut = rpc.Error(http.StatusUnauthorized, "signed_out", "Your session has ended. Sign in again.")
+
+// admin checks for a live session and returns the store.
+func admin(ctx context.Context) (*blog.Store, error) {
+	s, err := store()
+	if err != nil {
+		return nil, err
+	}
+	if !sessionOf(ctx).ok {
+		return nil, errSignedOut
+	}
+	return s, nil
+}
+
+func store() (*blog.Store, error) {
+	if blogBackend.store == nil {
+		return nil, rpc.Error(http.StatusServiceUnavailable, "unavailable", "The blog isn't available right now.")
+	}
+	return blogBackend.store, nil
+}
+
+// internal logs an unexpected error and hides its details from the visitor.
+func internal(ctx context.Context, what string, err error) error {
+	if errors.Is(err, blog.ErrNotFound) {
+		return rpc.Error(http.StatusNotFound, "not_found", "That post doesn't exist.")
+	}
+	if blogBackend.log != nil {
+		blogBackend.log.ErrorContext(ctx, "blog", "op", what, "err", err)
+	}
+	return rpc.Error(http.StatusInternalServerError, "internal", "Something went wrong on the server. Try again.")
+}
+
+const perPage = 10
+
+func init() {
+	rpc.Handle(API, ListPosts, func(ctx context.Context, in BlogListIn) (BlogList, error) {
+		s, err := store()
+		if err != nil {
+			return BlogList{}, err
+		}
+		page := max(in.Page, 1)
+		posts, total, err := s.Posts(ctx, blog.ListQuery{Tag: in.Tag, Limit: perPage, Offset: (page - 1) * perPage})
+		if err != nil {
+			return BlogList{}, internal(ctx, "list", err)
+		}
+		tags, err := s.Tags(ctx)
+		if err != nil {
+			return BlogList{}, internal(ctx, "tags", err)
+		}
+		sizes, err := s.ImageSizes(ctx)
+		if err != nil {
+			return BlogList{}, internal(ctx, "sizes", err)
+		}
+		out := BlogList{Tag: in.Tag, Page: page, Total: total, Pages: max(1, int(math.Ceil(float64(total)/perPage))), Posts: []BlogCard{}, Tags: []BlogTag{}}
+		for _, p := range posts {
+			out.Posts = append(out.Posts, toCard(p, sizes))
+		}
+		for _, t := range tags {
+			out.Tags = append(out.Tags, BlogTag{Tag: t.Tag, Count: t.Count})
+		}
+		return out, nil
+	})
+
+	rpc.Handle(API, ReadPost, func(ctx context.Context, slug string) (BlogPost, error) {
+		s, err := store()
+		if err != nil {
+			return BlogPost{}, err
+		}
+		p, err := s.PostBySlug(ctx, slug, false)
+		if err != nil {
+			return BlogPost{}, internal(ctx, "post", err)
+		}
+		sizes, err := s.ImageSizes(ctx)
+		if err != nil {
+			return BlogPost{}, internal(ctx, "sizes", err)
+		}
+		r := blog.Markdown(p.Body, sizes)
+		out := BlogPost{BlogCard: toCard(p, sizes), Blocks: toBlocks(r.Blocks), Updated: p.Updated.Format(time.RFC3339)}
+		for _, h := range r.Headings {
+			out.Headings = append(out.Headings, BlogHeading{Level: h.Level, ID: h.ID, Text: h.Text})
+		}
+		newer, older, err := s.Neighbours(ctx, p)
+		if err != nil {
+			return BlogPost{}, internal(ctx, "neighbours", err)
+		}
+		if newer != nil {
+			out.Newer = &BlogLink{Slug: newer.Slug, Title: newer.Title}
+		}
+		if older != nil {
+			out.Older = &BlogLink{Slug: older.Slug, Title: older.Title}
+		}
+		return out, nil
+	})
+
+	rpc.Handle(API, AdminState, func(ctx context.Context, _ struct{}) (AdminStatus, error) {
+		s, err := store()
+		if err != nil {
+			return AdminStatus{}, err
+		}
+		has, err := s.HasAuthor(ctx)
+		if err != nil {
+			return AdminStatus{}, internal(ctx, "state", err)
+		}
+		return AdminStatus{SignedIn: sessionOf(ctx).ok, NeedsSetup: !has}, nil
+	})
+
+	rpc.Handle(API, AdminSignIn, func(ctx context.Context, in SignInIn) (AdminStatus, error) {
+		s, err := store()
+		if err != nil {
+			return AdminStatus{}, err
+		}
+		tok, err := s.SignIn(ctx, blogBackend.throttle, in.Password, in.Code, "")
+		switch {
+		case errors.Is(err, blog.ErrThrottled):
+			wait := blogBackend.throttle.RetryAfter(time.Now().UTC())
+			_ = rpc.ResponseHeader(ctx, "Retry-After", fmt.Sprint(int(wait.Seconds())+1))
+			return AdminStatus{}, rpc.Error(http.StatusTooManyRequests, "throttled",
+				fmt.Sprintf("Too many attempts. Try again in %d minute(s).", int(wait.Minutes())+1))
+		case errors.Is(err, blog.ErrBadCredentials):
+			blogBackend.log.WarnContext(ctx, "blog sign-in failed")
+			return AdminStatus{}, rpc.Error(http.StatusUnauthorized, "bad_credentials", "The password or code is wrong.")
+		case errors.Is(err, blog.ErrNoAuthor):
+			return AdminStatus{NeedsSetup: true}, rpc.Error(http.StatusConflict, "needs_setup", "The editor isn't set up yet. Use the setup link from the server log.")
+		case err != nil:
+			return AdminStatus{}, internal(ctx, "signin", err)
+		}
+		blogBackend.log.InfoContext(ctx, "blog sign-in")
+		return AdminStatus{SignedIn: true}, setSession(ctx, tok)
+	})
+
+	rpc.Handle(API, AdminSignOut, func(ctx context.Context, _ struct{}) (AdminStatus, error) {
+		s, err := store()
+		if err != nil {
+			return AdminStatus{}, err
+		}
+		if tok := sessionOf(ctx).token; tok != "" {
+			_ = s.SignOut(ctx, tok)
+		}
+		return AdminStatus{}, rpc.SetCookie(ctx, &http.Cookie{Name: AdminCookie, Value: "", Path: "/", MaxAge: -1, SameSite: http.SameSiteLaxMode})
+	})
+
+	rpc.Handle(API, AdminSetupKey, func(ctx context.Context, token string) (SetupKey, error) {
+		secret, ok := blogBackend.setup.Secret(token)
+		if !ok {
+			return SetupKey{}, errBadSetup
+		}
+		return setupKey(secret)
+	})
+
+	rpc.Handle(API, AdminSetup, func(ctx context.Context, in SetupIn) (AdminStatus, error) {
+		s, err := store()
+		if err != nil {
+			return AdminStatus{}, err
+		}
+		secret, ok := blogBackend.setup.Secret(in.Token)
+		if !ok {
+			return AdminStatus{}, errBadSetup
+		}
+		fields := map[string]string{}
+		if in.Password != in.Confirm {
+			fields["confirm"] = "The two passwords don't match."
+		}
+		hash, err := blog.HashPassword(in.Password)
+		if err != nil {
+			fields["password"] = strings.TrimPrefix(err.Error(), "blog: ")
+		}
+		if !blog.MatchTOTP(secret, in.Code, time.Now().UTC()) {
+			fields["code"] = "That code doesn't match. Check the app's clock and enter the current code."
+		}
+		if len(fields) > 0 {
+			return AdminStatus{NeedsSetup: true}, rpc.Error(http.StatusUnprocessableEntity, "invalid", "Check the highlighted fields.", fields)
+		}
+		if err := s.SetAuthor(ctx, hash, secret); err != nil {
+			return AdminStatus{}, internal(ctx, "setup", err)
+		}
+		blogBackend.setup.Spend()
+		blogBackend.log.InfoContext(ctx, "blog author set up")
+		tok, err := s.StartSession(ctx, "")
+		if err != nil {
+			return AdminStatus{}, internal(ctx, "session", err)
+		}
+		return AdminStatus{SignedIn: true}, setSession(ctx, tok)
+	})
+
+	rpc.Handle(API, AdminPosts, func(ctx context.Context, _ struct{}) ([]AdminPost, error) {
+		s, err := admin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		posts, _, err := s.Posts(ctx, blog.ListQuery{WithDrafts: true, Limit: 200})
+		if err != nil {
+			return nil, internal(ctx, "posts", err)
+		}
+		out := []AdminPost{}
+		for _, p := range posts {
+			a := toAdmin(p)
+			a.Body = ""
+			out = append(out, a)
+		}
+		return out, nil
+	})
+
+	rpc.Handle(API, AdminPostByID, func(ctx context.Context, id int64) (AdminPost, error) {
+		s, err := admin(ctx)
+		if err != nil {
+			return AdminPost{}, err
+		}
+		p, err := s.PostByID(ctx, id)
+		if err != nil {
+			return AdminPost{}, internal(ctx, "post", err)
+		}
+		return toAdmin(p), nil
+	})
+
+	rpc.Handle(API, AdminPreview, func(ctx context.Context, body string) (Preview, error) {
+		s, err := admin(ctx)
+		if err != nil {
+			return Preview{}, err
+		}
+		if len(body) > blog.MaxBody {
+			return Preview{}, rpc.Error(http.StatusRequestEntityTooLarge, "too_long", "The post is too long to preview.")
+		}
+		sizes, _ := s.ImageSizes(ctx)
+		r := blog.Markdown(body, sizes)
+		return Preview{Blocks: toBlocks(r.Blocks), Words: r.Words}, nil
+	})
+
+	rpc.Handle(API, AdminSave, func(ctx context.Context, in AdminPost) (AdminPost, error) {
+		s, err := admin(ctx)
+		if err != nil {
+			return AdminPost{}, err
+		}
+		p := blog.Post{ID: in.ID, Title: strings.TrimSpace(in.Title), Summary: strings.TrimSpace(in.Summary), Body: in.Body,
+			Cover: strings.TrimPrefix(in.Cover, blog.ImagePrefix), Tags: blog.NormalizeTags(in.Tags)}
+		p.Slug = blog.Slugify(in.Slug)
+		if p.Slug == "" {
+			p.Slug = blog.Slugify(in.Title)
+		}
+		if in.Published != "" {
+			if p.Published, err = time.Parse(time.RFC3339, in.Published); err != nil {
+				return AdminPost{}, rpc.Error(http.StatusUnprocessableEntity, "invalid", "The publish date isn't valid.", map[string]string{"published": "Use a full date and time."})
+			}
+			p.Published = p.Published.UTC().Truncate(time.Second)
+		}
+		saved, err := s.SavePost(ctx, p)
+		switch {
+		case errors.Is(err, blog.ErrSlugTaken):
+			return AdminPost{}, rpc.Error(http.StatusConflict, "slug_taken", "Another post already uses that address.", map[string]string{"slug": "Choose a different address."})
+		case errors.Is(err, blog.ErrNotFound):
+			return AdminPost{}, internal(ctx, "save", err)
+		case err != nil && strings.HasPrefix(err.Error(), "blog:"):
+			return AdminPost{}, internal(ctx, "save", err)
+		case err != nil:
+			// ValidatePost's messages are written for the author.
+			return AdminPost{}, rpc.Error(http.StatusUnprocessableEntity, "invalid", strings.ReplaceAll(err.Error(), "\n", " "))
+		}
+		return toAdmin(saved), nil
+	})
+
+	rpc.Handle(API, AdminDelete, func(ctx context.Context, id int64) (struct{}, error) {
+		s, err := admin(ctx)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if err := s.DeletePost(ctx, id); err != nil {
+			return struct{}{}, internal(ctx, "delete", err)
+		}
+		return struct{}{}, nil
+	})
+
+	rpc.Handle(API, AdminImages, func(ctx context.Context, _ struct{}) ([]BlogImage, error) {
+		s, err := admin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ims, err := s.Images(ctx)
+		if err != nil {
+			return nil, internal(ctx, "images", err)
+		}
+		out := []BlogImage{}
+		for _, im := range ims {
+			out = append(out, toImage(im))
+		}
+		return out, nil
+	})
+
+	rpc.Handle(API, AdminVideos, func(ctx context.Context, _ struct{}) ([]BlogVideoFile, error) {
+		s, err := admin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		list, err := s.Videos(ctx)
+		if err != nil {
+			return nil, internal(ctx, "videos", err)
+		}
+		out := make([]BlogVideoFile, 0, len(list))
+		for _, v := range list {
+			out = append(out, BlogVideoFile{Name: v.Name, URL: blog.VideoPrefix + v.Name, Bytes: v.Bytes})
+		}
+		return out, nil
+	})
+	rpc.HandleUpload(API, AdminUploadVideo, func(ctx context.Context, f rpc.UploadedFile) (BlogVideoFile, error) {
+		s, err := admin(ctx)
+		if err != nil {
+			return BlogVideoFile{}, err
+		}
+		defer f.Body.Close()
+		v, err := s.SaveVideo(ctx, f.Body)
+		if err != nil {
+			if errors.Is(err, blog.ErrNotVideo) || strings.HasPrefix(err.Error(), "blog: the video") {
+				return BlogVideoFile{}, rpc.Error(http.StatusUnprocessableEntity, "bad_video", strings.TrimPrefix(err.Error(), "blog: "))
+			}
+			return BlogVideoFile{}, internal(ctx, "upload video", err)
+		}
+		return BlogVideoFile{Name: v.Name, URL: blog.VideoPrefix + v.Name, Bytes: v.Bytes}, nil
+	})
+	rpc.HandleUpload(API, AdminUpload, func(ctx context.Context, f rpc.UploadedFile) (BlogImage, error) {
+		s, err := admin(ctx)
+		if err != nil {
+			return BlogImage{}, err
+		}
+		defer f.Body.Close()
+		im, err := s.SaveImage(ctx, f.Body, f.Fields["alt"])
+		if err != nil {
+			if errors.Is(err, blog.ErrNotImage) || strings.HasPrefix(err.Error(), "blog: the picture") {
+				return BlogImage{}, rpc.Error(http.StatusUnprocessableEntity, "bad_image", strings.TrimPrefix(err.Error(), "blog: "))
+			}
+			return BlogImage{}, internal(ctx, "upload", err)
+		}
+		return toImage(im), nil
+	})
+}
+
+var errBadSetup = rpc.Error(http.StatusForbidden, "bad_setup", "This setup link has expired or was already used. Restart the server for a new one, or sign in.")
+
+func setSession(ctx context.Context, token string) error {
+	return rpc.SetCookie(ctx, &http.Cookie{Name: AdminCookie, Value: token, Path: "/", MaxAge: 30 * 24 * 3600, SameSite: http.SameSiteLaxMode})
+}
+
+func toCard(p blog.Post, sizes map[string][2]int) BlogCard {
+	c := BlogCard{Slug: p.Slug, Title: p.Title, Summary: p.Summary, Date: p.Published.Format(time.RFC3339), Tags: p.Tags,
+		Minutes: max(1, int(math.Round(float64(len(strings.Fields(p.Body)))/220)))}
+	if c.Summary == "" {
+		c.Summary = blog.Excerpt(p.Body, 220)
+	}
+	if p.Cover != "" {
+		c.Cover = blog.ImagePrefix + p.Cover
+		wh := sizes[p.Cover]
+		c.CoverW, c.CoverH = wh[0], wh[1]
+		if c.CoverW > blog.DisplayWidth {
+			c.CoverSmall = blog.ImagePrefix + blog.DisplayName(p.Cover)
+		}
+	}
+	return c
+}
+
+func toAdmin(p blog.Post) AdminPost {
+	// The editor works with picture URLs; the store keeps names.
+	a := AdminPost{ID: p.ID, Slug: p.Slug, Title: p.Title, Summary: p.Summary, Body: p.Body, Tags: p.Tags,
+		Updated: p.Updated.Format(time.RFC3339), Words: len(strings.Fields(p.Body))}
+	if p.Cover != "" {
+		a.Cover = blog.ImagePrefix + p.Cover
+	}
+	if !p.Published.IsZero() {
+		a.Published = p.Published.Format(time.RFC3339)
+	}
+	return a
+}
+
+func toChart(c *blog.Chart) *BlogChart {
+	out := &BlogChart{Type: c.Type, Title: c.Title, Caption: c.Caption, XTitle: c.XTitle, YTitle: c.YTitle, Unit: c.Unit, Labels: c.Labels,
+		Stacked: c.Stacked, Horizontal: c.Horizontal, Values: c.Values, Curve: c.Curve, Min: c.Min, Max: c.Max, HasDomain: c.HasDomain,
+		Error: c.Error, Source: c.Source}
+	for _, s := range c.Series {
+		cs := BlogChartSeries{Name: s.Name, Values: make([]*float64, len(s.Values))}
+		for i, v := range s.Values {
+			if !math.IsNaN(v) {
+				cs.Values[i] = &v
+			}
+		}
+		out.Series = append(out.Series, cs)
+	}
+	return out
+}
+
+func toImage(im blog.Image) BlogImage {
+	return BlogImage{Name: im.Name, URL: blog.ImagePrefix + im.Name, Width: im.Width, Height: im.Height, Alt: im.Alt}
+}
+
+// setupKey groups the secret for typing and draws its QR code as one SVG
+// path, so the page needs no image and no script beyond the app.
+func setupKey(secret []byte) (SetupKey, error) {
+	uri := blog.TOTPURI(secret, "earlcameron.com", "editor")
+	code, err := qr.Encode(uri, qr.M)
+	if err != nil {
+		return SetupKey{}, internal(context.Background(), "qr", err)
+	}
+	const quiet = 4
+	var d strings.Builder
+	for y := 0; y < code.Size; y++ {
+		for x := 0; x < code.Size; x++ {
+			if code.Black(x, y) {
+				fmt.Fprintf(&d, "M%d %dh1v1h-1z", x+quiet, y+quiet)
+			}
+		}
+	}
+	key := blog.TOTPKey(secret)
+	var grouped []string
+	for i := 0; i < len(key); i += 4 {
+		grouped = append(grouped, key[i:min(i+4, len(key))])
+	}
+	return SetupKey{Key: strings.Join(grouped, " "), URI: uri, QR: d.String(), Size: code.Size + 2*quiet}, nil
+}
+
+// toBlocks turns rendered blocks into API blocks. Uploaded pictures wider
+// than the text column get their smaller copy for the page.
+func toBlocks(in []blog.Block) []BlogBlock {
+	out := make([]BlogBlock, 0, len(in))
+	for _, b := range in {
+		switch {
+		case b.Code != nil:
+			c := &BlogCode{Lang: b.Code.Lang, Label: b.Code.Label, Title: b.Code.Title, Text: b.Code.Text, Marked: b.Code.Marked}
+			for _, l := range b.Code.Lines {
+				line := make([]BlogTok, len(l))
+				for i, tk := range l {
+					line[i] = BlogTok{C: tk.Class, T: tk.Text}
+				}
+				c.Lines = append(c.Lines, line)
+			}
+			out = append(out, BlogBlock{Kind: "code", Code: c})
+			continue
+		case b.Chart != nil:
+			out = append(out, BlogBlock{Kind: "chart", Chart: toChart(b.Chart)})
+			continue
+		case b.Media == nil:
+			out = append(out, BlogBlock{HTML: b.HTML})
+			continue
+		case b.Media.Video != nil:
+			v := b.Media.Video
+			out = append(out, BlogBlock{Kind: "video", Video: &BlogVideo{Provider: v.Provider, Src: v.Src, Embed: v.EmbedURL(), Poster: v.PosterURL(),
+				Vertical: v.Vertical, Alt: v.Alt, Caption: v.Caption}})
+			continue
+		}
+		bb := BlogBlock{Kind: string(b.Media.Kind)}
+		for _, p := range b.Media.Pictures {
+			pic := BlogPic{Src: p.Src, Alt: p.Alt, Caption: p.Caption, W: p.Width, H: p.Height}
+			if name, ok := strings.CutPrefix(p.Src, blog.ImagePrefix); ok && p.Width > blog.DisplayWidth && blog.ValidImageName(name) {
+				pic.Small = blog.ImagePrefix + blog.DisplayName(name)
+			}
+			bb.Pics = append(bb.Pics, pic)
+		}
+		out = append(out, bb)
+	}
+	return out
+}

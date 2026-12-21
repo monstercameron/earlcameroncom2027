@@ -1,0 +1,17 @@
+# Build context: only what the image build needs. dist is rebuilt inside the
+# image, so stale dev or release Wasm never gets embedded in the server.
+*
+!go.mod
+!go.sum
+!assets.go
+!fw.json
+!cmd/
+!content/
+!glyph/
+!ui/
+!public/
+!dist/.keep
+!prerendered/.keep
+!pages/
+!blog/
+**/*_test.go
