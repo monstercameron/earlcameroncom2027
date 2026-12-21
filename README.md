@@ -37,3 +37,7 @@ go install github.com/monstercameron/GoWebFrameWerks/cmd/fw@v1.18.0
 fw dev            # hot reload on http://127.0.0.1:3000
 go test ./...
 ```
+
+## License
+
+[MIT](LICENSE). The fonts in `public/fonts` keep their own SIL Open Font License.
