@@ -38,6 +38,8 @@ fw dev            # hot reload on http://127.0.0.1:3000
 go test ./...
 ```
 
+GitHub Actions tests every push, then builds the image for amd64 and arm64 and pushes it to GHCR.
+
 ## License
 
 [MIT](LICENSE). The fonts in `public/fonts` keep their own SIL Open Font License.
