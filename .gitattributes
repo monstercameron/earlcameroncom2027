@@ -1,0 +1,13 @@
+* text=auto eol=lf
+*.woff2 binary
+*.webp binary
+*.png binary
+*.ico binary
+*.docx binary
+*.xls binary
+*.ods binary
+
+# Other people's libraries, and files made by tools
+public/lib/** linguist-vendored -diff
+go.sum linguist-generated -diff
+tools/qa/package-lock.json linguist-generated -diff
