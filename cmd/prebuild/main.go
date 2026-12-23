@@ -39,6 +39,7 @@ import (
 
 	"github.com/andybalholm/brotli"
 	"github.com/monstercameron/GoWebFrameWerks/app"
+	"github.com/monstercameron/GoWebFrameWidgets/widgets"
 
 	assets "github.com/monstercameron/earlcameroncom2027"
 	"github.com/monstercameron/earlcameroncom2027/pages"
@@ -47,7 +48,7 @@ import (
 
 // routes are the site's pages; notFound renders the 404 page per language.
 var (
-	routes   = []string{"/", "/encores", "/es", "/es/encores"}
+	routes   = []string{"/", "/encores", "/services", "/es", "/es/encores", "/es/services"}
 	notFound = map[string]string{"/": "/__not-found", "/es/": "/es/__not-found"}
 )
 
@@ -65,7 +66,7 @@ func main() {
 	}
 	fmt.Printf("prebuild: %d JPEG fallbacks, WebP %s -> JPEG %s\n", n, kb(webpBytes), kb(jpgBytes))
 	var total stats
-	for _, dir := range []string{"prerendered", "public", "dist"} {
+	for _, dir := range []string{"prerendered", "public", "dist", "dist-private"} {
 		s, err := precompressDir(dir)
 		if err != nil {
 			fail(err)
@@ -119,12 +120,12 @@ func prerender(out string) error {
 	_, _ = rand.Read(nonce)
 	buildNonce := base64.RawStdEncoding.EncodeToString(nonce)
 
-	handler := ui.NewApp().Handler(app.WithAssets(assets.Dist()), app.WithCSPNonce(func(*http.Request) string { return buildNonce }))
+	handler := ui.NewPublicApp().Handler(app.WithAssets(assets.Dist()), app.WithCSPNonce(func(*http.Request) string { return buildNonce }))
 	m := pages.Manifest{Built: time.Now().UTC().Truncate(time.Second), Pages: map[string]pages.Page{}, NotFound: map[string]pages.Page{}}
 	render := func(url, file string, wantStatus int, mode string) (pages.Page, error) {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, url, nil)
-		req = req.WithContext(ui.WithRequestMode(req.Context(), mode))
+		req = req.WithContext(widgets.WithMode(req.Context(), mode))
 		handler.ServeHTTP(rec, req)
 		res := rec.Result()
 		if res.StatusCode != wantStatus {

@@ -16,19 +16,30 @@ import (
 
 // EncoresPage is the long-form page about ten favourite side projects.
 func EncoresPage(ctx context.Context, _ any) h.Node {
+	// Every write-up's picture opens in one viewer, in page order.
+	var pics []BlogPic
+	for _, f := range content.FavoritesIn(langOf(ctx)) {
+		if f.Image != nil {
+			pics = append(pics, BlogPic{Src: "/img/" + f.Repo + ".webp", Alt: f.Image.Alt, Caption: f.Image.Caption, W: 1200, H: 750})
+		}
+	}
+	v, at := newLightbox(ctx, pics), 0
 	items := []slot{encoresHeader}
 	rest := []h.Item{pair.Sheet(), h.Attr("data-stagger", "")}
 	for i, f := range content.FavoritesIn(langOf(ctx)) {
 		if i < 3 {
-			items = append(items, piece(f, i, true))
-			continue
+			items = append(items, piece(f, i, true, v, at))
+		} else {
+			rest = append(rest, piece(f, i, false, v, at)(ctx))
 		}
-		rest = append(rest, piece(f, i, false)(ctx))
+		if f.Image != nil {
+			at++
+		}
 	}
 	items = append(items, func(ctx context.Context) h.Node {
 		return h.Section(movementBox.Sheet(), h.Attr("data-move", ""), h.Attr("aria-labelledby", "more-title"),
 			h.Div(h.H2(movementName.Sheet(), h.ID("more-title"), h.T(t(ctx, "encp.more"))), h.P(movementNote.Sheet(), h.T(t(ctx, "encp.moreN")))),
-			h.Div(rest...))
+			h.Div(rest...), v.Node(ctx))
 	})
 	return page(ctx, encoresMeta(ctx), items...)
 }
@@ -51,8 +62,8 @@ func encoresHeader(ctx context.Context) h.Node {
 }
 
 // piece is one write-up. The first three get the full page width; the
-// rest sit two to a row.
-func piece(f content.Favorite, i int, full bool) slot {
+// rest sit two to a row. at is its picture's place in the viewer.
+func piece(f content.Favorite, i int, full bool, v *widgets.Lightbox, at int) slot {
 	return func(ctx context.Context) h.Node {
 		buttons := []slot{}
 		if f.DemoURL != "" {
@@ -80,8 +91,7 @@ func piece(f content.Favorite, i int, full bool) slot {
 		items = append(items, h.Div(title, note))
 		if f.Image != nil {
 			img := append([]h.Item{shot.Sheet(), h.Alt(f.Image.Alt), h.Attr("width", "1200"), h.Attr("height", "750"), h.Group(lazy()...)}, sized(f.Repo, pieceSizes)...)
-			img = append(img, wholeImg.Sheet())
-			fig := []h.Item{figure.Sheet(), h.Img(img...)}
+			fig := []h.Item{figure.Sheet(), picLink(ctx, v, at, t(ctx, "shot.alt", i18n.Str("name", f.Title())), wholeLink.Sheet(), h.Img(img...))}
 			if full {
 				fig = append(fig, h.Figcaption(meta.Sheet(), h.T(f.Image.Caption)))
 			}

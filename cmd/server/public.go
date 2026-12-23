@@ -8,25 +8,46 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/monstercameron/GoWebFrameWire/compresshttp"
 )
 
 // publicFiles serves the site's public files (fonts, pictures, icons,
-// robots.txt, sitemap.xml) with Wire's compresshttp.File, which adds what
-// Werks' WithPublicFiles lacks (GoWebFrameWerks#167): a strong ETag per
-// representation, 304 for If-None-Match, ranges, and a precompressed
-// name.br / name.gz sibling when one exists. Everything else goes to next.
+// robots.txt, sitemap.xml) with Wire's compresshttp.File: an ETag made from
+// the content, 304 for If-None-Match, ranges, and a precompressed name.br /
+// name.gz sibling when one exists. Everything else goes to next.
 func publicFiles(fsys fs.FS, next http.Handler) http.Handler {
+	// A file's handler remembers its hash, so each is made once and kept.
+	var files sync.Map
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			if name, ok := publicName(fsys, r.URL.Path); ok {
-				compresshttp.File(fsys, negotiateImage(fsys, name, w.Header(), r)).ServeHTTP(w, r)
+				h, ok := files.Load(name)
+				if !ok {
+					h, _ = files.LoadOrStore(name, publicFile(fsys, name))
+				}
+				h.(http.Handler).ServeHTTP(w, r)
 				return
 			}
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// publicFile serves one file. Every browser in use sends image/webp in Accept
+// for images; one that doesn't (an old Safari, a feed reader, a crawler) gets
+// the JPEG made at build time from the same picture, at the same URL. Both
+// answers vary on Accept, so shared caches keep them apart.
+func publicFile(fsys fs.FS, name string) http.Handler {
+	base, webp := strings.CutSuffix(name, ".webp")
+	if !webp {
+		return compresshttp.File(fsys, name)
+	}
+	if fi, err := fs.Stat(fsys, base+".jpg"); err == nil && fi.Mode().IsRegular() {
+		return compresshttp.File(fsys, base+".jpg", compresshttp.WithAlternate("image/webp", name))
+	}
+	return compresshttp.File(fsys, name, compresshttp.WithVary("Accept"))
 }
 
 // publicName maps a URL path to a regular public file, refusing the
@@ -47,26 +68,6 @@ func publicName(fsys fs.FS, urlPath string) (string, bool) {
 		return "", false
 	}
 	return name, true
-}
-
-// negotiateImage picks the representation of a WebP picture. Every browser
-// in use sends image/webp in Accept for images; one that doesn't (an old
-// Safari, a feed reader, a crawler) gets the JPEG made at build time from
-// the same picture, at the same URL. Both answers vary on Accept, so shared
-// caches keep them apart.
-func negotiateImage(fsys fs.FS, name string, h http.Header, r *http.Request) string {
-	if !strings.HasSuffix(name, ".webp") {
-		return name
-	}
-	h.Add("Vary", "Accept")
-	if acceptsWebP(r.Header.Values("Accept")) {
-		return name
-	}
-	jpg := strings.TrimSuffix(name, ".webp") + ".jpg"
-	if fi, err := fs.Stat(fsys, jpg); err == nil && fi.Mode().IsRegular() {
-		return jpg
-	}
-	return name
 }
 
 // acceptsWebP reports whether Accept names image/webp with a non-zero q.

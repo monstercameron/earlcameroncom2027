@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -91,5 +92,21 @@ func TestUsedGlyphsListed(t *testing.T) {
 				t.Errorf("%s draws %q but usedGlyphs leaves it out", f, m[1])
 			}
 		}
+	}
+}
+
+// The brief's email address survives the characters people type.
+func TestMailto(t *testing.T) {
+	body := "50% & más +1?\nline two"
+	got := mailto("A & B", body)
+	if strings.ContainsAny(got, " +\n") {
+		t.Errorf("mailto has raw spaces, pluses or line breaks: %s", got)
+	}
+	u, err := url.Parse(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Opaque != email || u.Query().Get("subject") != "A & B" || u.Query().Get("body") != strings.ReplaceAll(body, "\n", "\r\n") {
+		t.Errorf("mailto round trip: %s", got)
 	}
 }

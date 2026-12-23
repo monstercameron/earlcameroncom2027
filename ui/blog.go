@@ -51,18 +51,8 @@ func loadPost(ctx context.Context, rc *router.Context) (BlogPost, error) {
 }
 
 // proseHTML is what a post's HTML may contain. The server renders Markdown
-// without raw HTML, so this is a second line of defence; it adds the
-// attributes the renderer sets (heading ids, lazy images, code languages).
-var proseHTML = func() sanitize.Policy {
-	p := sanitize.DefaultPolicy()
-	for _, tag := range []string{"figure", "figcaption", "del", "sup", "sub", "kbd", "abbr", "dl", "dt", "dd"} {
-		p.AllowedTags[tag] = true
-	}
-	for _, a := range []string{"id", "class", "loading", "decoding", "align"} {
-		p.AllowedAttrs[a] = true
-	}
-	return p
-}()
+// without raw HTML, so this is a second line of defence.
+var proseHTML = sanitize.ProsePolicy()
 
 // postDate parses an RFC 3339 time; the zero time if it isn't one.
 func postDate(s string) time.Time {
@@ -101,10 +91,7 @@ func BlogListPage(ctx context.Context, rc *router.Context, data rx.Read[BlogList
 	return page(ctx, blogMeta(ctx, d), func(ctx context.Context) h.Node {
 		// The list re-renders when ?page= loads another page in place.
 		key := func(t *rx.Track) string { d := data.Get(t); return d.Tag + "/" + strconv.Itoa(d.Page) }
-		// h.Key renders with the renderer's context, which lacks the page's
-		// language, so it is bound again.
-		l := langOf(ctx)
-		return h.Key(key, func(ctx context.Context, _ string) h.Node { return blogList(withLang(ctx, l), data.Peek()) })
+		return h.WithContext(ctx, h.Key(key, func(ctx context.Context, _ string) h.Node { return blogList(ctx, data.Peek()) }))
 	})
 }
 
@@ -240,12 +227,12 @@ func postBody(ctx context.Context, p BlogPost) h.Node {
 		c.Alt = p.Title
 		inViewer = &c
 	}
-	v := newViewer(viewerPics(inViewer, p.Blocks))
+	v := newLightbox(ctx, viewerPics(inViewer, p.Blocks))
 	first := 0
 	if cover != nil {
 		// The cover is the first thing on the page that isn't text, so it
 		// loads first; it is decorative (the title says what the post is).
-		article = append(article, picLink(ctx, v, 0, BlogPic{Src: cover.Src, Alt: t(ctx, "pic.cover"), W: cover.W, H: cover.H},
+		article = append(article, picLink(ctx, v, 0, t(ctx, "pic.cover"),
 			coverLink.Sheet(), picImage(*cover, "(min-width: 64rem) 64rem, 100vw", postCover.Sheet(), h.Attr("fetchpriority", "high"), h.Attr("loading", "eager"))))
 		first = 1
 	}
@@ -254,7 +241,7 @@ func postBody(ctx context.Context, p BlogPost) h.Node {
 		main = append(main, contents(ctx, p.Headings))
 	}
 	main = append(main, h.Div(proseArea.Sheet(), postBlocks(ctx, p.Blocks, v, first)))
-	article = append(article, h.Div(main...), postFooter(ctx, p), v.render(ctx))
+	article = append(article, h.Div(main...), postFooter(ctx, p), v.Node(ctx))
 	return h.Article(article...)
 }
 
@@ -324,10 +311,16 @@ func blogMeta(ctx context.Context, d BlogList) pageMeta {
 			"author":   obj{"@id": siteURL + "/#earl"},
 		},
 	}
+	m.Extra = append(m.Extra, feedMeta(ctx))
 	if d.Tag != "" || d.Page > 1 {
 		m.Extra = append(m.Extra, head.Robots("noindex, follow"))
 	}
 	return m
+}
+
+// feedMeta lets a feed reader find the feed from any blog page.
+func feedMeta(ctx context.Context) h.Item {
+	return head.Link("alternate", "/blog/feed.xml", head.WithLinkType("application/atom+xml"), head.WithLinkTitle(t(ctx, "seo.blog.title")))
 }
 
 func postMeta(ctx context.Context, p BlogPost) pageMeta {
@@ -357,7 +350,7 @@ func postMeta(ctx context.Context, p BlogPost) pageMeta {
 	if p.Cover != "" {
 		ld["image"] = siteURL + p.Cover
 	}
-	m.Extra = append(m.Extra,
+	m.Extra = append(m.Extra, feedMeta(ctx),
 		head.Property("article:published_time", p.Date),
 		head.Property("article:modified_time", p.Updated))
 	for _, tag := range p.Tags {

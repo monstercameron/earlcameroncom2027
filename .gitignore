@@ -1,6 +1,8 @@
 # Build output: made by `fw build`, cmd/prebuild and go build
 /dist/*
 !/dist/.keep
+/dist-private/*
+!/dist-private/.keep
 /prerendered/*
 !/prerendered/.keep
 /bin/

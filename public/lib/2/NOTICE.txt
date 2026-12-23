@@ -1,0 +1,57 @@
+Libraries for the pages Glimmer writes. They run only inside a canvas's
+sandbox (ui/canvas_server.go), never on the site itself.
+
+react.js, react-dom.js   React 18.3.1            MIT     react.dev
+prop-types.js            prop-types 15.8.1       MIT     github.com/facebook/prop-types
+recharts.js              Recharts 2.15.0         MIT     recharts.org
+d3.js                    D3 7.9.0                ISC     d3js.org
+chart.js                 Chart.js 4.5.0          MIT     chartjs.org
+papaparse.js             Papa Parse 5.5.3        MIT     papaparse.com
+math.js                  Math.js 14.6.0          Apache-2.0  mathjs.org
+lodash.js                Lodash 4.17.21          MIT     lodash.com
+mermaid.js               Mermaid 11.12.0         MIT     mermaid.js.org
+vega.js                  Vega 5.33.0             BSD-3   vega.github.io
+vega-lite.js             Vega-Lite 5.23.0        BSD-3   vega.github.io/vega-lite
+vega-embed.js            Vega-Embed 6.29.0       BSD-3   github.com/vega/vega-embed
+three.js                 three.js 0.180.0 with some of its addons, as one script  MIT  threejs.org
+tailwind.js              Tailwind CSS 4.1.13     MIT     tailwindcss.com
+tone.js                  Tone.js 15.1.22         MIT     tonejs.github.io
+plotly.js                Plotly.js 3.1.0 (basic) MIT     plotly.com/javascript
+xlsx.js                  SheetJS CE 0.18.5 (mini)  Apache-2.0  sheetjs.com
+lucide.js, lucide-react.js  Lucide 0.544.0       ISC     lucide.dev
+
+Copyright of each library belongs to its authors, as named in its file and at
+the address above.
+
+MIT: Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"), to
+deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions: The above copyright
+notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+
+ISC: Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+BSD-3: Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+1. Redistributions of source code must retain the above copyright notice, this
+list of conditions and the following disclaimer. 2. Redistributions in binary
+form must reproduce the above copyright notice, this list of conditions and
+the following disclaimer in the documentation and/or other materials provided
+with the distribution. 3. Neither the name of the copyright holder nor the
+names of its contributors may be used to endorse or promote products derived
+from this software without specific prior written permission.
+
+Apache-2.0: https://www.apache.org/licenses/LICENSE-2.0
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

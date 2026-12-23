@@ -19,76 +19,47 @@ import (
 
 // --- load shedding ---------------------------------------------------------
 
-// shedder caps how many pages render at once. Server-side rendering is the
+// newShedder caps how many pages render at once. Server-side rendering is the
 // only work here that costs real CPU and memory per request; when the cap is
 // reached a request waits up to wait for a slot, then gets a quick 503 with
 // Retry-After instead of piling onto a slow server. Probes, hashed assets
 // and public files never wait (they are cheap and must keep working).
-type shedder struct {
-	slots  chan struct{}
-	wait   time.Duration
-	logger *slog.Logger
-
-	shed    atomic.Int64 // since the last log line
-	lastLog atomic.Int64 // unix nanos
-}
-
-func newShedder(max int, wait time.Duration, logger *slog.Logger) *shedder {
-	return &shedder{slots: make(chan struct{}, max), wait: wait, logger: logger}
+func newShedder(max int, wait time.Duration, logger *slog.Logger) *app.ConcurrencyGate {
+	var shed, lastLog atomic.Int64 // since the last log line, and when that was (unix nanos)
+	queue := 1 << 16               // the wait is the limit, not the number waiting
+	if wait <= 0 {
+		queue = 0
+	}
+	return app.NewConcurrencyGateWith(app.ConcurrencyGateConfig{MaxInFlight: max, MaxQueue: queue, QueueTimeout: wait, RetryAfterSec: 2},
+		app.GateExempt(func(r *http.Request) bool { return exemptFromShedding(r.URL.Path) }),
+		app.GateOnShedFunc(func(r *http.Request) {
+			if r.Context().Err() != nil { // the visitor left while queued
+				return
+			}
+			n, now := shed.Add(1), time.Now().UnixNano()
+			if last := lastLog.Load(); now-last > int64(10*time.Second) && lastLog.CompareAndSwap(last, now) {
+				shed.Add(-n)
+				logger.Warn("shedding load", "shed", n, "limit", max, "path", r.URL.Path)
+			}
+		}),
+		app.GateOnShed(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(busyPage)
+			}
+		})))
 }
 
 func exemptFromShedding(path string) bool {
 	return path == "/healthz" || path == "/readyz" || strings.HasPrefix(path, "/_fw/")
 }
 
-func (s *shedder) Wrap(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if exemptFromShedding(r.URL.Path) {
-			next.ServeHTTP(w, r)
-			return
-		}
-		select {
-		case s.slots <- struct{}{}:
-		default:
-			t := time.NewTimer(s.wait)
-			select {
-			case s.slots <- struct{}{}:
-				t.Stop()
-			case <-r.Context().Done(): // the visitor left while queued
-				t.Stop()
-				return
-			case <-t.C:
-				s.reject(w, r)
-				return
-			}
-		}
-		defer func() { <-s.slots }()
-		next.ServeHTTP(w, r)
-	})
-}
-
-func (s *shedder) reject(w http.ResponseWriter, r *http.Request) {
-	n := s.shed.Add(1)
-	now := time.Now().UnixNano()
-	if last := s.lastLog.Load(); now-last > int64(10*time.Second) && s.lastLog.CompareAndSwap(last, now) {
-		s.shed.Add(-n)
-		s.logger.Warn("shedding load", "shed", n, "in_flight", len(s.slots), "limit", cap(s.slots), "path", r.URL.Path)
-	}
-	h := w.Header()
-	h.Set("Retry-After", "2")
-	h.Set("Cache-Control", "no-store")
-	h.Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusServiceUnavailable)
-	if r.Method != http.MethodHead {
-		_, _ = w.Write(busyPage)
-	}
-}
-
 // --- panics ----------------------------------------------------------------
 
 // recoverPage turns a panic in rendering into a small self-contained error
-// page and a log record with the panic value and stack, which Wire's own
-// recovery leaves out (it logs only the request ID and sends plain text).
+// page and a log record with the panic value and stack. Wire's own recovery
+// leaves the value out of the log.
 // Once the response has started there is nothing safe to send, so the
 // connection is aborted as net/http would.
 func recoverPage(logger *slog.Logger, next http.Handler) http.Handler {
@@ -164,10 +135,9 @@ var (
 
 // accessLog writes one record per request: method, path, protocol, status,
 // bytes, content coding, duration and Wire's request ID. Wire's own record
-// carries only ID, status and duration, and is written from a queue with no
-// request context, so it cannot be enriched (GoWebFrameWire#186); quietWire
-// drops it in favour of this one. Healthy probes log only at debug (the
-// container health check alone is one every 15 s).
+// has the same fields but one level for all: here failures log as errors, and
+// healthy probes only at debug (the container health check alone is one every
+// 15 s). So quietWire drops Wire's in favour of this one.
 func accessLog(logger *slog.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()

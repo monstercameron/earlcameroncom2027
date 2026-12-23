@@ -13,6 +13,11 @@ import (
 // handlers are server-only (blog_server.go).
 var API = rpc.NewRegistry()
 
+// OwnerCookie marks a browser where the owner is signed in, so the menu can
+// show a link to the chat. It holds no secret and opens nothing: AdminCookie
+// does that, and page scripts can't read it.
+const OwnerCookie = "ec_owner"
+
 // Public reads. GET is allowed so a browser or CDN can cache them.
 var (
 	ListPosts = rpc.Query[BlogListIn, BlogList](API, "blog.list", rpc.AllowGET())

@@ -3,7 +3,7 @@ package ui
 
 import (
 	"context"
-	"encoding/json"
+	"strings"
 
 	"github.com/monstercameron/GoWebFrameWerks/app"
 	"github.com/monstercameron/GoWebFrameWerks/h"
@@ -16,14 +16,23 @@ import (
 	"github.com/monstercameron/GoWebFrameWidgets/widgets"
 )
 
-// NewApp builds the application used by both the server and the client.
-func NewApp() *app.App {
-	// Client navigations cross-fade (pageIn/pageOut in style.go), and focus
-	// moves to the new page's main with its title announced (the live
-	// region in page).
-	mux := router.New(router.WithViewTransition(), router.WithA11yFocus())
+// NewApp is the whole site in one application: development and tests.
+//
+// In production the client is two bundles, so visitors don't download the
+// editor and the chat: cmd/client is NewPublicApp and cmd/private is
+// NewPrivateApp, and the server sends each path its own (cmd/server).
+func NewApp() *app.App { return newApp(true, publicRoutes, privateRoutes) }
+
+// NewPublicApp is everything visitors see.
+func NewPublicApp() *app.App { return newApp(false, publicRoutes) }
+
+// NewPrivateApp is the editor and the chat. Links from it to the public
+// pages load them afresh.
+func NewPrivateApp() *app.App { return newApp(true, privateRoutes) }
+
+func publicRoutes(mux *router.Mux) {
 	// Each page is served once per language; the URL alone sets the language.
-	pages := map[string]func(context.Context, any) h.Node{"/": HomePage, "/encores": EncoresPage}
+	pages := map[string]func(context.Context, any) h.Node{"/": HomePage, "/encores": EncoresPage, "/services": ServicesPage}
 	for _, l := range langs {
 		for p, fn := range pages {
 			handle := func(ctx context.Context, _ *router.Context) h.Node { return fn(withLang(ctx, l), nil) }
@@ -35,20 +44,47 @@ func NewApp() *app.App {
 		}
 	}
 	blogRoutes(mux)
+}
+
+func privateRoutes(mux *router.Mux) {
 	adminRoutes(mux)
+	chatRoutes(mux)
+}
+
+// PrivatePath reports the paths NewPrivateApp serves.
+func PrivatePath(p string) bool {
+	for _, prefix := range []string{"/admin", "/chat"} {
+		if p == prefix || strings.HasPrefix(p, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func newApp(private bool, routes ...func(*router.Mux)) *app.App {
+	// Client navigations cross-fade (pageIn/pageOut in style.go), and focus
+	// moves to the new page's main with its title announced (the live
+	// region in page). Links keep the colour mode the address carries.
+	mux := router.New(router.WithViewTransition(), router.WithA11yFocus(), router.StickyQuery(modeParam))
+	for _, add := range routes {
+		add(mux)
+	}
 	mux.ErrorPage(ErrorPage)
 	mux.NotFound(func(ctx context.Context, rc *router.Context) h.Node {
 		p := rc.Path(rx.Untracked())
+		if len(routes) == 1 && private != PrivatePath(p) && leaveFor(p) {
+			return h.None() // the other bundle's page: the browser is loading it
+		}
 		l, _ := splitLang(p)
 		return NotFoundPage(withLang(ctx, l), p)
 	})
 	return app.New(mux,
-		app.WithGlobalCSS(globalCSS()...),
-		app.WithI18n(i18n.Config{DefaultLocale: "en", Supported: langs, Bundle: bundle()}),
+		app.WithGlobalCSS(globalCSS(private)...),
+		// The URL alone sets the language.
+		app.WithI18n(i18n.Config{DefaultLocale: "en", Supported: langs, Bundle: bundle(), NoCookie: true, NoAcceptLanguage: true}),
+		// Its JSON codec also reads the loader results that come down in the
+		// page, so hydration doesn't fetch them again.
 		app.WithRPC(API),
-		// Loader results come down in the page, so hydration doesn't fetch
-		// them again (encoding/json is already in the client for RPC).
-		app.WithBootCodec(jsonCodec{}),
 	)
 }
 
@@ -67,8 +103,3 @@ func bundle() *i18n.Bundle {
 	}
 	return b
 }
-
-type jsonCodec struct{}
-
-func (jsonCodec) Marshal(v any) ([]byte, error)        { return json.Marshal(v) }
-func (jsonCodec) Unmarshal(data []byte, dst any) error { return json.Unmarshal(data, dst) }

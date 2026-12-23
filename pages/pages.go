@@ -1,8 +1,9 @@
 //go:build !js || !wasm
 
 // Package pages serves the pages cmd/prebuild rendered and compressed at
-// build time, so no request renders or compresses a page. Werks has no
-// static export for SSR apps yet (GoWebFrameWerks#177).
+// build time, so no request renders or compresses a page. Werks' own export
+// (fw export --target static --ssr) has one copy of each page, and this site
+// needs one per colour mode, chosen by the address or a cookie.
 package pages
 
 import (
@@ -22,7 +23,7 @@ const ManifestName = "pages.json"
 
 // Manifest maps URL paths to prerendered pages.
 type Manifest struct {
-	// Built is when cmd/prebuild ran; it stamps every served file (Stamp).
+	// Built is when cmd/prebuild ran.
 	Built time.Time       `json:"built"`
 	Pages map[string]Page `json:"pages"`
 	// NotFound maps a path prefix ("/", "/es/") to its 404 page; the longest
@@ -86,6 +87,7 @@ func Load(fsys fs.FS) (m *Manifest, ok bool, err error) {
 // 304s. Unknown paths get the prerendered 404 page, except paths live
 // passes on (probes, framework assets); everything else goes to next.
 func (m *Manifest) Handler(fsys fs.FS, live func(path string) bool, next http.Handler) http.Handler {
+	files := m.files(fsys)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			next.ServeHTTP(w, r)
@@ -93,7 +95,7 @@ func (m *Manifest) Handler(fsys fs.FS, live func(path string) bool, next http.Ha
 		}
 		p := r.URL.Path
 		if page, ok := m.Pages[p]; ok {
-			serve(w, r, fsys, page)
+			serve(w, r, files, page)
 			return
 		}
 		if live(p) {
@@ -101,7 +103,7 @@ func (m *Manifest) Handler(fsys fs.FS, live func(path string) bool, next http.Ha
 			return
 		}
 		if page, ok := m.notFound(path.Clean("/" + p)); ok {
-			serve(w, r, fsys, page)
+			serve(w, r, files, page)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -119,7 +121,27 @@ func (m *Manifest) notFound(p string) (Page, bool) {
 	return page, found
 }
 
-func serve(w http.ResponseWriter, r *http.Request, fsys fs.FS, page Page) {
+// files is a handler for every page, by file name. Each remembers its page's
+// hash, so they are made once. Pages change with every deploy: always
+// revalidate (a 304 is cheap). An error page is sent whole with its own
+// status, never as a 304 or a range.
+func (m *Manifest) files(fsys fs.FS) map[string]http.Handler {
+	out := map[string]http.Handler{}
+	for _, set := range []map[string]Page{m.Pages, m.NotFound} {
+		for _, p := range set {
+			for _, f := range append([]Page{p}, variantList(p)...) {
+				opts := []compresshttp.FileOption{compresshttp.WithCacheControl("no-cache")}
+				if f.Status != 0 {
+					opts = append(opts, compresshttp.WithStatus(f.Status))
+				}
+				out[f.File] = compresshttp.File(fsys, f.File, opts...)
+			}
+		}
+	}
+	return out
+}
+
+func serve(w http.ResponseWriter, r *http.Request, files map[string]http.Handler, page Page) {
 	h := w.Header()
 	if len(page.Variants) > 0 {
 		h.Add("Vary", "Cookie")
@@ -130,49 +152,8 @@ func serve(w http.ResponseWriter, r *http.Request, fsys fs.FS, page Page) {
 	for k, v := range page.Header {
 		h.Set(k, v)
 	}
-	// Pages change with every deploy: always revalidate (a 304 is cheap).
-	h.Set("Cache-Control", "no-cache")
-	if page.Status == http.StatusOK || page.Status == 0 {
-		compresshttp.File(fsys, page.File).ServeHTTP(w, r)
-		return
-	}
-	// An error page is sent whole with its own status, never as a 304 or a
-	// range.
-	r = r.Clone(r.Context())
-	for _, k := range []string{"If-None-Match", "If-Modified-Since", "If-Range", "Range"} {
-		r.Header.Del(k)
-	}
-	compresshttp.File(fsys, page.File).ServeHTTP(&statusWriter{ResponseWriter: w, status: page.Status}, r)
+	files[page.File].ServeHTTP(w, r)
 }
-
-// statusWriter replaces a 200 with the page's own status.
-type statusWriter struct {
-	http.ResponseWriter
-	status int
-	wrote  bool
-}
-
-func (w *statusWriter) WriteHeader(code int) {
-	if w.wrote {
-		return
-	}
-	w.wrote = true
-	if code == http.StatusOK {
-		code = w.status
-	}
-	w.Header().Del("ETag")
-	w.Header().Del("Last-Modified")
-	w.ResponseWriter.WriteHeader(code)
-}
-
-func (w *statusWriter) Write(b []byte) (int, error) {
-	if !w.wrote {
-		w.WriteHeader(http.StatusOK)
-	}
-	return w.ResponseWriter.Write(b)
-}
-
-func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func variantList(p Page) []Page {
 	out := make([]Page, 0, len(p.Variants))

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
-	"time"
 )
 
 func site(t *testing.T) (*Manifest, fstest.MapFS) {
@@ -102,33 +101,34 @@ func TestLoadWithoutPrerender(t *testing.T) {
 	}
 }
 
-// Two builds of the same size must not share validators.
-func TestStampChangesETagPerBuild(t *testing.T) {
+// Two builds of the same size must not share validators, though embedded
+// files have no modification time.
+func TestETagFollowsContent(t *testing.T) {
 	m, fsys := site(t)
 	fsys2 := fstest.MapFS{}
 	for k, v := range fsys {
 		fsys2[k] = v
 	}
 	fsys2["index.html.br"] = &fstest.MapFile{Data: []byte("BR-hom3")} // same size, new content
-	etag := func(f fs.FS) string {
+	get := func(f fs.FS, hdr ...string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest("GET", "/", nil)
 		r.Header.Set("Accept-Encoding", "br")
+		for i := 0; i+1 < len(hdr); i += 2 {
+			r.Header.Set(hdr[i], hdr[i+1])
+		}
 		m.Handler(f, func(string) bool { return false }, http.NotFoundHandler()).ServeHTTP(w, r)
-		return w.Header().Get("ETag")
+		return w
 	}
-	t1 := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	a, b := etag(Stamp(fsys, t1)), etag(Stamp(fsys2, t1.Add(time.Minute)))
+	a, b := get(fsys).Header().Get("ETag"), get(fsys2).Header().Get("ETag")
 	if a == "" || a == b {
 		t.Fatalf("builds share ETag %q", a)
 	}
-	w := httptest.NewRecorder()
-	r := httptest.NewRequest("GET", "/", nil)
-	r.Header.Set("Accept-Encoding", "br")
-	r.Header.Set("Range", "bytes=0-1")
-	m.Handler(Stamp(fsys, t1), func(string) bool { return false }, http.NotFoundHandler()).ServeHTTP(w, r)
-	if w.Code != http.StatusPartialContent || w.Body.String() != "BR" {
-		t.Fatalf("range through Stamp: %d %q", w.Code, w.Body.String())
+	if w := get(fsys2, "If-None-Match", a); w.Code != http.StatusOK {
+		t.Fatalf("the old build's ETag still answers %d", w.Code)
+	}
+	if w := get(fsys, "Range", "bytes=0-1"); w.Code != http.StatusPartialContent || w.Body.String() != "BR" {
+		t.Fatalf("range: %d %q", w.Code, w.Body.String())
 	}
 }
 

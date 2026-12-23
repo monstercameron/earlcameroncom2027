@@ -84,9 +84,9 @@ var blogGlobals = []css.GlobalRule{
 	// contents, so its paragraphs flow as the box's own.
 	proseRule("> *", "margin-block: 0 1.1em"),
 	proseRule("> :last-child", "margin-block-end: 0"),
-	proseRule("h2", "margin-block: 1.8em 0.5em; font-family: var(--fw-font-display); font-weight: 400; font-size: 2.1rem; line-height: 1.1; scroll-margin-top: 6rem"),
-	proseRule("h3", "margin-block: 1.5em 0.4em; font-weight: 600; font-size: 1.3rem; line-height: 1.25; scroll-margin-top: 6rem"),
-	proseRule(":is(h4, h5, h6)", "margin-block: 1.3em 0.3em; font-weight: 600; font-size: 1.1rem; scroll-margin-top: 6rem"),
+	proseRule("h2", "margin-block: 1.8em 0.5em; font-family: var(--fw-font-display); font-weight: 400; font-size: 2.1rem; line-height: 1.1; scroll-margin-top: var(--fw-space-lg)"),
+	proseRule("h3", "margin-block: 1.5em 0.4em; font-weight: 600; font-size: 1.3rem; line-height: 1.25; scroll-margin-top: var(--fw-space-lg)"),
+	proseRule(":is(h4, h5, h6)", "margin-block: 1.3em 0.3em; font-weight: 600; font-size: 1.1rem; scroll-margin-top: var(--fw-space-lg)"),
 	proseRule("a", "color: var(--ec-cobalt); text-decoration-thickness: var(--fw-border-width); text-underline-offset: 0.18em"),
 	proseRule("a:hover", "text-decoration-thickness: var(--fw-border-width-accent)"),
 	proseRule(":is(ul, ol)", "padding-inline-start: 1.3em"),
@@ -149,8 +149,8 @@ var (
 
 // Pictures in a post. A figure keeps the text's measure; a banner spans the
 // article, over the contents column (the article is the container its
-// width is measured against); a gallery is a tight grid whose first picture
-// leads when there are three or five or more. Captions carry a short
+// width is measured against); a gallery is a Widgets ImageGallery.
+// Captions carry a short
 // primary rule, like the rest of the site's labels.
 var (
 	proseChunk   = sheet("display: contents")
@@ -170,29 +170,7 @@ var (
 	bannerLink = sheet("inline-size: 100%; overflow: hidden; pointer-events: auto")
 	bannerImg  = sheet("display: block; inline-size: 100%; block-size: auto; aspect-ratio: 21 / 9; max-block-size: 75vh; object-fit: cover; border-radius: var(--fw-radius-md); background: var(--fw-surface)", "aspect-ratio: 4 / 3")
 
-	galleryBox  = sheet("margin: 1.7em 0 1.9em; --part: " + yellow)
-	galleryGrid = sheet("display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-flow: dense; gap: var(--fw-space-xs); margin: 0; padding: 0; list-style: none", "grid-template-columns: repeat(2, minmax(0, 1fr))")
-	galleryCell = sheet("min-inline-size: 0; margin: 0")
-	galleryLink = sheet("inline-size: 100%; block-size: 100%; border-radius: var(--fw-radius-sm); overflow: hidden")
-	galleryImg  = &ds.Lazy{Build: func() css.Sheet {
-		return css.Style(css.Decls("display: block; inline-size: 100%; block-size: 100%; aspect-ratio: 1; object-fit: cover; background: var(--fw-surface)"),
-			css.Media(motionOK, css.Decls("transition: transform var(--fw-duration-moderate) var(--fw-ease-out)")))
-	}}
-
-	// The viewer fills the screen, dark whatever the page's mode, so the
-	// picture is the only thing lit.
-	viewerBox    = sheet("position: fixed; inset: 0; inline-size: 100vw; block-size: 100dvh; max-inline-size: none; max-block-size: none; margin: 0; padding: 0; border: 0; background: color-mix(in srgb, black 97%, transparent); backdrop-filter: blur(18px); color: var(--fw-fg); overscroll-behavior: contain")
-	viewerFrame  = sheet("display: grid; grid-template-rows: minmax(0, 1fr) auto; block-size: 100%")
-	viewerStage  = sheet("display: grid; place-items: center; min-block-size: 0; padding: var(--fw-space-lg) var(--fw-space-lg) 0; touch-action: pan-y pinch-zoom; cursor: zoom-out; user-select: none", "padding: var(--fw-space-sm) 0 0")
-	viewerFigure = &ds.Lazy{Build: func() css.Sheet {
-		return css.Style(css.Decls("display: grid; justify-items: center; gap: var(--fw-space-sm); margin: 0; min-block-size: 0; max-block-size: 100%; cursor: auto"),
-			css.Media(motionOK, css.Decls("animation: ec-pic-in var(--fw-duration-moderate) var(--fw-ease-out) backwards")))
-	}}
-	viewerImg     = sheet("display: block; inline-size: auto; block-size: auto; max-inline-size: 100%; max-block-size: calc(100dvh - 9rem); object-fit: contain; border-radius: var(--fw-radius-sm)", "border-radius: 0; max-block-size: calc(100dvh - 8rem)")
-	viewerCaption = sheet("max-inline-size: 60ch; padding-inline: var(--fw-space-md); text-align: center; font-style: italic; font-size: var(--fw-text-md); line-height: 1.4; color: var(--fw-fg-soft)")
-	viewerBar     = sheet("display: flex; align-items: center; justify-content: space-between; gap: var(--fw-space-md); padding: var(--fw-space-sm) var(--fw-space-lg) max(var(--fw-space-sm), env(safe-area-inset-bottom))", "padding-inline: var(--fw-space-md)")
-	viewerCount   = sheet("margin: 0; font-variant-numeric: tabular-nums; font-size: var(--fw-text-sm); color: var(--fw-fg-soft)")
-	viewerActs    = sheet("display: flex; gap: var(--fw-space-xs)")
+	galleryBox = sheet("margin: 1.7em 0 1.9em", "--fw-size-slide: 9rem") // two in a row on phones
 
 	// Code sits on Widgets' code colours, dark in both modes, under a
 	// header in the page's own: the language in the italic label voice,
@@ -218,22 +196,12 @@ var (
 )
 
 var picGlobals = []css.GlobalRule{
-	css.Keyframes("ec-pic-in", css.KeyframeStop{Offset: "from", Rules: []css.Rule{css.Decls("opacity: 0; transform: scale(0.985)")}}),
-	// The page stays put behind the viewer.
-	css.Global(css.LayerBaseState, `:root:has(dialog[open])`, css.Decls("overflow: hidden")),
-	css.Global(css.LayerBaseState, `dialog[data-theme]::backdrop`, css.Decls("background: transparent")),
+	// The viewer's counter, which is too small for the display face.
+	css.Global(css.LayerBaseState, `[role="dialog"] p[role="status"]`, css.Decls("font-family: var(--fw-font-body); font-size: var(--fw-text-md)")),
 	// The expand hint shows on hover and focus, and always on touch screens.
 	css.Global(css.LayerBaseState, `a[aria-haspopup="dialog"]:is(:hover, :focus-visible) > span[aria-hidden]`, css.Decls("opacity: 1")),
 	css.GlobalMedia(css.LayerBaseState, "(hover: none)", `a[aria-haspopup="dialog"] > span[aria-hidden]`, css.Decls("opacity: 0.9")),
 	css.GlobalMedia(css.LayerBaseState, motionOK, `a[aria-haspopup="dialog"]:hover > img`, css.Decls("transform: scale(1.025)")),
-	// Galleries of three: the first picture leads, two high.
-	css.Global(css.LayerBaseState, `ul[data-count="3"]`, css.Decls("grid-template-columns: repeat(2, minmax(0, 1fr))")),
-	css.Global(css.LayerBaseState, `ul[data-count="3"] > li:first-child`, css.Decls("grid-row: span 2; position: relative")),
-	css.Global(css.LayerBaseState, `ul[data-count="3"] > li:first-child > a`, css.Decls("position: absolute; inset: 0")),
-	css.Global(css.LayerBaseState, `ul[data-count="3"] > li:first-child img`, css.Decls("aspect-ratio: auto")),
-	// Two and four sit in pairs; five and more lead with a large square.
-	css.Global(css.LayerBaseState, `ul:is([data-count="2"], [data-count="4"])`, css.Decls("grid-template-columns: repeat(2, minmax(0, 1fr))")),
-	css.Global(css.LayerBaseState, `ul[data-count="5"] > li:first-child`, css.Decls("grid-column: span 2; grid-row: span 2")),
 
 	// Code: each line is a block, so a marked line can be tinted edge to
 	// edge, and the colours come from the site's primaries, lightened for

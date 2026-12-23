@@ -124,6 +124,36 @@ func homeMeta(ctx context.Context) pageMeta {
 	}
 }
 
+func servicesMeta(ctx context.Context) pageMeta {
+	offer := func(key string) obj {
+		return obj{"@type": "Offer", "itemOffered": obj{"@type": "Service", "name": t(ctx, key)}}
+	}
+	return pageMeta{
+		Path:     "/services",
+		Title:    t(ctx, "seo.sv.title"),
+		Desc:     t(ctx, "seo.sv.desc"),
+		Kind:     "website",
+		Image:    ogImage(ctx, "services"),
+		ImageAlt: t(ctx, "seo.sv.alt"),
+		LD: obj{
+			"@context": "https://schema.org",
+			"@type":    "WebPage",
+			"url":      siteURL + href(ctx, "/services"),
+			"name":     t(ctx, "seo.sv.title"),
+			"mainEntity": obj{
+				"@type":       "Service",
+				"name":        t(ctx, "sv.title"),
+				"description": t(ctx, "sv.claim"),
+				"provider":    person(ctx),
+				"hasOfferCatalog": obj{
+					"@type": "OfferCatalog", "name": t(ctx, "sv.claim"),
+					"itemListElement": []obj{offer("sv.web"), offer("sv.pro"), offer("sv.app"), offer("sv.host")},
+				},
+			},
+		},
+	}
+}
+
 func encoresMeta(ctx context.Context) pageMeta {
 	favs := content.FavoritesIn(langOf(ctx))
 	list := make([]obj, len(favs))

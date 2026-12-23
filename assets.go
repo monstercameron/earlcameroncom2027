@@ -11,6 +11,9 @@ import (
 //go:embed all:dist
 var distEmbed embed.FS
 
+//go:embed all:dist-private
+var distPrivateEmbed embed.FS
+
 //go:embed public
 var publicEmbed embed.FS
 
@@ -23,6 +26,9 @@ func Prerendered() fs.FS { return sub(prerenderedEmbed, "prerendered") }
 
 // Dist returns the built client assets.
 func Dist() fs.FS { return sub(distEmbed, "dist") }
+
+// DistPrivate returns the editor and chat client (empty in a dev build).
+func DistPrivate() fs.FS { return sub(distPrivateEmbed, "dist-private") }
 
 // Public returns the fonts, images and licences served at the site root.
 func Public() fs.FS { return sub(publicEmbed, "public") }

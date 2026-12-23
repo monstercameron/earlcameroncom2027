@@ -2,12 +2,10 @@
 
 package ui
 
-func rememberMode(string) {}
+func ownerCookie() bool { return false }
 
-// cookieMode is empty on the server, where the request's mode comes in the
-// context instead (WithRequestMode).
-func cookieMode() string { return "" }
+func rememberOwner() {}
 
-func urlMode() string { return "" }
+func forgetOwner() {}
 
-func showModeInURL(string) {}
+func loadPage(string) {}

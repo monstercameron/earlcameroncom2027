@@ -49,6 +49,29 @@ type adminKey struct{}
 type adminSession struct {
 	token string
 	ok    bool
+	agent string // the browser
+	lost  bool   // the store didn't say whether it is live
+}
+
+// liveSession looks a session up, twice if it must: an author whose session
+// can't be read just now isn't signed out.
+func liveSession(ctx context.Context, s *blog.Store, token string) (ok bool, err error) {
+	if ok, err = s.Session(ctx, token); err != nil && ctx.Err() == nil {
+		ok, err = s.Session(ctx, token)
+	}
+	if err != nil && ctx.Err() == nil && blogBackend.log != nil {
+		blogBackend.log.Error("a session can't be read", "err", err)
+	}
+	return ok, err
+}
+
+// stillIn says whether the session that a long request began with is live.
+func stillIn(ctx context.Context) bool {
+	if blogBackend.store == nil {
+		return true
+	}
+	ok, err := blogBackend.store.Session(ctx, sessionOf(ctx).token)
+	return ok || err != nil
 }
 
 // AdminSession reads the editor cookie on every request and records whether
@@ -62,17 +85,23 @@ func AdminSession(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		var sess adminSession
+		sess := adminSession{agent: r.UserAgent()}
 		if c, err := r.Cookie(AdminCookie); err == nil {
 			sess.token = c.Value
-			sess.ok, _ = s.Session(r.Context(), c.Value)
+			sess.ok, err = liveSession(r.Context(), s, c.Value)
+			sess.lost = err != nil
 		}
 		r = r.WithContext(context.WithValue(r.Context(), adminKey{}, sess))
-		if p := r.URL.Path; p == "/admin" || strings.HasPrefix(p, "/admin/") {
+		// The chat page is private in the same way.
+		if p := r.URL.Path; p == "/admin" || strings.HasPrefix(p, "/admin/") || p == "/chat" || strings.HasPrefix(p, "/chat/") {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 			open := p == "/admin/login" || p == "/admin/setup"
 			switch {
+			case sess.lost && !open:
+				w.Header().Set("Retry-After", "2")
+				http.Error(w, "The server is busy. Try again in a moment.", http.StatusServiceUnavailable)
+				return
 			case !sess.ok && !open:
 				http.Redirect(w, r, "/admin/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
 				return
@@ -85,12 +114,52 @@ func AdminSession(next http.Handler) http.Handler {
 	})
 }
 
+// OwnerHint keeps OwnerCookie in step with the session. It goes in front of
+// every page, the prerendered ones too, so a browser that is signed in has
+// the menu link wherever it lands. Visitors have neither cookie and cost
+// nothing.
+func OwnerHint(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s := blogBackend.store
+		if page := r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/html"); s != nil && page {
+			admin, _ := r.Cookie(AdminCookie)
+			hint, _ := r.Cookie(OwnerCookie)
+			if admin != nil || hint != nil {
+				ok, err := false, error(nil)
+				if admin != nil {
+					ok, err = liveSession(r.Context(), s, admin.Value)
+				}
+				if err != nil {
+					// Nobody knows; it stays as it is.
+				} else if ok && hint == nil {
+					http.SetCookie(w, ownerCookieFor(30*24*3600))
+				} else if !ok && hint != nil {
+					http.SetCookie(w, ownerCookieFor(-1))
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func ownerCookieFor(age int) *http.Cookie {
+	return &http.Cookie{Name: OwnerCookie, Value: "1", Path: "/", MaxAge: age, Secure: true, SameSite: http.SameSiteLaxMode}
+}
+
 func sessionOf(ctx context.Context) adminSession {
 	s, _ := ctx.Value(adminKey{}).(adminSession)
 	return s
 }
 
 var errSignedOut = rpc.Error(http.StatusUnauthorized, "signed_out", "Your session has ended. Sign in again.")
+
+// signedOut is why a request without a live session is refused.
+func signedOut(ctx context.Context) error {
+	if sessionOf(ctx).lost {
+		return rpc.Error(http.StatusServiceUnavailable, "busy", "The server is busy. Try again in a moment.")
+	}
+	return errSignedOut
+}
 
 // admin checks for a live session and returns the store.
 func admin(ctx context.Context) (*blog.Store, error) {
@@ -99,7 +168,7 @@ func admin(ctx context.Context) (*blog.Store, error) {
 		return nil, err
 	}
 	if !sessionOf(ctx).ok {
-		return nil, errSignedOut
+		return nil, signedOut(ctx)
 	}
 	return s, nil
 }
@@ -201,7 +270,7 @@ func init() {
 		if err != nil {
 			return AdminStatus{}, err
 		}
-		tok, err := s.SignIn(ctx, blogBackend.throttle, in.Password, in.Code, "")
+		tok, err := s.SignIn(ctx, blogBackend.throttle, in.Password, in.Code, sessionOf(ctx).agent)
 		switch {
 		case errors.Is(err, blog.ErrThrottled):
 			wait := blogBackend.throttle.RetryAfter(time.Now().UTC())

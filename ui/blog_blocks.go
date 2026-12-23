@@ -2,8 +2,6 @@ package ui
 
 import (
 	"context"
-	"fmt"
-	"html"
 	"math"
 	"strconv"
 	"strings"
@@ -13,7 +11,6 @@ import (
 	"github.com/monstercameron/GoWebFrameWerks/h"
 	"github.com/monstercameron/GoWebFrameWerks/i18n"
 	"github.com/monstercameron/GoWebFrameWerks/rx"
-	"github.com/monstercameron/GoWebFrameWerks/sanitize"
 	"github.com/monstercameron/GoWebFrameWidgets/charts"
 	"github.com/monstercameron/GoWebFrameWidgets/ds"
 	"github.com/monstercameron/GoWebFrameWidgets/kit"
@@ -100,7 +97,6 @@ func codeBlock(ctx context.Context, c *BlogCode) h.Node {
 // Vimeo video. An embed is a poster and a play button until it is
 // pressed; only then is the provider's player loaded, so reading a post
 // sends nothing to them (the poster is fetched and kept by this server).
-// Widgets has no video or embed component yet (GoWebFrameWidgets#176).
 func videoBlock(ctx context.Context, v *BlogVideo) h.Node {
 	frame := []h.Item{videoFrame.Sheet()}
 	if v.Vertical {
@@ -136,13 +132,13 @@ func embedFrame(ctx context.Context, v *BlogVideo, frame []h.Item) h.Node {
 	if title == "" {
 		title = t(ctx, "video.untitled")
 	}
-	return h.IfElse(playing.Get, func(ctx context.Context) h.Node {
+	return h.WithContext(ctx, h.IfElse(playing.Get, func(ctx context.Context) h.Node {
 		// The poster that had focus is gone, so focus moves to the player's
 		// frame; Tab goes on into the player.
 		ref := &h.ElRef{}
 		app.Go(ctx, func(context.Context) { ref.Focus() })
 		return h.Div(append(frame, h.Ref(ref), h.Attr("tabindex", "-1"), h.Attr("role", "group"), h.Attr("aria-label", title),
-			h.RawHTML(playerHTML(v.Embed, title)))...)
+			player(v.Embed, title))...)
 	}, func(ctx context.Context) h.Node {
 		poster := []h.Item{videoPoster.Sheet(), h.Href(v.Src), h.Attr("target", "_blank"), h.Attr("rel", "noopener"),
 			h.Attr("aria-label", t(ctx, "video.play", i18n.Str("title", title), i18n.Str("site", provider))),
@@ -162,25 +158,28 @@ func embedFrame(ctx context.Context, v *BlogVideo, frame []h.Item) h.Node {
 			h.Span(videoPlay.Sheet(), h.Attr("aria-hidden", "true"), cue("play")(ctx)),
 			h.Span(videoSite.Sheet(), h.Attr("aria-hidden", "true"), h.T(t(ctx, "video.on", i18n.Str("site", provider)))))
 		return h.Div(append(frame, h.A(poster...))...)
-	})
+	}))
 }
+
+// players are the origins of the two players, as in the page's frame-src
+// (contentPolicy in cmd/server).
+var players = []string{"https://www.youtube-nocookie.com", "https://player.vimeo.com"}
 
 // trustedEmbed reports whether a player address is one of the two the
 // page's frame-src allows; anything else stays a link.
 func trustedEmbed(u string) bool {
-	return strings.HasPrefix(u, "https://www.youtube-nocookie.com/embed/") || strings.HasPrefix(u, "https://player.vimeo.com/video/")
+	return strings.HasPrefix(u, players[0]+"/embed/") || strings.HasPrefix(u, players[1]+"/video/")
 }
 
-// playerHTML is the provider's player. Werks has no iframe element
-// (h.Elem refuses one, GoWebFrameWerks#208), so it is written as audited
-// HTML: the address is checked against the two players and every
-// attribute is escaped.
-func playerHTML(embed, title string) sanitize.SafeHTML {
+// player is the provider's player, in a sandbox that lets it play, keep its
+// own settings and open the video on the provider's site.
+func player(embed, title string) h.Node {
 	if !trustedEmbed(embed) {
-		return sanitize.HTML("", sanitize.Policy{})
+		return h.None()
 	}
-	return sanitize.TrustedHTML(fmt.Sprintf(`<iframe src="%s" title="%s" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`,
-		html.EscapeString(embed), html.EscapeString(title)))
+	return h.IFrame(h.IFrameOpts{Src: embed, Origins: players, Title: title, Loading: "eager",
+		Allow:   []string{"autoplay", "encrypted-media", "picture-in-picture", "fullscreen"},
+		Sandbox: []string{"allow-scripts", "allow-same-origin", "allow-presentation", "allow-popups", "allow-popups-to-escape-sandbox"}})
 }
 
 // ---- Charts -----------------------------------------------------------------
@@ -232,8 +231,6 @@ func drawChart(ctx context.Context, c *BlogChart) h.Node {
 		}
 		return out
 	}
-	// No series keys: a key picks a hashed palette slot, not the site's
-	// order (GoWebFrameWidgets#177).
 	runs := make([]charts.Values, len(c.Series))
 	for i, s := range c.Series {
 		runs[i] = charts.Values{Name: kit.Lit(s.Name), Values: values(s)}

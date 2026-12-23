@@ -4,7 +4,11 @@ package blog
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha1"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -120,6 +124,30 @@ func TestSignIn(t *testing.T) {
 	if ok, _ := s.Session(ctx, tok); !ok {
 		t.Fatal("session not live")
 	}
+	if l, err := s.Tries(ctx); err != nil || len(l) != 2 || !l[0].OK || l[0].Agent != "test" || l[1].OK {
+		t.Fatalf("%+v %v", l, err)
+	}
+	old, _ := s.StartSession(ctx, "an old phone")
+	third, _ := s.StartSession(ctx, "a library")
+	l, err := s.Logins(ctx, tok)
+	if err != nil || len(l) != 3 || !l[0].Mine || l[0].Agent != "test" || l[1].Mine {
+		t.Fatalf("%+v %v", l, err)
+	}
+	for _, v := range l {
+		if v.Agent == "an old phone" {
+			_ = s.EndLogin(ctx, v.ID, tok)
+		}
+	}
+	if ok, _ := s.Session(ctx, old); ok {
+		t.Fatal("the phone is still signed in")
+	}
+	_ = s.EndLogin(ctx, "", tok)
+	if ok, _ := s.Session(ctx, third); ok {
+		t.Fatal("the library is still signed in")
+	}
+	if ok, _ := s.Session(ctx, tok); !ok {
+		t.Fatal("this one was signed out")
+	}
 	// The same code can't be used twice.
 	if _, err := s.SignIn(ctx, th, "correct horse battery staple", code, ""); !errors.Is(err, ErrBadCredentials) {
 		t.Fatalf("replayed code: %v", err)
@@ -157,6 +185,9 @@ func TestTOTPVectors(t *testing.T) {
 	for unix, want := range map[int64]string{59: "287082", 1111111109: "081804", 1234567890: "005924", 2000000000: "279037"} {
 		if got := totpAt(secret, unix/totpStep); got != want {
 			t.Errorf("T=%d: %s, want %s", unix, got, want)
+		}
+		if step, ok := matchTOTP(secret, want[:3]+" "+want[3:], time.Unix(unix, 0)); !ok || step != unix/totpStep {
+			t.Errorf("T=%d: %s doesn't match (%d, %v)", unix, want, step, ok)
 		}
 	}
 }
@@ -196,5 +227,27 @@ func TestSetupTokenExpires(t *testing.T) {
 	}
 	if _, ok := tok.Secret(v); ok {
 		t.Fatal("expired token still gives the secret")
+	}
+}
+
+// totpAt is RFC 6238 written out, so the tests don't check Werks' code
+// against itself.
+func totpAt(secret []byte, step int64) string {
+	mac := hmac.New(sha1.New, secret)
+	_ = binary.Write(mac, binary.BigEndian, step)
+	sum := mac.Sum(nil)
+	off := sum[len(sum)-1] & 0x0f
+	return fmt.Sprintf("%06d", binary.BigEndian.Uint32(sum[off:off+4])&0x7fffffff%1_000_000)
+}
+
+// A password set before the site used Werks' auth (two threads, not four)
+// still signs in.
+func TestOldPasswordHash(t *testing.T) {
+	const old = "$argon2id$v=19$m=65536,t=3,p=2$45s0wuM3jX3BxONMMujE8g$Urju8EabLYRsTu116H5YFlxkaj04dPuxrzT/lOwJnCg"
+	if !checkPassword(old, "correct horse battery staple") {
+		t.Error("the old hash no longer matches")
+	}
+	if checkPassword(old, "correct horse battery stable") || checkPassword("", "correct horse battery staple") {
+		t.Error("a wrong password or no hash matched")
 	}
 }

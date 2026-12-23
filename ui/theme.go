@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"slices"
+
 	"github.com/monstercameron/earlcameroncom2027/glyph"
 
 	"github.com/monstercameron/GoWebFrameWerks/css"
@@ -41,6 +43,8 @@ var theme = ds.Config{
 		{Name: "--fw-leading-normal", Light: "1.6"},
 		{Name: "--fw-leading-display", Light: "1"},
 		{Name: "--fw-tracking-display", Light: "0"},
+		// Italiana has one weight; at the default the browser fakes a bold.
+		{Name: "--fw-weight-brand", Light: "400"},
 	},
 }
 
@@ -57,9 +61,13 @@ func fontFace(family, file, weight, style string) css.GlobalRule {
 
 // globalCSS is the reset, the tokens and the font faces. It is the only
 // stylesheet the site has.
-func globalCSS() []css.GlobalRule {
+func globalCSS(private bool) []css.GlobalRule {
+	extra := []css.GlobalRule{}
+	if private {
+		extra = slices.Concat(chatGlobals, cutGlobals, seekGlobals, mapGlobals, hueRules)
+	}
 	return append(append([]css.GlobalRule{
-		pageReset, rootDark, rootLight, partLight, partDark, brandWeight, brandNarrow, navLine, navHover, navCurrent, revealHide, revealHead, revealBody, revealLine, revealRise, revealFade, liftReady, liftHover, newTab, newTabWide, langInMenu, newTabFirst, servicesBtn, servicesCue, cvRule, cvDates, darkShots,
+		pageReset, rootDark, rootLight, partLight, partDark, brandWeight, brandNarrow, brandSmall, barSmall, brandTight, navTight, navTightest, navOwner, navLine, navHover, navCurrent, revealHide, revealHead, revealBody, revealLine, revealRise, revealFade, liftReady, liftHover, newTabFirst, servicesBtn, servicesCue, cvRule, cvDates, darkShots,
 		darkOnly, darkOnlyOn, lightOnlyOff, moreBox, moreSummary, moreMarker, moreBody, engageFill, moreList, moreItem,
 		notePlay, playheadMove, bootGrow, bootGiveUp, bootDone, bootDoneFill, pageOut, pageIn, pageOld, pageNew, pageHeader, pageHold, pageStill, splashLen, ecRise, ecSettle,
 		fontFace("Italiana", "italiana-latin-400-normal.woff2", "400", "normal"),
@@ -67,5 +75,5 @@ func globalCSS() []css.GlobalRule {
 		fontFace("EB Garamond", "eb-garamond-latin-400-italic.woff2", "400", "italic"),
 		fontFace("EB Garamond", "eb-garamond-latin-500-normal.woff2", "500", "normal"),
 		fontFace("EB Garamond", "eb-garamond-latin-600-normal.woff2", "600", "normal"),
-	}, append(append(append(loadStagger, revealStagger...), append(blogGlobals, picGlobals...)...), theme.Globals()...)...), glyph.GlobalsFor(usedGlyphs...)...)
+	}, append(append(append(loadStagger, revealStagger...), append(append(append([]css.GlobalRule{}, blogGlobals...), picGlobals...), extra...)...), theme.Globals()...)...), glyph.GlobalsFor(usedGlyphs...)...)
 }

@@ -38,6 +38,14 @@ services:
       MAX_INFLIGHT: "256"               # pages rendering at once
       QUEUE_TIMEOUT: "2s"               # wait for a slot, then 503 + Retry-After
       LOG_LEVEL: "info"
+      # The private chat page (/chat). Off until both are set.
+      GLIMMER_URL: ${GLIMMER_URL:-}         # the model's gateway, http://host:port
+      GLIMMER_KEY: ${GLIMMER_KEY:-}
+      SPEECH_URL: ${SPEECH_URL:-}           # its voice and hearing (optional)
+      SPEECH_KEY: ${SPEECH_KEY:-}
+      RAG_URL: ${RAG_URL:-}                 # a library of documents to search by meaning (optional)
+      RAG_KEY: ${RAG_KEY:-}
+      BRAVE_API_KEY: ${BRAVE_API_KEY:-}     # lets the chat search the web (optional)
       # GOMEMLIMIT defaults to 90% of the memory limit below.
     volumes:
       - acme:/acme

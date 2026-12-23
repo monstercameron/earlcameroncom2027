@@ -54,6 +54,9 @@ import (
 	"github.com/monstercameron/GoWebFrameWerks/app"
 	"github.com/monstercameron/GoWebFrameWire/wire"
 
+	"github.com/monstercameron/GoWebFrameWidgets/ds"
+	"github.com/monstercameron/GoWebFrameWidgets/widgets"
+
 	assets "github.com/monstercameron/earlcameroncom2027"
 	"github.com/monstercameron/earlcameroncom2027/pages"
 	"github.com/monstercameron/earlcameroncom2027/ui"
@@ -165,6 +168,13 @@ func run(c config, logger *slog.Logger) error {
 		return fmt.Errorf("blog: %w", err)
 	}
 	defer posts.Close()
+	chatCtx, stopChat := context.WithCancel(context.Background())
+	defer stopChat()
+	closeChat, err := openChat(chatCtx, c.dataDir, logger)
+	if err != nil {
+		return fmt.Errorf("chat: %w", err)
+	}
+	defer closeChat()
 	opts := []app.HandlerOption{
 		app.WithAssets(assets.Dist()),
 		app.WithHealthChecks("/healthz", "/readyz"),
@@ -172,33 +182,32 @@ func run(c config, logger *slog.Logger) error {
 		// but the blog and the editor would fail.
 		app.WithReadinessChecks(app.ReadinessCheck{Name: "blog", Required: true, Check: posts.Ping}),
 	}
-	opts = append(opts, ws.HealthOptions()...)
+	opts = append(append(opts, ws.HealthOptions()...), contentPolicy()...)
 
 	// Inside out: the Werks app (live pages, hashed assets, probes) behind a
 	// cap on concurrent renders; in front of it the pages prerendered at build
 	// time and the public files, both served from precompressed files; cache
 	// headers over all; a styled 500 if anything panics.
-	live := newShedder(c.maxInFlight, c.queueTimeout, logger).Wrap(urlLanguageOnly(requestMode(ui.AdminSession(ui.NewApp().Handler(opts...)))))
+	live := newShedder(c.maxInFlight, c.queueTimeout, logger).Wrap(requestMode(ui.AdminSession(ui.ChatFiles(apps(opts)))))
 	pre := assets.Prerendered()
 	manifest, prerendered, err := pages.Load(pre)
 	if err != nil {
 		return fmt.Errorf("prerendered pages: %w", err)
 	}
-	// Embedded files have no modification time; stamp them with the build
-	// time so validators change with every build (see pages.Stamp).
-	built := time.Now().UTC().Truncate(time.Second)
-	if prerendered && !manifest.Built.IsZero() {
-		built = manifest.Built
-	}
-	public := pages.Stamp(assets.Public(), built)
+	// Only a production build serves them: under fw dev the folder holds
+	// whatever the last build left, so edits would show stale and new pages
+	// would be 404s.
+	prerendered = prerendered && !ds.Dev
+	public := assets.Public()
 	pages.ModeCookie = ui.ModeCookie
 	if prerendered {
-		live = manifest.Handler(pages.Stamp(pre, built), isLivePath, live)
-		logger.Info("serving prerendered pages", "pages", len(manifest.Pages), "not_found_pages", len(manifest.NotFound), "built", built)
+		live = manifest.Handler(pre, isLivePath, live)
+		logger.Info("serving prerendered pages", "pages", len(manifest.Pages), "not_found_pages", len(manifest.NotFound), "built", manifest.Built)
 	} else {
-		logger.Warn("no prerendered pages (run cmd/prebuild): rendering live, uncompressed")
+		logger.Warn("rendering live: a development build, or no prerendered pages (run cmd/prebuild)")
 	}
-	handler := recoverPage(logger, langParam(mediaCSP(cacheControl(blogFiles(posts, public, logger, publicFiles(public, live))))))
+	ui.LibFiles = public
+	handler := recoverPage(logger, ui.OwnerHint(langParam(cacheControl(blogFiles(posts, public, logger, publicFiles(public, live))))))
 	// Each listener's stack is wrapped by Wire once, so admission, drain
 	// tracking and the access log see every request exactly once.
 	wrap := func(h http.Handler) http.Handler { return ws.Wrap(accessLog(logger, h)) }
@@ -359,7 +368,7 @@ func isLivePath(p string) bool {
 		return true
 	}
 	// The blog and the editor read the database on every request.
-	for _, prefix := range []string{"/blog", "/es/blog", "/admin"} {
+	for _, prefix := range []string{"/blog", "/es/blog", "/admin", "/chat", "/share", "/canvas"} {
 		if p == prefix || strings.HasPrefix(p, prefix+"/") {
 			return true
 		}
@@ -414,28 +423,16 @@ func healthcheck(url string) int {
 	return 0
 }
 
-// urlLanguageOnly makes the URL the only thing that sets a page's language.
-// Werks negotiates the html lang from the path, then Accept-Language; the
-// pages choose their words from the path alone, so a Spanish browser at "/"
-// would get English text marked lang="es". Dropping the header keeps the two
-// in step, and each URL serves one language to every visitor and crawler
-// (GoWebFrameWerks#160).
-func urlLanguageOnly(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Header.Del("Accept-Language")
-		next.ServeHTTP(w, r)
-	})
-}
-
 // requestMode renders a live page in the colour mode the visitor chose, as
 // the prerendered pages do (ui.ModeCookie).
 func requestMode(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Vary", "Cookie")
-		if m := pages.RequestMode(r); m == "light" {
-			r = r.WithContext(ui.WithRequestMode(r.Context(), m))
+		m := pages.RequestMode(r)
+		if m == "" {
+			m = "dark"
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(widgets.WithMode(r.Context(), m)))
 	})
 }
 

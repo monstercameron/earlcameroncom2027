@@ -30,6 +30,18 @@ func onEncores(ctx context.Context) rx.Getter[bool] {
 	}
 }
 
+// onServices marks Services as current on the Commissions page.
+func onServices(ctx context.Context) rx.Getter[bool] {
+	rc := router.From(ctx)
+	return func(t *rx.Track) bool {
+		if rc == nil {
+			return false
+		}
+		_, p := splitLang(rc.Path(t))
+		return p == "/services"
+	}
+}
+
 // onBlog marks Blog as current on every blog page.
 func onBlog(ctx context.Context) rx.Getter[bool] {
 	rc := router.From(ctx)

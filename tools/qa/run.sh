@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tools/qa/run.sh [base-url]: every browser check in AGENTS.md against a running
+# tools/qa/run.sh [base-url]: every browser check in docs/quality.md against a running
 # production build (default https://127.0.0.1:18443, the container). Needs
 # google-chrome-stable and Node 22 (mise exec node@22 -- ./run.sh). Exits 1 if
 # any check fails.
@@ -15,7 +15,7 @@ step node keyboard.mjs "$base/es" 390
 for s in light dark; do step node theme-flash.mjs "$base/" "$s"; step node theme-flash.mjs "$base/encores" "$s"; done
 step node theme-flash.mjs "$base/es/encores" dark choose-light
 step node images.mjs 390 "$base/" "$base/encores"
-for page in / /es/encores; do
+for page in / /es/encores /services; do
   for preset in mobile desktop; do
     flags=(--throttling-method=devtools); [ "$preset" = desktop ] && flags=(--preset=desktop)
     out="out/lh-${preset}${page//\//_}.json"

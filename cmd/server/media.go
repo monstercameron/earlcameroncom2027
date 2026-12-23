@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/monstercameron/GoWebFrameWerks/app"
+
 	"github.com/monstercameron/earlcameroncom2027/blog"
 )
 
@@ -138,77 +140,18 @@ func (p *posters) get(ctx context.Context, url string) ([]byte, error) {
 	return body, nil
 }
 
-// mediaCSP widens the framework's Content-Security-Policy on blog and
+// contentPolicy widens the framework's Content-Security-Policy on blog and
 // editor pages, which may embed YouTube or Vimeo players (frame-src), play
 // videos from other hosts (media-src) and show pictures from other hosts
-// (img-src). The framework writes the policy and offers no way to extend it
-// (GoWebFrameWerks#207), so the header is amended on its way out.
-func mediaCSP(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := r.URL.Path
-		if !strings.HasPrefix(p, "/blog") && !strings.HasPrefix(p, "/es/blog") && !strings.HasPrefix(p, "/admin") {
-			next.ServeHTTP(w, r)
-			return
-		}
-		next.ServeHTTP(&cspWriter{ResponseWriter: w}, r)
-	})
-}
-
-type cspWriter struct {
-	http.ResponseWriter
-	done bool
-}
-
-func (c *cspWriter) amend() {
-	if c.done {
-		return
+// (img-src). The chat plays recordings the owner picks, from memory.
+func contentPolicy() []app.HandlerOption {
+	media := app.CSPSources{
+		Frame: []string{"https://www.youtube-nocookie.com", "https://player.vimeo.com"},
+		Media: []string{"'self'", "https:"},
+		Img:   []string{"'self'", "https:", "data:"},
 	}
-	c.done = true
-	h := c.Header()
-	if csp := h.Get("Content-Security-Policy"); csp != "" {
-		csp = addCSPSources(csp, "frame-src", "https://www.youtube-nocookie.com", "https://player.vimeo.com")
-		csp = addCSPSources(csp, "media-src", "'self'", "https:")
-		csp = addCSPSources(csp, "img-src", "'self'", "https:", "data:")
-		h.Set("Content-Security-Policy", csp)
+	return []app.HandlerOption{
+		app.CSPForPath("/blog", media), app.CSPForPath("/es/blog", media), app.CSPForPath("/admin", media),
+		app.CSPForPath("/chat", app.CSPSources{Media: []string{"'self'", "blob:"}}),
 	}
-}
-
-func (c *cspWriter) WriteHeader(code int) { c.amend(); c.ResponseWriter.WriteHeader(code) }
-
-func (c *cspWriter) Write(b []byte) (int, error) { c.amend(); return c.ResponseWriter.Write(b) }
-
-func (c *cspWriter) Unwrap() http.ResponseWriter { return c.ResponseWriter }
-
-func (c *cspWriter) Flush() {
-	c.amend()
-	if f, ok := c.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
-}
-
-// addCSPSources adds sources to a directive, creating it if it's missing.
-func addCSPSources(csp, directive string, sources ...string) string {
-	dirs := strings.Split(csp, ";")
-	for i, d := range dirs {
-		f := strings.Fields(d)
-		if len(f) > 0 && f[0] == directive {
-			for _, s := range sources {
-				if !contains(f[1:], s) {
-					f = append(f, s)
-				}
-			}
-			dirs[i] = " " + strings.Join(f, " ")
-			return strings.TrimSpace(strings.Join(dirs, ";"))
-		}
-	}
-	return strings.TrimRight(csp, "; ") + "; " + directive + " " + strings.Join(sources, " ")
-}
-
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }

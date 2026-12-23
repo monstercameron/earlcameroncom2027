@@ -18,7 +18,7 @@ ws.onmessage = e => { const m = JSON.parse(e.data); if (pend.has(m.id)) { pend.g
 const send = (method, params = {}) => new Promise(r => { const i = ++id; pend.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
 const ev = async x => (await send("Runtime.evaluate", { expression: x, returnByValue: true, awaitPromise: true })).result.result?.value;
 await send("Page.enable"); await send("Network.enable"); await send("Runtime.enable");
-const pages = ["/", "/encores", "/es", "/es/encores", "/nope", "/es/nope"];
+const pages = ["/", "/encores", "/es", "/es/encores", "/services", "/es/services", "/nope", "/es/nope"];
 let problems = 0;
 for (const theme of ["dark", "light"]) for (const width of [1440, 390]) {
   const height = width < 600 ? 844 : 900;

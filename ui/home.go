@@ -23,7 +23,7 @@ type slot = func(context.Context) h.Node
 const email = "cam@earlcameron.com"
 
 // page wraps the shared navigation and footer around a page body. The root
-// carries the colour mode (GoWebFrameWidgets#140).
+// carries the colour mode.
 func page(ctx context.Context, m pageMeta, body ...slot) h.Node {
 	// The html element's lang follows the page after a client-side navigation
 	// (WCAG 3.1.1); the server sets it from the URL.
@@ -61,16 +61,17 @@ var services = []struct{ Name, What, URL string }{
 	{"AnimeFeedFlux", "svc.AnimeFeed", "https://anime.earlcameron.com/"},
 }
 
-// serviceLinks open the live services in a new tab; a global style marks them.
+// serviceLinks open the live services in a new tab, from the phone menu;
+// wide, servicesMenu lists them.
 func serviceLinks() []widgets.NavLink {
 	out := make([]widgets.NavLink, len(services))
 	for i, s := range services {
-		out[i] = widgets.NavLink{ID: "nav-svc-" + strconv.Itoa(i), Label: kit.Lit(s.Name), Href: s.URL, External: true}
+		out[i] = widgets.NavLink{ID: "nav-svc-" + strconv.Itoa(i), Label: kit.Lit(s.Name), Href: s.URL, External: true, Show: widgets.NavShowNarrow}
 	}
 	return out
 }
 
-// servicesMenu is the wide-screen Services panel: each service opens in a
+// servicesMenu is the wide-screen Live apps panel: each service opens in a
 // new tab, which the links mark with an arrow and say aloud.
 func servicesMenu(ctx context.Context) h.Node {
 	items := []h.Item{servicesList.Sheet()}
@@ -88,40 +89,58 @@ func servicesMenu(ctx context.Context) h.Node {
 	}))
 }
 
+// siteNav is the menu. Where the owner is signed in it also has a link to
+// the private chat; everyone else's page has no trace of it. The pages are
+// rendered ahead of time, so the link is added once the page is live.
 func siteNav(ctx context.Context, mode *widgets.ModeToggle, path string) h.Node {
-	// Escape closes the phone menu wherever focus is in the bar. NavBar only
-	// listens inside the open panel, and opening the menu leaves focus on its
-	// button, where Escape did nothing (GoWebFrameWidgets#166). Focus is
-	// already on the button then, so it stays put.
-	menuOpen := rx.New(false)
-	closeOnEscape := h.OnKeyDown(func(e h.Event) {
-		if e.Key() == "Escape" && menuOpen.Peek() {
-			e.PreventDefault()
-			menuOpen.Set(false)
-		}
-	})
+	owner := rx.New(ownerSeen)
+	return h.Div(proseChunk.Sheet(),
+		h.BindAttr("data-owner", func(t *rx.Track) string {
+			if owner.Get(t) {
+				return "yes" // the extra link needs the bar tighter (navOwner)
+			}
+			return ""
+		}),
+		h.OnMount(func(context.Context, *h.ElRef) {
+			ownerSeen = ownerCookie()
+			owner.Set(ownerSeen)
+		}),
+		h.WithContext(ctx, h.Key(owner.Get, func(ctx context.Context, owner bool) h.Node { return navBar(ctx, mode, path, owner) })))
+}
+
+// ownerSeen is what the last menu found, so the next page starts with it.
+// It only ever changes in the browser.
+var ownerSeen bool
+
+func navBar(ctx context.Context, mode *widgets.ModeToggle, path string, owner bool) h.Node {
 	return widgets.NavBar(ctx, widgets.NavBarOpts{
-		MenuOpen:  menuOpen,
-		Brand:     kit.Lit("Earl Cameron"),
-		BrandHref: href(ctx, "/"),
-		// NavBar names the brand link "Home" unless told otherwise, which hides
-		// the visible name from speech and voice control (GoWebFrameWidgets#148).
-		Common:     kit.Common{AriaLabel: kit.Lit("Earl Cameron"), Attrs: []h.Item{closeOnEscape}},
+		Brand:      kit.Lit("Earl Cameron"),
+		BrandHref:  href(ctx, "/"),
 		NoMark:     true,
 		Sticky:     true,
 		NarrowMode: widgets.NarrowDisclosure, // a menu button on phones
-		Links: append([]widgets.NavLink{
+		Links: append(ownerLinks(ctx, owner, []widgets.NavLink{
 			{ID: "nav-work", Label: msg(ctx, "nav.work"), Href: href(ctx, "/#repertoire"), Current: inSection("repertoire")},
 			{ID: "nav-process", Label: msg(ctx, "nav.process"), Href: href(ctx, "/#rehearsal"), Current: inSection("rehearsal")},
 			{ID: "nav-side", Label: msg(ctx, "nav.side"), Href: href(ctx, "/encores"), Current: onEncores(ctx)},
+			// The home page is for recruiters, so this plain menu link is the
+			// only mention of paid work on it.
+			{ID: "nav-hire", Label: msg(ctx, "nav.hire"), Href: href(ctx, "/services"), Current: onServices(ctx)},
 			{ID: "nav-blog", Label: msg(ctx, "nav.blog"), Href: href(ctx, "/blog"), Current: onBlog(ctx)},
 			{ID: "nav-about", Label: msg(ctx, "nav.about"), Href: href(ctx, "/#biography"), Current: inSection("biography")},
 			{ID: "nav-contact", Label: msg(ctx, "nav.contact"), Href: href(ctx, "/#engagements"), Current: inSection("engagements")},
-		}, append(serviceLinks(), otherLangLink(ctx, path))...),
+		}), append(serviceLinks(), otherLangLink(ctx, path))...),
 		Trailing: func(ctx context.Context) h.Node {
 			return h.Div(trailing.Sheet(), h.Span(langInHeader.Sheet(), langSwitch(ctx, path)), servicesMenu(ctx), mode.Node(ctx))
 		},
 	})
+}
+
+func ownerLinks(ctx context.Context, owner bool, links []widgets.NavLink) []widgets.NavLink {
+	if owner {
+		links = append(links, widgets.NavLink{ID: "nav-chat", Label: msg(ctx, "nav.chat"), Href: "/chat"})
+	}
+	return links
 }
 
 // signature is the site's mark: the score's four parts in order, each in
@@ -199,7 +218,8 @@ func heroProject(ctx context.Context) content.Project {
 // movement is one numbered section of the home page.
 // sectionColour gives each section's hairline its splash, in the
 // signature's order.
-var sectionColour = map[string]string{"repertoire": "emerald", "rehearsal": "yellow", "encores": "cobalt", "biography": "red", "engagements": "emerald"}
+var sectionColour = map[string]string{"repertoire": "emerald", "rehearsal": "yellow", "encores": "cobalt", "biography": "red", "engagements": "emerald",
+	"websites": "emerald", "software": "cobalt", "course": "yellow", "questions": "red", "brief": "emerald"}
 
 // cycle is the signature's colours, for runs of items with no colour of their own.
 var cycle = []string{"emerald", "yellow", "cobalt", "red"}
@@ -435,11 +455,11 @@ func link(label, href string) slot {
 }
 
 // otherLangLink is the language switch inside the phone menu, always the
-// menu's last link (langInMenu hides it on wide screens, where langSwitch
-// sits beside the toggle).
+// menu's last link (on wide screens langSwitch sits beside the toggle).
 func otherLangLink(ctx context.Context, path string) widgets.NavLink {
 	other := otherLang(ctx)
-	return widgets.NavLink{ID: "nav-lang", Label: kit.Lit(messages[other]["lang.name"]), Href: localPath(other, path)}
+	return widgets.NavLink{ID: "nav-lang", Label: kit.Lit(messages[other]["lang.name"]), Href: localPath(other, path), Show: widgets.NavShowNarrow,
+		Attrs: []h.Item{h.Lang(other), h.Attr("hreflang", other)}}
 }
 
 func otherLang(ctx context.Context) string {

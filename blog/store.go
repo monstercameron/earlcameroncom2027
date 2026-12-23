@@ -103,6 +103,7 @@ var migrations = []string{
 		bytes      INTEGER NOT NULL,
 		created_at INTEGER NOT NULL
 	);`,
+	`CREATE TABLE sign_ins (at INTEGER NOT NULL, ok INTEGER NOT NULL, agent TEXT NOT NULL);`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

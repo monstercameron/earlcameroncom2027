@@ -1,0 +1,33 @@
+<!doctype html><html lang="en"><head><title>Berths</title><style>:root{color-scheme:light dark}body{margin:0;padding:12px;font:16px/1.5 var(--font-sans, sans-serif);color:var(--color-text-primary, CanvasText)}button{font:inherit;padding:6px 12px;margin:4px 4px 4px 0;min-height:44px}</style></head>
+<body><h1>Berths</h1><ul id="list"></ul><p id="said">Waiting</p>
+<button id="move">Move Heron to C3</button><button id="rules">Read the rules</button><button id="note">Tell the model</button><button id="send">Ask about Heron</button><button id="wide">Fill the screen</button><button id="wrong">Use close_pier wrongly</button>
+<script>
+let n = 0; const asked = new Map(), $ = id => document.getElementById(id);
+const say = m => parent.postMessage({ jsonrpc: "2.0", ...m }, "*");
+const call = (method, params) => new Promise((ok, no) => { asked.set(++n, [ok, no]); say({ id: n, method, params }); });
+const show = d => { $("list").replaceChildren(...Object.entries(d.boats).map(([b, at]) => Object.assign(document.createElement("li"), { textContent: b + ": " + at }))); };
+const on = {
+  "ui/notifications/tool-input": p => { document.body.dataset.pier = p.arguments.pier; },
+  "ui/notifications/tool-result": p => { show(p.structuredContent); $("said").textContent = p.content[0].text + " " + p._meta.stamp; },
+};
+addEventListener("message", e => {
+  const m = e.data;
+  if (e.source !== parent || !m || m.jsonrpc !== "2.0") return;
+  if (m.method) { if (on[m.method]) on[m.method](m.params); return; }
+  const w = asked.get(m.id); asked.delete(m.id);
+  if (w) m.error ? w[1](new Error(m.error.message)) : w[0](m.result);
+});
+const press = (id, fn) => { $(id).onclick = () => fn().then(s => { $("said").textContent = s; }, e => { $("said").textContent = "Error: " + e.message; }); };
+press("move", async () => { const r = await call("tools/call", { name: "move_boat", arguments: { boat: "Heron", to: "C3" } }); show(r.structuredContent); return r.content[0].text; });
+press("rules", async () => (await call("resources/read", { uri: "harbour://rules.md" })).contents[0].text);
+press("note", async () => { await call("ui/update-model-context", { content: [{ type: "text", text: "The reader picked berth C3." }] }); return "Told"; });
+press("send", async () => { await call("ui/message", { role: "user", content: { type: "text", text: "say Heron is a heron." } }); return "Sent"; });
+press("wide", async () => (await call("ui/request-display-mode", { mode: "fullscreen" })).mode);
+press("wrong", async () => (await call("tools/call", { name: "nothing_here", arguments: {} })).content[0].text);
+call("ui/initialize", { protocolVersion: "2026-01-26", appInfo: { name: "berths", version: "1" }, appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] } }).then(r => {
+  document.body.dataset.host = r.hostInfo.name; document.body.dataset.theme = r.hostContext.theme;
+  for (const [k, v] of Object.entries(r.hostContext.styles.variables)) document.documentElement.style.setProperty(k, v);
+  say({ method: "ui/notifications/initialized", params: {} });
+  new ResizeObserver(() => say({ method: "ui/notifications/size-changed", params: { height: document.documentElement.offsetHeight } })).observe(document.documentElement);
+});
+</script></body></html>

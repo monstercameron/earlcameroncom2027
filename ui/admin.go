@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/monstercameron/GoWebFrameWerks/app"
 	"github.com/monstercameron/GoWebFrameWerks/h"
@@ -54,7 +55,7 @@ func problem(msg *rx.Signal[string]) h.Node {
 
 // safeNext is where to go after signing in: an editor page, never elsewhere.
 func safeNext(next string) string {
-	if strings.HasPrefix(next, "/admin/") && !strings.HasPrefix(next, "/admin/login") && !strings.ContainsAny(next, "\\") && !strings.HasPrefix(next, "//") {
+	if (strings.HasPrefix(next, "/admin/") || next == "/chat" || strings.HasPrefix(next, "/chat/") || strings.HasPrefix(next, "/canvas/")) && !strings.HasPrefix(next, "/admin/login") && !strings.ContainsAny(next, "\\") && !strings.HasPrefix(next, "//") {
 		return next
 	}
 	return "/admin/posts"
@@ -79,7 +80,13 @@ func AdminLoginPage(ctx context.Context, rc *router.Context) h.Node {
 				return
 			}
 			password.Set("")
-			rc.Navigate(safeNext(rc.PeekQuery("next")), router.WithReplace())
+			rememberOwner()
+			next := safeNext(rc.PeekQuery("next"))
+			if strings.HasPrefix(next, "/canvas/") {
+				loadPage(next) // not a page of the client's
+				return
+			}
+			rc.Navigate(next, router.WithReplace())
 		})
 	}
 	return adminPage(ctx, "Sign in", func(ctx context.Context) h.Node {
@@ -144,6 +151,7 @@ func AdminSetupPage(ctx context.Context, rc *router.Context, data rx.Read[setupD
 				fields.Set(fieldsOf(err))
 				return
 			}
+			rememberOwner()
 			rc.Navigate("/admin/posts", router.WithReplace())
 		})
 	}
@@ -213,6 +221,9 @@ func signOut(ctx context.Context) slot {
 		return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Sign out"), Variant: kit.Ghost, OnClick: func() {
 			app.Go(ctx, func(ctx context.Context) {
 				_, _ = AdminSignOut.Call(ctx, struct{}{})
+				forgetOwner()
+				forgetLocal(draftKey)
+				forgetLocal(notesKey)
 				if rc != nil {
 					rc.Navigate("/admin/login", router.WithReplace())
 				}
@@ -312,9 +323,10 @@ type editor struct {
 	fields                 *rx.Signal[map[string]string]
 	preview                *rx.Signal[[]BlogBlock]
 	previewN               *rx.Signal[int] // counts preview updates; the preview redraws on each
-	viewer                 *viewer
+	pics                   *opener
 	picked                 *rx.Signal[[]string] // picture URLs chosen for a gallery, in order
-	refocus                string               // the picture whose gallery button was just pressed
+	caret                  *kit.TextSelection   // the cursor in the body, for insert
+	entered                bool                 // the writer has been in the body
 	words                  *rx.Signal[int]
 	images                 *rx.Signal[[]BlogImage]
 	videos                 *rx.Signal[[]BlogVideoFile]
@@ -339,13 +351,14 @@ func newEditor(ctx context.Context, d editorData) *editor {
 		busy:        rx.New(false), failed: rx.New(""),
 		fields:   rx.NewEqual(map[string]string{}, func(a, b map[string]string) bool { return false }),
 		preview:  rx.NewEqual(d.Preview.Blocks, func(a, b []BlogBlock) bool { return false }),
-		previewN: rx.New(0), viewer: newViewer(viewerPics(nil, d.Preview.Blocks)),
+		previewN: rx.New(0), pics: newOpener(),
 		picked:    rx.NewEqual([]string{}, equalStrings),
 		words:     rx.New(d.Preview.Words),
 		images:    rx.NewEqual(d.Images, func(a, b []BlogImage) bool { return false }),
 		videos:    rx.NewEqual(d.Videos, func(a, b []BlogVideoFile) bool { return false }),
 		uploading: rx.New(0),
 		toast:     widgets.NewToaster(ctx, widgets.ToasterOpts{Position: widgets.ToastBottomEnd}),
+		caret:     kit.NewTextSelection(),
 		ctx:       ctx,
 	}
 	return e
@@ -425,7 +438,6 @@ func (e *editor) refreshPreview(_ context.Context) {
 			return
 		}
 		e.preview.Set(p.Blocks)
-		e.viewer.pics.Set(viewerPics(nil, p.Blocks))
 		e.previewN.Update(func(n int) int { return n + 1 })
 		e.words.Set(p.Words)
 	})
@@ -464,17 +476,38 @@ func (e *editor) upload(_ context.Context, files []device.File) {
 	}
 }
 
-// insert adds Markdown to the end of the body (the text field has no way
-// to put it at the cursor yet, GoWebFrameWidgets#172).
+// insert puts Markdown in the body as a paragraph of its own, below the line
+// the cursor is on, or at the end while the writer hasn't been in the text.
+// Ctrl+Z takes it out again.
 func (e *editor) insert(md, title, text string) {
-	e.body.Update(func(b string) string {
-		if b = strings.TrimRight(b, "\n"); b != "" {
-			b += "\n\n"
-		}
-		return b + md + "\n"
-	})
-	e.refreshPreview(e.ctx)
+	body := e.body.Peek()
+	at := utf8.RuneCountInString(body)
+	if e.entered {
+		_, at = e.caret.Range()
+	}
+	at, lead, tail := blockGap(body, at)
+	e.caret.SetRange(at, at)
+	e.caret.Insert(lead + md + tail)
 	e.toast.Show(widgets.Toast{Title: kit.Lit(title), Text: kit.Lit(text)})
+}
+
+// blockGap is where a block goes in body when the cursor is at rune at: the
+// end of that line, with the line breaks that keep it a paragraph apart from
+// what is before and after.
+func blockGap(body string, at int) (end int, lead, tail string) {
+	r := []rune(body)
+	for end = min(at, len(r)); end < len(r) && r[end] != '\n'; end++ {
+	}
+	before, after := string(r[:end]), string(r[end:])
+	if t := strings.TrimRight(before, "\n"); t != "" {
+		lead = strings.Repeat("\n", max(0, 2-(len(before)-len(t))))
+	}
+	want := 1
+	t := strings.TrimLeft(after, "\n")
+	if t != "" {
+		want = 2
+	}
+	return end, lead, strings.Repeat("\n", max(0, want-(len(after)-len(t))))
 }
 
 // pictureMD is one picture in Markdown, its description to be written.
@@ -489,11 +522,11 @@ func pictureMD(im BlogImage) string {
 const captionTip = ` For a caption, add it in quotes after the address: (… "Like this").`
 
 func (e *editor) insertFigure(im BlogImage) {
-	e.insert(pictureMD(im), "Picture added at the end", "Write its description between the square brackets."+captionTip)
+	e.insert(pictureMD(im), "Picture added", "Write its description between the square brackets."+captionTip)
 }
 
 func (e *editor) insertBanner(im BlogImage) {
-	e.insert(pictureMD(im)+" {.banner}", "Banner added at the end", "It spans the whole article. Write its description between the square brackets."+captionTip)
+	e.insert(pictureMD(im)+" {.banner}", "Banner added", "It spans the whole article. Write its description between the square brackets."+captionTip)
 }
 
 // The templates the Code, Chart and Video buttons add: each one shows
@@ -507,22 +540,22 @@ const (
 )
 
 func (e *editor) insertCode() {
-	e.insert(codeTemplate, "Code block added at the end",
+	e.insert(codeTemplate, "Code block added",
 		"Put the language after the opening fence: go, ts, python, rust, bash, sql and most others are highlighted.")
 }
 
 func (e *editor) insertChart() {
-	e.insert(chartTemplate, "Chart added at the end",
+	e.insert(chartTemplate, "Chart added",
 		"Paste rows from a spreadsheet under the settings. Types: bar, line, area, pie, donut, radar. Settings: "+chartSettings+".")
 }
 
 func (e *editor) insertVideoLink() {
-	e.insert(videoTemplate, "Video added at the end",
+	e.insert(videoTemplate, "Video added",
 		"Replace the address with a YouTube or Vimeo link, and write a description between the square brackets.")
 }
 
 func (e *editor) insertVideo(v BlogVideoFile) {
-	e.insert("![Describe the video]("+v.URL+")", "Video added at the end", "Write its description between the square brackets."+captionTip)
+	e.insert("![Describe the video]("+v.URL+")", "Video added", "Write its description between the square brackets."+captionTip)
 }
 
 // chartSettings mirrors blog.ChartSettings (the blog package is
@@ -547,7 +580,7 @@ func (e *editor) insertGallery() {
 		return
 	}
 	e.picked.Set([]string{})
-	e.insert(strings.Join(lines, "\n"), "Gallery of "+strconv.Itoa(len(lines))+" added at the end", "Write each picture's description between its square brackets."+captionTip)
+	e.insert(strings.Join(lines, "\n"), "Gallery of "+strconv.Itoa(len(lines))+" added", "Write each picture's description between its square brackets."+captionTip)
 }
 
 func (e *editor) togglePick(url string) {
@@ -651,8 +684,8 @@ func AdminEditorPage(ctx context.Context, rc *router.Context, data rx.Read[edito
 			),
 			h.Div(editorPanes.Sheet(),
 				h.Div(editorPane.Sheet(),
-					kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Post, in Markdown"), Name: "body", Multiline: true, Rows: 24, AutoGrow: true, Value: e.body,
-						Common:  kit.Common{Attrs: []h.Item{bodyField.Sheet()}},
+					kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Post, in Markdown"), Name: "body", Multiline: true, Rows: 24, AutoGrow: true, Value: e.body, Selection: e.caret,
+						Common:  kit.Common{Attrs: []h.Item{bodyField.Sheet(), h.OnFocus(func(h.Event) { e.entered = true })}},
 						OnInput: func(string) { e.refreshPreview(ctx) }}),
 					h.Div(blockBar.Sheet(), h.Attr("role", "group"), h.Attr("aria-label", "Add to the post"),
 						kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Code"), Leading: cue("code"), Variant: kit.Secondary, OnClick: e.insertCode,
@@ -674,9 +707,10 @@ func AdminEditorPage(ctx context.Context, rc *router.Context, data rx.Read[edito
 						if len(blocks) == 0 {
 							return h.P(meta.Sheet(), h.T("The post appears here as you write."))
 						}
-						return postBlocks(ctx, blocks, e.viewer, 0)
+						v := newLightbox(ctx, viewerPics(nil, blocks))
+						return h.Div(postBlocks(ctx, blocks, v, 0), v.Node(ctx))
 					}),
-					e.viewer.render(ctx),
+					e.pics.node(ctx),
 				),
 			),
 			pictures(ctx, e),
@@ -697,6 +731,19 @@ func AdminEditorPage(ctx context.Context, rc *router.Context, data rx.Read[edito
 			}),
 		)
 	})
+}
+
+// libraryPics are the uploaded pictures for the viewer, and where url is.
+func libraryPics(all []BlogImage, url string) (out []widgets.LightboxImage, at int) {
+	for i, im := range all {
+		p := lightboxPic(im.URL, im.Name)
+		p.Width, p.Height = im.Width, im.Height
+		out = append(out, p)
+		if im.URL == url {
+			at = i
+		}
+	}
+	return out, at
 }
 
 // pictures is the upload zone and the library of uploaded pictures.
@@ -740,32 +787,27 @@ func pictures(ctx context.Context, e *editor) h.Node {
 			func(ctx context.Context, item rx.Read[BlogImage], _ rx.Read[int]) h.Node {
 				im := item.Peek()
 				isCover := func(t *rx.Track) bool { return e.cover.Get(t) == im.URL }
+				place := func(t *rx.Track) int { return slices.Index(e.picked.Get(t), im.URL) + 1 }
 				return h.Figure(pictureCard.Sheet(),
-					h.Img(pictureThumb.Sheet(), h.Src(im.URL), h.Alt(""), h.Attr("width", strconv.Itoa(im.Width)), h.Attr("height", strconv.Itoa(im.Height)), h.Group(lazy()...)),
+					e.pics.link(im.URL, func() ([]widgets.LightboxImage, int) { return libraryPics(e.images.Peek(), im.URL) },
+						h.Attr("aria-label", "View picture "+im.Name+" full screen"),
+						h.Img(pictureThumb.Sheet(), h.Src(im.URL), h.Alt(""), h.Attr("width", strconv.Itoa(im.Width)), h.Attr("height", strconv.Itoa(im.Height)), h.Group(lazy()...))),
 					h.Figcaption(meta.Sheet(), h.T(strconv.Itoa(im.Width)+" × "+strconv.Itoa(im.Height))),
 					h.Div(pictureActs.Sheet(),
 						kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Insert"), Variant: kit.Secondary, OnClick: func() { e.insertFigure(im) },
 							Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Insert picture " + im.Name + " into the post")}}),
 						kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Banner"), Variant: kit.Ghost, OnClick: func() { e.insertBanner(im) },
 							Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Insert picture " + im.Name + " as a banner")}}),
-						// The badge is the picture's place in the gallery. An empty
-						// reactive badge still draws (GoWebFrameWidgets#174), so the button is rebuilt when
-						// the place changes, and keeps focus when its own press
-						// rebuilt it.
-						h.Key(func(t *rx.Track) int { return slices.Index(e.picked.Get(t), im.URL) }, func(ctx context.Context, at int) h.Node {
-							ref := &h.ElRef{}
-							o := kit.ButtonOpts{Label: kit.Lit("Add to gallery"), Variant: kit.Ghost, Pressed: func(*rx.Track) bool { return at >= 0 },
-								OnClick: func() { e.refocus = im.URL; e.togglePick(im.URL) },
-								Common:  kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Choose picture " + im.Name + " for a gallery"), Attrs: []h.Item{h.Ref(ref)}}}
-							if at >= 0 {
-								o.Badge = kit.Lit(strconv.Itoa(at + 1))
-							}
-							if e.refocus == im.URL {
-								e.refocus = ""
-								app.Go(e.ctx, func(context.Context) { ref.Focus() })
-							}
-							return kit.Button(ctx, o)
-						}),
+						// The badge is the picture's place in the gallery.
+						kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Add to gallery"), Variant: kit.Ghost, Pressed: func(t *rx.Track) bool { return place(t) > 0 },
+							Badge: kit.Fn(func(t *rx.Track) string {
+								if n := place(t); n > 0 {
+									return strconv.Itoa(n)
+								}
+								return ""
+							}),
+							OnClick: func() { e.togglePick(im.URL) },
+							Common:  kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Choose picture " + im.Name + " for a gallery")}}),
 						kit.Button(ctx, kit.ButtonOpts{Label: kit.Fn(func(t *rx.Track) string {
 							if isCover(t) {
 								return "Cover"

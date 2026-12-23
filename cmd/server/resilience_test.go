@@ -86,7 +86,7 @@ func TestShedderQueuesThenRejects(t *testing.T) {
 	h := s.Wrap(slow)
 
 	go h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
-	for len(s.slots) == 0 {
+	for s.InFlight() == 0 {
 		time.Sleep(time.Millisecond)
 	}
 	rec := httptest.NewRecorder()
@@ -111,8 +111,12 @@ func TestShedderQueuesThenRejects(t *testing.T) {
 	close(release)
 	// A slot frees up within the queue timeout: the request is served.
 	s2 := newShedder(1, time.Second, quiet())
-	s2.slots <- struct{}{}
-	go func() { time.Sleep(20 * time.Millisecond); <-s2.slots }()
+	hold := make(chan struct{})
+	go s2.Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-hold })).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+	for s2.InFlight() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	go func() { time.Sleep(20 * time.Millisecond); close(hold) }()
 	rec = httptest.NewRecorder()
 	s2.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })).ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
 	if rec.Code != 204 {

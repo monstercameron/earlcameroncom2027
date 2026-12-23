@@ -1,0 +1,7 @@
+<!doctype html><html lang="en"><head><title>Tide</title><style>:root{color-scheme:light dark}body{margin:0;padding:12px;font:16px/1.5 sans-serif}button{font:inherit;min-height:44px}</style></head><body><p id="tide"></p><p id="seen"></p><button id="b">Mark as seen</button>
+<script>
+document.getElementById("tide").textContent = "The tide is " + window.openai.toolOutput.tide;
+const seen = () => { document.getElementById("seen").textContent = window.openai.widgetState ? "Seen" : "Not seen"; };
+seen(); addEventListener("openai:set_globals", seen);
+document.getElementById("b").onclick = () => window.openai.setWidgetState({ seen: true });
+</script></body></html>

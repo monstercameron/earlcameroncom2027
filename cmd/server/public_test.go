@@ -5,6 +5,7 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -50,8 +51,8 @@ func TestWebPFallsBackToJPEG(t *testing.T) {
 		if rec.Code != 200 || rec.Header().Get("Content-Type") != c.wantType {
 			t.Errorf("%s with %q: %d %s, want %s", c.path, c.accept, rec.Code, rec.Header().Get("Content-Type"), c.wantType)
 		}
-		if vary := rec.Header().Values("Vary"); len(vary) == 0 || vary[0] != "Accept" {
-			t.Errorf("%s: Vary %q, want Accept first", c.path, vary)
+		if vary := rec.Header().Values("Vary"); !slices.Contains(vary, "Accept") {
+			t.Errorf("%s: Vary %q, want Accept", c.path, vary)
 		}
 	}
 }

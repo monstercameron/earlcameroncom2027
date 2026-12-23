@@ -140,7 +140,8 @@ func picture(images fs.FS, name string, w http.ResponseWriter, r *http.Request) 
 	http.ServeContent(w, r, name, fi.ModTime(), rs)
 }
 
-// sitemap is the build-time sitemap with the blog and its posts added.
+// sitemap is the build-time sitemap with the blog, its posts and the public
+// canvases added.
 func sitemap(s *blog.Store, public fs.FS, logger *slog.Logger, w http.ResponseWriter, r *http.Request) {
 	base, err := fs.ReadFile(public, "sitemap.xml")
 	if err != nil {
@@ -177,6 +178,13 @@ func sitemap(s *blog.Store, public fs.FS, logger *slog.Logger, w http.ResponseWr
 			b.WriteString("  <url>\n    <loc>" + loc + "</loc>\n    <lastmod>" + p.Updated.Format("2006-01-02") + "</lastmod>\n")
 			b.WriteString(alt(siteURL+path, siteURL+"/es"+path) + "  </url>\n")
 		}
+	}
+	canvases, err := ui.PublicCanvases(r.Context())
+	if err != nil {
+		logger.ErrorContext(r.Context(), "canvas sitemap", "err", err)
+	}
+	for _, c := range canvases {
+		b.WriteString("  <url>\n    <loc>" + siteURL + c.Path + "</loc>\n    <lastmod>" + c.Updated.Format("2006-01-02") + "</lastmod>\n  </url>\n")
 	}
 	out := bytes.Replace(base, []byte("</urlset>"), []byte(b.String()+"</urlset>"), 1)
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")

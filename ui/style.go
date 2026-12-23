@@ -22,8 +22,8 @@ func sheet(decls string, narrow ...string) *ds.Lazy {
 	}}
 }
 
-// yellow is the signature's third primary. The token tables have no yellow
-// and the light amber reads as brown (GoWebFrameWidgets#142).
+// yellow is the signature's third primary, the same in both themes. Widgets'
+// --fw-yellow is another yellow, and its light amber reads as brown.
 const yellow = "#E0A84A"
 
 // pageReset removes the browser's default body margin.
@@ -32,8 +32,9 @@ var pageReset = css.Global(css.LayerReset, "body", css.Decls("margin: 0"))
 // The canvas behind the page (overscroll, the instant before the shell
 // paints) is the theme's background too, never the browser's white.
 var (
-	rootDark  = css.Global(css.LayerReset, ":root", css.Decls("background: "+bgDark+"; color-scheme: dark"))
-	rootLight = css.Global(css.LayerReset, `:root:has([data-theme="light"])`, css.Decls("background: "+bgLight+"; color-scheme: light"))
+	// Not in the reset layer: Widgets sets a :root background there too.
+	rootDark  = css.Global(css.LayerBaseState, ":root", css.Decls("background: "+bgDark+"; color-scheme: dark"))
+	rootLight = css.Global(css.LayerBaseState, `:root:has([data-theme="light"])`, css.Decls("background: "+bgLight+"; color-scheme: light"))
 )
 
 // Two project colours of their own: the theme's accent and signal are ink,
@@ -43,9 +44,9 @@ var (
 	partDark  = css.Global(css.LayerBaseState, `[data-theme="dark"]`, css.Decls("--ec-cobalt: #8FA9F0; --ec-red: #FF5B45"))
 )
 
-// The NavBar sets its brand in the display face at semibold; Italiana has
-// one weight, so the browser fakes a bold (GoWebFrameWidgets#143).
-var brandWeight = css.Global(css.LayerBaseState, `header > div > a:first-child`, css.Decls("font-weight: 400; font-size: 1.75rem; letter-spacing: 0.01em"))
+// The wordmark is larger than NavBar's brand. (Its weight is the token
+// --fw-weight-brand, in theme.go.)
+var brandWeight = css.Global(css.LayerBaseState, `header > div > a:first-child`, css.Decls("font-size: 1.75rem; letter-spacing: 0.01em"))
 
 // The role list's dates read as labels, not footnotes, beside a thin rule.
 var cvRule = css.Global(css.LayerBaseState, `[data-ec="cv"]`, css.Decls("padding-inline-start: var(--fw-space-lg); border-inline-start: var(--fw-border-width) solid var(--fw-border-strong)"))
@@ -65,23 +66,29 @@ var (
 
 // The NavBar folds its links into a Menu button below --fw-bp-split, which
 // the app cannot move (it is read from Go when the CSS is built).
-var (
-	belowSplit = "(width < " + ds.Value("--fw-bp-split") + ")"
-	atSplit    = "(min-width: " + ds.Value("--fw-bp-split") + ")"
-)
+var belowSplit = "(width < " + ds.Value("--fw-bp-split") + ")"
 
 // The live services sit in the same menu as the page links. Wide, they are a
 // Services panel beside the links; folded, they are links in the Menu, under
-// a hairline. NavBar draws no new-tab mark (GoWebFrameWidgets#146), so these
-// add the arrow, spoken as "opens in a new tab".
+// a hairline.
 var (
-	newTab     = css.Global(css.LayerBaseState, `header nav a[target="_blank"]::after`, css.Decls(`content: " ↗" / " (opens in a new tab)"; font-size: 0.8em; color: var(--fw-fg-soft)`))
-	newTabWide = css.GlobalMedia(css.LayerBaseState, atSplit, `header nav a[target="_blank"]`, css.Decls("display: none"))
-	// The menu's last link is the language switch, shown only in the phone menu.
-	langInMenu  = css.GlobalMedia(css.LayerBaseState, atSplit, `header nav > a:last-child`, css.Decls("display: none"))
 	servicesBtn = css.Global(css.LayerBaseState, `[data-ec="services"] button[aria-expanded]`, css.Decls("font-weight: var(--fw-weight-medium); color: var(--fw-fg-soft); font-size: var(--fw-text-base)"))
 	servicesCue = css.Global(css.LayerBaseState, `[data-ec="services"] button[aria-expanded]::after`, css.Decls(`content: " ▾" / ""; font-size: 0.75em`))
 	newTabFirst = css.GlobalMedia(css.LayerBaseState, belowSplit, `header nav a:not([target]) + a[target="_blank"]`, css.Decls("margin-block-start: var(--fw-space-xs); border-block-start: var(--fw-border-width) solid var(--fw-border-strong); border-radius: 0"))
+)
+
+// Between the split and 72rem the seven links, the switch, the apps and the
+// toggle only fit beside the name when everything is a step smaller; on the
+// narrowest phones the name gives way so the bar stays one row. audit.mjs
+// fails when anything touches the name.
+var (
+	navSnug     = "(min-width: " + ds.Value("--fw-bp-split") + ") and (width < 72rem)"
+	navTight    = css.GlobalMedia(css.LayerBaseState, navSnug, `header nav a, [data-ec="services"] button[aria-expanded]`, css.Decls("font-size: 1rem; padding-inline: 0.4rem"))
+	brandTight  = css.GlobalMedia(css.LayerBaseState, navSnug, `header > div > a:first-child`, css.Decls("font-size: 1.4rem"))
+	brandSmall  = css.GlobalMedia(css.LayerBaseState, "(width < 22.5rem)", `header > div > a:first-child`, css.Decls("font-size: 1.1rem"))
+	barSmall    = css.GlobalMedia(css.LayerBaseState, "(width < 22.5rem)", `header > div:has(> a:first-child)`, css.Decls("column-gap: var(--fw-space-xs)"))
+	navTightest = css.GlobalMedia(css.LayerBaseState, "(min-width: "+ds.Value("--fw-bp-split")+") and (width < 60rem)", `header nav a, [data-ec="services"] button[aria-expanded]`, css.Decls("padding-inline: 0.25rem"))
+	navOwner    = css.GlobalMedia(css.LayerBaseState, "(min-width: "+ds.Value("--fw-bp-split")+") and (width < 60rem)", `[data-owner="yes"] header nav a, [data-owner="yes"] [data-ec="services"] button[aria-expanded]`, css.Decls("font-size: 0.9375rem; padding-inline: 0.1rem"))
 )
 
 var brandNarrow = css.GlobalMedia(css.LayerBaseState, ds.BelowMD, `header > div > a:first-child`, css.Decls("font-size: 1.3rem; letter-spacing: 0"))
@@ -300,18 +307,17 @@ var (
 	heroRole  = sheet("margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--fw-space-sm); font-size: var(--fw-text-lg); color: var(--fw-fg-soft)")
 	heroName  = sheet("margin: 0; font-family: var(--fw-font-display); font-weight: 400; font-size: clamp(3rem, 9.5vw, 8rem); line-height: 0.88; letter-spacing: -0.025em; margin-inline-start: -0.04em", "font-size: 3.4rem; line-height: 0.95")
 	heroClaim = sheet("margin: 0; text-wrap: balance; font-family: var(--fw-font-display); font-size: clamp(1.75rem, 3.4vw, 2.75rem); line-height: 1.12; max-inline-size: 24ch", "font-size: 1.75rem; line-height: 1.15")
-	heroBody  = sheet("margin: 0; font-size: var(--fw-text-lg); line-height: 1.55; color: var(--fw-fg); max-inline-size: 38rem")
+	heroBody  = sheet("margin: 0; text-wrap: pretty; font-size: var(--fw-text-lg); line-height: 1.55; color: var(--fw-fg); max-inline-size: 38rem")
 	heroProof = sheet("margin: 0; font-size: var(--fw-text-base); color: var(--fw-fg); max-inline-size: 38rem; padding-inline-start: var(--fw-space-md); border-inline-start: var(--fw-border-width-accent) solid var(--fw-emerald)")
 	proofNum  = sheet("font-family: var(--fw-font-display); font-size: 1.25em; font-variant-numeric: lining-nums")
 
 	// Movements: a large red numeral beside the title.
-	movementBox  = sheet("display: grid; gap: var(--fw-space-lg); padding-block: var(--fw-space-xl) 0; background: linear-gradient(var(--part, var(--fw-fg)), var(--part, var(--fw-fg))) no-repeat left top / min(var(--ec-draw, 100%), var(--ec-splash)) var(--fw-border-width-accent), linear-gradient(var(--fw-border-strong), var(--fw-border-strong)) no-repeat left top / var(--ec-draw, 100%) var(--fw-border-width); scroll-margin-top: 5rem")
+	movementBox  = sheet("display: grid; gap: var(--fw-space-lg); padding-block: var(--fw-space-xl) 0; background: linear-gradient(var(--part, var(--fw-fg)), var(--part, var(--fw-fg))) no-repeat left top / min(var(--ec-draw, 100%), var(--ec-splash)) var(--fw-border-width-accent), linear-gradient(var(--fw-border-strong), var(--fw-border-strong)) no-repeat left top / var(--ec-draw, 100%) var(--fw-border-width); scroll-margin-top: var(--fw-space-md)")
 	movementHead = sheet("display: grid; grid-template-columns: 10rem minmax(0, 1fr); align-items: end; column-gap: var(--fw-space-lg)", "grid-template-columns: minmax(0, 1fr); row-gap: var(--fw-space-sm)")
 	movementNum  = sheet("font-family: var(--fw-font-body); font-weight: 400; color: var(--fw-fg-soft); font-size: clamp(4.5rem, 10vw, 8.5rem); line-height: 0.75", "font-size: 1.05rem; line-height: 1; letter-spacing: 0.08em")
 	movementName = sheet("margin: 0; font-family: var(--fw-font-display); font-weight: 400; font-size: clamp(2.5rem, 5vw, 3.75rem); line-height: 1")
 	movementNote = sheet("margin: var(--fw-space-xs) 0 0; text-wrap: balance; font-style: italic; color: var(--fw-fg-soft); font-size: var(--fw-text-lg)", "text-wrap: pretty")
 	engageRow    = sheet("display: flex; flex-wrap: wrap; gap: var(--fw-space-sm)", "display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: var(--fw-space-sm); justify-items: stretch")
-	wholeImg     = sheet("inline-size: auto; max-inline-size: min(100%, 56rem)")
 
 	// Two columns that stack on phones.
 	split     = sheet("display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: var(--fw-space-xl); align-items: start", "grid-template-columns: minmax(0, 1fr); gap: var(--fw-space-lg)")
@@ -326,8 +332,25 @@ var (
 	meta        = sheet("margin: 0; font-size: var(--fw-text-sm); color: var(--fw-fg-soft); font-style: italic")
 	workName    = sheet("margin: 0; font-weight: 600; font-size: var(--fw-text-xl); line-height: 1.15")
 	// card is a workEntry whose link sits on the bottom line of its row.
-	card         = sheet("display: grid; grid-template-rows: auto auto auto 1fr auto; gap: var(--fw-space-sm); padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width-accent) solid var(--part)")
-	compact      = sheet("grid-row: span 8; grid-template-rows: subgrid")
+	card    = sheet("display: grid; grid-template-rows: auto auto auto 1fr auto; gap: var(--fw-space-sm); padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width-accent) solid var(--part)")
+	compact = sheet("grid-row: span 8; grid-template-rows: subgrid")
+	// Services: a sample beside its text, cards that put the offer before
+	// the proof, and the brief with its letter.
+	sampleBox    = sheet("display: grid; gap: var(--fw-space-md); align-content: start; padding-inline-start: var(--fw-space-lg); border-inline-start: var(--fw-border-width) solid var(--fw-border-strong)", "padding-inline-start: 0; border-inline-start: 0; padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width) solid var(--fw-border-strong)")
+	serviceCard  = sheet("display: grid; grid-template-rows: subgrid; grid-row: span 5; gap: var(--fw-space-sm); padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width-accent) solid var(--part)")
+	proName      = sheet("font-size: clamp(2.25rem, 3.4vw, 3rem); line-height: 1.02; text-wrap: balance", "font-size: 2.25rem")
+	proBox       = sheet("display: grid; gap: var(--fw-space-lg); padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width-accent) solid var(--part)", "display: grid; gap: var(--fw-space-md); padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width-accent) solid var(--part)")
+	proFigure    = sheet("margin: 0; display: grid; gap: var(--fw-space-sm)")
+	proCaption   = sheet("display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: var(--fw-space-sm) var(--fw-space-lg)")
+	servicePair  = sheet("display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--fw-space-sm) var(--fw-space-lg); padding-block-start: var(--fw-space-lg)", "grid-template-columns: minmax(0, 1fr); row-gap: var(--fw-space-sm); padding-block-start: var(--fw-space-sm)")
+	answers      = sheet("display: grid; max-inline-size: 48rem")
+	briefSplit   = sheet("display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--fw-space-xl); align-items: start", "grid-template-columns: minmax(0, 1fr); gap: var(--fw-space-lg)")
+	briefForm    = sheet("display: grid; gap: var(--fw-space-lg)")
+	letterBox    = sheet("position: sticky; top: 6rem; display: grid; gap: var(--fw-space-md); padding: var(--fw-space-lg); background: var(--fw-surface); border: var(--fw-border-width) solid var(--fw-border-strong); border-block-start: var(--fw-border-width-accent) solid var(--part); border-radius: var(--fw-radius-sm); box-shadow: var(--fw-shadow-md)", "position: static; padding: var(--fw-space-md)")
+	letterTitle  = sheet("margin: 0; font-family: var(--fw-font-display); font-weight: 400; font-size: var(--fw-text-2xl); line-height: 1.05")
+	letterRows   = sheet("display: grid; gap: var(--fw-space-md); margin: 0")
+	letterHead   = sheet("font-style: italic; color: var(--fw-fg-soft); font-size: var(--fw-text-md)")
+	letterText   = sheet("margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fw-text-lg); line-height: 1.45; min-block-size: 1.45em; border-block-end: var(--fw-border-width) solid var(--fw-border)")
 	excerpt      = sheet("margin: 0; display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: var(--fw-space-xl); align-items: start", "grid-template-columns: minmax(0, 1fr); gap: var(--fw-space-sm)")
 	featureRule  = sheet("display: grid", "display: grid; border-block-start: var(--fw-border-width-accent) solid var(--part); padding-block-start: var(--fw-space-md)")
 	featureText2 = sheet("display: grid; gap: var(--fw-space-sm); align-content: start; padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width-accent) solid var(--part)", "padding-block-start: 0; border-block-start: 0")
@@ -336,7 +359,7 @@ var (
 	excerptLine  = sheet("margin: 0")
 	availRow     = sheet("margin: 0; padding-block-start: var(--fw-space-md); font-size: var(--fw-text-lg)")
 	orderFirst   = sheet("display: block", "order: -1")
-	compactBox   = sheet("display: grid; align-content: start; gap: var(--fw-space-md); grid-row: span 7; grid-template-rows: subgrid; scroll-margin-top: 5rem")
+	compactBox   = sheet("display: grid; align-content: start; gap: var(--fw-space-md); grid-row: span 7; grid-template-rows: subgrid; scroll-margin-top: var(--fw-space-md)")
 	factsBox     = sheet("position: sticky; top: 6rem; grid-column: 2; grid-row: 1 / span 5", "position: static; grid-column: 1; grid-row: 3")
 	fullBody     = sheet("display: grid; grid-template-columns: minmax(0, 42rem) minmax(0, 1fr); gap: var(--fw-space-lg) var(--fw-space-xl); align-items: start; align-content: start", "grid-template-columns: minmax(0, 1fr)")
 	workEntry    = sheet("display: grid; gap: var(--fw-space-sm); align-content: start; padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width-accent) solid var(--part)")
@@ -350,11 +373,15 @@ var (
 	// frame gives every card image the same 16:10 box, so titles line up.
 	frame    = sheet("aspect-ratio: 16 / 10; object-fit: cover; object-position: top center")
 	shotLink = sheet("display: block; border-radius: var(--fw-radius-md)")
+	// wholeLink and fullLink hold a picture that opens the viewer. They have a width
+	// of their own, so the space is there before a lazy picture loads.
+	wholeLink = sheet("inline-size: min(100%, 56rem); justify-self: start")
+	fullLink  = sheet("inline-size: 100%")
 
 	// Contact.
 	mailLink = sheet("font-family: var(--fw-font-display); font-size: clamp(2rem, 6vw, 4.5rem); line-height: 1; color: var(--fw-fg); text-decoration: none; border-block-end: var(--fw-border-width-accent) solid var(--fw-fg); overflow-wrap: anywhere")
 
-	pieceBox   = sheet("display: grid; align-content: start; gap: var(--fw-space-lg); padding-block: var(--fw-space-xl) 0; background: linear-gradient(var(--part, var(--fw-fg)), var(--part, var(--fw-fg))) no-repeat left top / min(var(--ec-draw, 100%), var(--ec-splash)) var(--fw-border-width-accent), linear-gradient(var(--fw-border-strong), var(--fw-border-strong)) no-repeat left top / var(--ec-draw, 100%) var(--fw-border-width); scroll-margin-top: 5rem")
+	pieceBox   = sheet("display: grid; align-content: start; gap: var(--fw-space-lg); padding-block: var(--fw-space-xl) 0; background: linear-gradient(var(--part, var(--fw-fg)), var(--part, var(--fw-fg))) no-repeat left top / min(var(--ec-draw, 100%), var(--ec-splash)) var(--fw-border-width-accent), linear-gradient(var(--fw-border-strong), var(--fw-border-strong)) no-repeat left top / var(--ec-draw, 100%) var(--fw-border-width); scroll-margin-top: var(--fw-space-md)")
 	pieceHead  = sheet("display: grid; justify-items: start; gap: var(--fw-space-md)")
 	avail      = sheet("display: inline-flex; align-items: center; gap: 0.35rem; font-size: var(--fw-text-md); color: var(--fw-fg); font-style: italic")
 	inkDot     = sheet("display: inline-block; inline-size: 0.5rem; block-size: 0.5rem; border-radius: var(--fw-radius-full); background: var(--fw-fg)")

@@ -17,7 +17,7 @@
 # ALT_SVC_PORT to the port browsers reach from outside.
 
 ARG GO_VERSION=1.28rc1
-ARG FW_VERSION=v1.18.0
+ARG FW_VERSION=v1.21.0
 # Binaryen's wasm-opt (fw build runs it when found) is off by default: on this
 # app -Oz cut the raw Wasm 8.49 -> 8.06 MB but grew the brotli download
 # 1,540 -> 1,694 KB, and it emits a symbol map that /_fw/assets then serves
@@ -65,7 +65,7 @@ COPY . .
 # Werks and Widgets development checks from the server as fw does for the
 # client.
 RUN --mount=type=cache,target=/root/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    fw build --profile release \
+    fw build --profile release && fw --config fw.private.json build --profile release \
  && go run -tags=production ./cmd/prebuild \
  && test -s prerendered/pages.json && test -s prerendered/index.html.br \
  && ls -l dist \

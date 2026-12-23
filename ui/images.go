@@ -17,6 +17,9 @@ func sized(repo, sizes string) []h.Item {
 // wide elsewhere; a write-up's picture fills the column.
 const (
 	thumbSizes = "(max-width: 47.99rem) 50vw, 16rem"
+	// The two cuts are cropped differently; asking for more than the card's
+	// width makes wide screens take the whole screen, not the phone's crop.
+	cardSizes  = "(max-width: 47.99rem) 100vw, 75rem"
 	pieceSizes = "(max-width: 47.99rem) 100vw, 60rem"
 )
 
