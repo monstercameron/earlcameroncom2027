@@ -1,0 +1,38 @@
+// Changing a web page or a drawing by pressing on it.
+import { ok, open, click, has, text, ask, axe, fits, finish, until, wait, param, phone } from "./lib.mjs";
+
+const p = await open("/chat"), word = Math.random().toString(36).slice(2, 7);
+const shot = async n => { if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/touch-${n}-${phone ? "phone" : "wide"}.png` }).catch(() => {}); };
+const show = async t => { if (phone) await p.evaluate(t => [...document.querySelectorAll('[data-ec="turn"] button')].filter(x => x.innerText.startsWith(t)).at(-1).click(), t); await until(p, t => document.querySelector('[data-ec="doc"] h2')?.innerText === t, t); await wait(400); };
+const outer = async () => { for (let i = 0; i < 80; i++) { const o = await p.$('[data-ec="doc"] iframe[data-canvas]'), f = o && await o.contentFrame(); if (f && await f.$("[data-tools-row], main iframe").catch(() => null)) return f; await wait(100); } };
+const inner = async sel => { for (let i = 0; i < 80; i++) { const o = await outer(), e = await o.$("main iframe"), f = e && await e.contentFrame(); if (f && await f.$(sel).catch(() => null)) { await wait(400); if (!f.detached && await f.$(sel).catch(() => null)) return f; } await wait(100); } }; // not one that is about to be loaded again
+const source = id => p.evaluate(async id => (await fetch(`/canvas/${id}/download`)).text(), id);
+const saved = async f => { await wait(150); return until(f, () => /^Saved$|^Not/.test(document.querySelector("[data-said]").textContent)); };
+const make = async (title, kind, content) => { await p.goto(new URL("/chat", p.url()).href, { waitUntil: "domcontentloaded" }); await until(p, () => !!document.querySelector('[data-ec="composer"] textarea')); await wait(500); await ask(p, `call write_document ${JSON.stringify({ name: title, title, kind, content })}\nsay There.`); await show(title); await click(p, "Edit in place", '[data-ec="doc"]'); return param(p, "a"); };
+
+const html = `<!doctype html><title>T</title><style>body{font:18px sans-serif;margin:20px}h1{color:#aa0000;background:#eeeeee}</style><h1>Old title</h1><p>First <b>bold</b> words</p><p><a href="https://example.org/a">A link</a></p><button onclick="document.body.dataset.ran='yes'">Press me</button><p id="made"></p><script>document.getElementById("made").textContent = "Made by a script"</script>`;
+let id = await make("Page " + word, "html", html), o = await outer(), f = await inner("h1[data-touch-at]"); await wait(400);
+ok("the bar is there", await o.$eval('[data-do="bold"]', b => b.disabled)); await axe(p, "changing a page"); await fits(p, "changing a page");
+await (await f.$("h1")).click(); await wait(200);
+ok("a press chooses it", await o.evaluate(() => !document.querySelector('[data-do="bold"]').disabled && document.querySelector('[data-do="color"]').value === "#aa0000" && document.querySelector('[data-do="back"]').value === "#eeeeee"));
+for (const k of ["Control+a"]) { await p.keyboard.down("Control"); await p.keyboard.press("a"); await p.keyboard.up("Control"); } await p.keyboard.type("New & better"); await p.keyboard.press("Enter"); await saved(o); await shot("words");
+ok("words are typed in place", (await source(id)).includes("<h1>New &amp; better</h1>"), await source(id));
+await click2("bold"); await saved(o); await click2("larger"); await saved(o);
+async function click2(k) { await o.$eval(`[data-do="${k}"]`, b => { b.scrollIntoView({ inline: "center", block: "nearest" }); b.click(); }); await wait(100); }
+let s = await source(id); ok("bold off and larger", /<h1 style="font-weight: 400; font-size: \d+px">New/.test(s), s);
+await o.$eval('[data-do="color"]', e => { e.value = "#123456"; e.dispatchEvent(new Event("input")); e.dispatchEvent(new Event("change")); }); await saved(o); ok("a colour", /color: #123456/.test(await source(id)) && await f.$eval("h1", h => getComputedStyle(h).color) === "rgb(18, 52, 86)");
+await click2("undo"); await saved(o); ok("and back", !/#123456/.test(await source(id))); f = await inner("h1[data-touch-at]"); await wait(500);
+await (await f.$("p b")).click(); await p.keyboard.press("End"); await p.keyboard.type("er"); await p.keyboard.press("Escape"); await wait(300); ok("Escape drops it", (await f.$eval("p b", b => b.textContent)) === "bold" && (await source(id)).includes("<b>bold</b> words"));
+await (await f.$("button")).click(); await wait(300); ok("the page's own buttons rest", !await f.$eval("body", b => b.dataset.ran) && !!await o.$("dialog[open] input")); await o.$eval("dialog input", i => { i.value = "Push me"; }); await o.evaluate(() => [...document.querySelectorAll("dialog button")].find(b => b.textContent === "Change").click()); await saved(o); ok("a button's words are asked for", (await source(id)).includes(">Push me</button>")); f = await inner("h1[data-touch-at]"); await wait(500);
+await (await f.$("#made")).click(); await p.keyboard.press("End"); await p.keyboard.type(", twice"); await p.keyboard.press("Enter"); await saved(o); ok("a script's words change in the script", (await source(id)).includes(`textContent = "Made by a script, twice"`), await source(id));
+await (await f.$("a")).click(); await p.keyboard.press("Escape"); await wait(200); await click2("link"); await until(o, () => !!document.querySelector("dialog input")); await o.$eval("dialog input", i => { i.value = "https://go.dev/"; }); await o.evaluate(() => [...document.querySelectorAll("dialog button")].find(b => b.textContent === "Change").click()); await saved(o); ok("a link leads elsewhere", (await source(id)).includes('<a href="https://go.dev/">A link</a>'));
+await click2("ask"); ok("Glimmer can be asked about it", await until(p, () => /A link/.test(document.querySelector('[data-ec="doc-ask"]')?.innerText || document.querySelector('[data-ec="doc"]').innerText))); await shot("chosen");
+await click2("remove"); await saved(o); ok("a part goes away", !(await source(id)).includes("A link")); f = await inner("h1[data-touch-at]"); await wait(500);
+await f.focus("h1"); await p.keyboard.press("Enter"); await p.keyboard.type("!"); await p.keyboard.press("Enter"); await saved(o); ok("by keyboard too", (await source(id)).includes("New &amp; better!</h1>"), await source(id));
+await click(p, "Edit in place", '[data-ec="doc"]'); f = await inner("h1"); await wait(500); ok("then the page runs as before", !(await f.$("[data-touch-at]")) && /better!/.test(await f.$eval("h1", h => h.textContent)));
+
+id = await make("Drawing " + word, "svg", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><rect x="5" y="5" width="60" height="60" fill="#00aa00"/><text x="80" y="50" font-size="20">Label</text></svg>`); o = await outer(); f = await inner("rect[data-touch-at]"); await wait(500);
+await (await f.$("rect")).click(); await wait(200); await o.$eval('[data-do="color"]', e => { e.value = "#ff8800"; e.dispatchEvent(new Event("change")); }); await saved(o); ok("a shape is coloured", /<rect [^>]*style="fill: #ff8800"\/>/.test(await source(id)), await source(id));
+id = await make("Component " + word, "react", `export default function App() { return <main><h1>It is late</h1></main>; }`); o = await outer(); f = await inner("h1"); await wait(700);
+await (await f.$("h1")).click(); await wait(200); ok("what a program makes says so", await o.evaluate(() => document.querySelector('[data-do="bold"]').disabled && /program/.test(document.querySelector("[data-hint]").textContent))); await p.keyboard.press("End"); await p.keyboard.type("r"); await p.keyboard.press("Enter"); await saved(o); ok("its words change", (await source(id)).includes("<h1>It is later</h1>"), await source(id));
+await finish();

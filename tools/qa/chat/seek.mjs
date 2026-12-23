@@ -1,0 +1,20 @@
+// Finding words in the open chat, in messages that aren't drawn too.
+import { ok, open, click, has, text, ask, axe, fits, finish, until, wait, phone, base } from "./lib.mjs";
+const p = await open("/chat"), id = Date.now().toString(36);
+const shot = async n => { if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/seek-${n}-${phone ? "phone" : "wide"}.png` }).catch(() => {}); };
+const marks = () => p.evaluate(() => ({ all: CSS.highlights.get("ec-find")?.size || 0, now: [...(CSS.highlights.get("ec-find-now") || [])].map(r => ({ text: r.toString(), y: r.getBoundingClientRect().y, h: innerHeight })) }));
+const status = () => text(p, '[data-ec="seek-count"]');
+await ask(p, `say The first heron${id} stands **still**.`);
+for (let i = 0; i < 9; i++) await ask(p, `words 260\nsay number ${i}`);
+await ask(p, `say Two: Heron${id} and he**ron${id}** again.`);
+await p.reload(); await until(p, () => !!document.querySelector("[data-row]")); await wait(900);
+await click(p, "Chat options"); await click(p, "Find in this chat"); ok("the bar opens with the keyboard in it", await until(p, () => document.activeElement?.name === "find")); await axe(p, "the empty bar");
+await p.keyboard.type(`heron${id}`, { delay: 5 }); ok("all matches are counted", await until(p, () => /^1 of 5$/.test(document.querySelector('[data-ec="seek-count"]').innerText)), await status());
+ok("the first is in view", await until(p, () => { const r = [...(CSS.highlights.get("ec-find-now") || [])][0]?.getBoundingClientRect(); return r && r.y > 40 && r.bottom < innerHeight; }), await marks()); await shot("first"); await axe(p, "a match"); await fits(p, "the find bar");
+await p.keyboard.press("Enter"); await wait(400); ok("Enter goes on", await status() === "2 of 5", await status());
+await p.keyboard.down("Shift"); await p.keyboard.press("Enter"); await p.keyboard.press("Enter"); await p.keyboard.up("Shift"); await wait(1500);
+ok("and back round to the last", await status() === "5 of 5", await status()); const m = await marks(); ok("found through bold letters", m.now[0]?.text.toLowerCase() === `heron${id}` && m.now[0].y > 40 && m.now[0].y < m.now[0].h, m); await shot("last");
+await p.evaluate(() => { const t = document.querySelector('input[name="find"]'); t.select(); }); await p.keyboard.type("zebra crossing"); ok("nothing is said plainly", await until(p, () => /Not found/.test(document.querySelector('[data-ec="seek-count"]').innerText)));
+await p.keyboard.press("Escape"); await wait(200); ok("Escape closes it", !await p.$('[data-ec="seek"]') && (await marks()).all === 0);
+await p.keyboard.down("Control"); await p.keyboard.down("Shift"); await p.keyboard.press("f"); await p.keyboard.up("Shift"); await p.keyboard.up("Control"); ok("and the keys open it", await until(p, () => document.activeElement?.name === "find"));
+await finish();

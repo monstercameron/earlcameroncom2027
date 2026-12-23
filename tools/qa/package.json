@@ -1,7 +1,7 @@
 {
   "name": "earlcameron-qa",
   "private": true,
-  "description": "Browser checks for earlcameron.com; see AGENTS.md.",
+  "description": "Browser checks for earlcameron.com; see README.md.",
   "type": "module",
   "scripts": {
     "audit": "node audit.mjs",
