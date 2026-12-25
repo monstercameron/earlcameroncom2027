@@ -35,10 +35,11 @@ type Video struct {
 const VideoPrefix = "/blog/video/"
 
 var (
-	youtubeID = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
-	vimeoID   = regexp.MustCompile(`^[0-9]{6,12}$`)
-	vimeoHash = regexp.MustCompile(`^[0-9a-f]{6,20}$`)
-	timeParts = regexp.MustCompile(`^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$`)
+	youtubeID      = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
+	vimeoID        = regexp.MustCompile(`^[0-9]{6,12}$`)
+	vimeoHash      = regexp.MustCompile(`^[0-9a-f]{6,20}$`)
+	timeParts      = regexp.MustCompile(`^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$`)
+	urlCandidateRE = regexp.MustCompile(`https?://[^\s)"'<>]+`)
 )
 
 // ParseVideo reports whether an address is a video this blog can play.
@@ -156,3 +157,16 @@ func (v Video) PosterURL() string {
 
 // ValidYouTubeID reports whether id looks like a YouTube video id.
 func ValidYouTubeID(id string) bool { return youtubeID.MatchString(id) }
+
+// bodyHasYouTubeID reports whether body contains a YouTube URL referencing id.
+func bodyHasYouTubeID(body, id string) bool {
+	for _, raw := range urlCandidateRE.FindAllString(body, -1) {
+		if !strings.Contains(raw, id) {
+			continue
+		}
+		if v, ok := ParseVideo(raw); ok && v.Provider == "youtube" && v.ID == id {
+			return true
+		}
+	}
+	return false
+}

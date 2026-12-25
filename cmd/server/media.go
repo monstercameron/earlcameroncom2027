@@ -48,24 +48,48 @@ func video(dir fs.FS, name string, w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, name, fi.ModTime(), rs)
 }
 
+const (
+	failedPosterTTL  = time.Hour
+	maxFailedPosters = 256
+)
+
 // posters fetches YouTube thumbnails once and keeps them, so a page with an
 // embed asks nothing of YouTube until the reader presses play.
 type posters struct {
 	dir    string
+	allow  func(context.Context, string) (bool, error)
 	client *http.Client
 	logger *slog.Logger
 	mu     sync.Mutex
 	failed map[string]time.Time // ids that had no thumbnail, retried after an hour
 }
 
-func newPosters(dir string, logger *slog.Logger) *posters {
-	return &posters{dir: dir, logger: logger, client: &http.Client{Timeout: 8 * time.Second}, failed: map[string]time.Time{}}
+func newPosters(dir string, allow func(context.Context, string) (bool, error), logger *slog.Logger) *posters {
+	return &posters{
+		dir:    dir,
+		allow:  allow,
+		logger: logger,
+		client: &http.Client{Timeout: 8 * time.Second},
+		failed: map[string]time.Time{},
+	}
 }
 
 func (p *posters) serve(id string, w http.ResponseWriter, r *http.Request) {
 	if !blog.ValidYouTubeID(id) {
 		http.NotFound(w, r)
 		return
+	}
+	if p.allow != nil {
+		ok, err := p.allow(r.Context(), id)
+		if err != nil {
+			p.logger.ErrorContext(r.Context(), "youtube thumbnail lookup", "id", id, "err", err)
+			http.Error(w, "Unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
 	}
 	path := filepath.Join(p.dir, "youtube-"+id+".jpg")
 	if _, err := os.Stat(path); err != nil {
@@ -94,8 +118,12 @@ func (p *posters) fetch(ctx context.Context, id, path string) error {
 	if _, err := os.Stat(path); err == nil {
 		return nil // another request fetched it while this one waited
 	}
-	if t, ok := p.failed[id]; ok && time.Since(t) < time.Hour {
-		return errors.New("no thumbnail")
+	now := time.Now()
+	if t, ok := p.failed[id]; ok {
+		if now.Sub(t) < failedPosterTTL {
+			return errors.New("no thumbnail")
+		}
+		delete(p.failed, id)
 	}
 	// maxresdefault is 1280x720 when the uploader's video is HD; hqdefault
 	// (480x360, letterboxed) always exists.
@@ -113,9 +141,28 @@ func (p *posters) fetch(ctx context.Context, id, path string) error {
 		}
 		return os.Rename(tmp, path)
 	}
-	p.failed[id] = time.Now()
+	p.recordFailedLocked(id, now)
 	p.logger.Warn("youtube thumbnail unavailable", "id", id)
 	return errors.New("no thumbnail")
+}
+
+func (p *posters) recordFailedLocked(id string, now time.Time) {
+	for k, t := range p.failed {
+		if now.Sub(t) >= failedPosterTTL {
+			delete(p.failed, k)
+		}
+	}
+	for len(p.failed) >= maxFailedPosters {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, t := range p.failed {
+			if oldestKey == "" || t.Before(oldestTime) {
+				oldestKey, oldestTime = k, t
+			}
+		}
+		delete(p.failed, oldestKey)
+	}
+	p.failed[id] = now
 }
 
 func (p *posters) get(ctx context.Context, url string) ([]byte, error) {

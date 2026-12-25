@@ -12,6 +12,7 @@ import (
 	"image/jpeg"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -149,7 +150,7 @@ func parts(t *testing.T, data []byte) map[string]string {
 		if !strings.HasSuffix(name, ".rels") {
 			continue
 		}
-		dir := filepath.Dir(filepath.Dir(name))
+		dir := path.Dir(path.Dir(name))
 		var rs struct {
 			Relationship []struct{ Target, TargetMode string } `xml:"Relationship"`
 		}
@@ -162,7 +163,7 @@ func parts(t *testing.T, data []byte) map[string]string {
 			if strings.HasPrefix(rest, ` TargetMode="External"`) {
 				continue
 			}
-			if p := filepath.Join(dir, target); out[p] == "" {
+			if p := path.Join(dir, target); out[p] == "" {
 				t.Errorf("%s names %s, which isn't there", name, p)
 			}
 		}

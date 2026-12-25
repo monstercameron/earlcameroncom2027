@@ -417,6 +417,30 @@ func (s *Store) DeletePost(ctx context.Context, id int64) error {
 	return nil
 }
 
+// HasYouTubeID reports whether any post (published or draft, so editor
+// previews work) references id in a YouTube URL.
+func (s *Store) HasYouTubeID(ctx context.Context, id string) (bool, error) {
+	if !ValidYouTubeID(id) {
+		return false, nil
+	}
+	// instr is exact and case-sensitive (unlike LIKE, where '_' is a wildcard).
+	rows, err := s.db.QueryContext(ctx, `SELECT body FROM posts WHERE instr(body, ?) > 0`, id)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var body string
+		if err := rows.Scan(&body); err != nil {
+			return false, err
+		}
+		if bodyHasYouTubeID(body, id) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
 // LastChange is the newest update among published posts, for feed and
 // sitemap Last-Modified headers.
 func (s *Store) LastChange(ctx context.Context) (time.Time, error) {

@@ -1,0 +1,29 @@
+# Docker Compose override for running behind the droplet's existing nginx
+# reverse proxy (e.g., alongside feed.earlcameron.com).
+#
+#   docker compose -f docker-compose.yml -f deploy/docker-compose.proxy.yml up -d
+#
+# Requires Docker Compose v2.24+ for the `!override` tag on `ports`, which
+# replaces the base 80/443 bindings so nginx owns them. For older Compose or
+# Podman Compose, copy docker-compose.yml and replace `ports` directly.
+services:
+  site:
+    ports: !override
+      - "127.0.0.1:8080:8080/tcp"
+    environment:
+      ACME_DOMAINS: ""
+      TLS_CERT_FILE: ""
+      TLS_KEY_FILE: ""
+      TLS_SELF_SIGNED: "0"
+      HTTP3: "0"
+      ALT_SVC_PORT: ""
+    # Uncomment once /etc/earlcameron/keys exists (dir mode 700, files mode 600,
+    # owned by uid 65532 / nonroot) to supply *_KEY_FILE secrets cleanly:
+    # volumes:
+    #   - /etc/earlcameron/keys:/keys:ro
+
+# Match WireGuard's MTU to avoid fragmentation on large requests to WG peers.
+networks:
+  default:
+    driver_opts:
+      com.docker.network.driver.mtu: "1420"

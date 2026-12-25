@@ -61,7 +61,7 @@ func openBlog(ctx context.Context, dir string, logger *slog.Logger) (*blog.Store
 func blogFiles(s *blog.Store, public fs.FS, logger *slog.Logger, next http.Handler) http.Handler {
 	images := os.DirFS(s.ImageDir())
 	videos := os.DirFS(s.VideoDir())
-	stills := newPosters(s.EmbedDir(), logger)
+	stills := newPosters(s.EmbedDir(), s.HasYouTubeID, logger)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			next.ServeHTTP(w, r)

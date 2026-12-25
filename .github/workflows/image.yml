@@ -21,14 +21,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - id: goversion
+        name: Read Go version from go.mod
+        run: echo "version=$(awk '/^go / {print $2; exit}' go.mod)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: ${{ steps.goversion.outputs.version }}
       - name: Vet (server and Wasm client)
+        env:
+          GOTOOLCHAIN: local
         run: |
           go vet ./...
-          GOOS=js GOARCH=wasm go vet ./ui/ ./cmd/client/
+          GOOS=js GOARCH=wasm go vet ./ui/ ./cmd/client/ ./cmd/private/
       - name: Test
+        env:
+          GOTOOLCHAIN: local
         run: go test -race -tags=nodynamic ./...
 
   image:
@@ -55,6 +62,83 @@ jobs:
             type=sha
             type=semver,pattern={{version}}
             type=ref,event=pr
+      # Smoke test linux/amd64 with hardened runtime flags before pushing
+      # the multi-arch manifest to GHCR.
+      - name: Build linux/amd64 image for smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: earlcameron-smoke:ci
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            REVISION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test container
+        run: |
+          set -euo pipefail
+          cleanup() { docker rm -f ec-smoke >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          docker run -d --name ec-smoke \
+            -p 127.0.0.1:8080:8080 \
+            -p 127.0.0.1:8443:8443 \
+            -e ACME_DOMAINS= \
+            -e TLS_SELF_SIGNED=1 \
+            --read-only \
+            --cap-drop=ALL \
+            --security-opt no-new-privileges:true \
+            --tmpfs /tmp:size=64m,noexec,nosuid \
+            --memory 512m \
+            earlcameron-smoke:ci
+          ready=0
+          for i in $(seq 1 30); do
+            if docker exec ec-smoke /server healthcheck; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            docker logs ec-smoke || true
+            exit 1
+          fi
+          check_status() {
+            local url="$1" want="$2" got
+            got="$(curl -sk -o /dev/null -w '%{http_code}' "$url")"
+            echo "$url -> $got (want $want)"
+            if [ "$got" != "$want" ]; then
+              docker logs ec-smoke || true
+              exit 1
+            fi
+          }
+          check_status "https://127.0.0.1:8443/" 200
+          check_status "https://127.0.0.1:8443/chat" 303
+          check_status "https://127.0.0.1:8443/blog/rss.xml" 200
+          login_body="$(curl -sk -w '\n%{http_code}' https://127.0.0.1:8443/admin/login)"
+          login_code="$(echo "$login_body" | tail -n1)"
+          echo "https://127.0.0.1:8443/admin/login -> $login_code (want 200)"
+          if [ "$login_code" != "200" ]; then
+            docker logs ec-smoke || true
+            exit 1
+          fi
+          if echo "$login_body" | grep -Eqi 'Dev sign-in|dev-bypass|admin\.devSignIn'; then
+            echo "ERROR: dev bypass marker found on /admin/login"
+            exit 1
+          fi
+          dev_rpc="$(curl -sk -o /dev/null -w '%{http_code}' \
+            -X POST \
+            -H 'Content-Type: application/json' \
+            -H 'Origin: https://127.0.0.1:8443' \
+            -H 'Sec-Fetch-Site: same-origin' \
+            -d '{}' \
+            https://127.0.0.1:8443/_fw/rpc/admin.devSignIn)"
+          echo "POST /_fw/rpc/admin.devSignIn -> $dev_rpc (want >=400)"
+          if [ "$dev_rpc" -lt 400 ]; then
+            echo "ERROR: dev sign-in RPC is unexpectedly reachable"
+            exit 1
+          fi
       # The build stage runs natively and cross-compiles the server, so arm64
       # needs no QEMU.
       - uses: docker/build-push-action@v6

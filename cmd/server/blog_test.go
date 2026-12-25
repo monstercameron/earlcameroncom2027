@@ -1,12 +1,18 @@
 package main
 
 import (
+	"bytes"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/monstercameron/earlcameroncom2027/blog"
 	"github.com/monstercameron/earlcameroncom2027/pages"
@@ -215,5 +221,103 @@ func TestOwnerHint(t *testing.T) {
 		if c.path == "/" && strings.Contains(rec.Body.String(), `href="/chat`) {
 			t.Error("the public page links to the chat")
 		}
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestPostersAllowListAndBound(t *testing.T) {
+	ctx := t.Context()
+	s, err := blog.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	const (
+		embeddedID = "dQw4w9WgXcQ"
+		draftID    = "jNQXAC9IVRw"
+		unknownID  = "AAAAAAAAAAA"
+		proseWord  = "performance" // 11 chars, matches ValidYouTubeID
+	)
+	if _, err := s.SavePost(ctx, blog.Post{
+		Slug:      "embedded",
+		Title:     "Embedded",
+		Body:      "![Demo](https://www.youtube.com/watch?v=" + embeddedID + ")\n\nGreat " + proseWord + ".",
+		Published: time.Now().Add(-time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SavePost(ctx, blog.Post{
+		Slug:  "draft-video",
+		Title: "Draft",
+		Body:  "![Draft](https://youtu.be/" + draftID + "?t=10)",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls []string
+	fakeJPEG := bytes.Repeat([]byte{0xff, 0xd8, 0xff, 0xe0}, 400) // >1000 bytes
+	p := newPosters(s.EmbedDir(), s.HasYouTubeID, slog.New(slog.DiscardHandler))
+	p.client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls = append(calls, r.URL.String())
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Status:     "200 OK",
+			Header:     http.Header{"Content-Type": {"image/jpeg"}},
+			Body:       io.NopCloser(bytes.NewReader(fakeJPEG)),
+		}, nil
+	})}
+
+	// Unknown ID and prose word return 404 without fetching or writing to disk.
+	for _, id := range []string{unknownID, proseWord, "short"} {
+		w := httptest.NewRecorder()
+		p.serve(id, w, httptest.NewRequest(http.MethodGet, "/blog/embed/youtube/"+id+".jpg", nil))
+		if w.Code != http.StatusNotFound {
+			t.Errorf("%s: got %d, want 404", id, w.Code)
+		}
+		if _, err := os.Stat(filepath.Join(s.EmbedDir(), "youtube-"+id+".jpg")); err == nil {
+			t.Errorf("%s: unexpectedly wrote thumbnail to disk", id)
+		}
+	}
+	if len(calls) != 0 {
+		t.Fatalf("unexpected upstream fetches for unreferenced IDs: %v", calls)
+	}
+
+	// Embedded IDs in published and draft posts are allowed, fetched once, and cached.
+	for _, id := range []string{embeddedID, draftID} {
+		w := httptest.NewRecorder()
+		p.serve(id, w, httptest.NewRequest(http.MethodGet, "/blog/embed/youtube/"+id+".jpg", nil))
+		if w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), fakeJPEG) {
+			t.Errorf("%s: got %d (%d bytes), want 200 (%d bytes)", id, w.Code, w.Body.Len(), len(fakeJPEG))
+		}
+	}
+	if len(calls) != 2 {
+		t.Errorf("upstream fetches: got %d (%v), want 2", len(calls), calls)
+	}
+	// Second request hits disk cache without fetching again.
+	w := httptest.NewRecorder()
+	p.serve(embeddedID, w, httptest.NewRequest(http.MethodGet, "/blog/embed/youtube/"+embeddedID+".jpg", nil))
+	if w.Code != http.StatusOK || len(calls) != 2 {
+		t.Errorf("cached request: code=%d calls=%d", w.Code, len(calls))
+	}
+
+	// Failed map stays bounded and drops expired entries.
+	p.mu.Lock()
+	base := time.Now()
+	p.recordFailedLocked("expired0001", base.Add(-failedPosterTTL-time.Minute))
+	for i := range maxFailedPosters + 50 {
+		p.recordFailedLocked(fmt.Sprintf("id%09d", i), base.Add(time.Duration(i)*time.Millisecond))
+	}
+	gotLen := len(p.failed)
+	_, hasExpired := p.failed["expired0001"]
+	p.mu.Unlock()
+	if gotLen != maxFailedPosters {
+		t.Errorf("failed map size: got %d, want %d", gotLen, maxFailedPosters)
+	}
+	if hasExpired {
+		t.Error("expired entry was not pruned from failed map")
 	}
 }
