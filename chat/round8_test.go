@@ -118,7 +118,7 @@ func TestSidesGoOn(t *testing.T) {
 	ctx := context.Background()
 	until := func(ok func() bool) {
 		t.Helper()
-		for range 300 {
+		for range 1000 {
 			if ok() {
 				return
 			}

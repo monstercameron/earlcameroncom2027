@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/monstercameron/earlcameroncom2027/blog"
@@ -161,13 +163,19 @@ func TestCanvasAccess(t *testing.T) {
 	if w := do(true, "GET", a+"/data.db", ""); w.Code != 200 || !strings.HasPrefix(w.Body.String(), "SQLite format 3") {
 		t.Errorf("the owner can't download the database: %d", w.Code)
 	}
-	busy := 0
-	for range 400 {
-		if do(false, "POST", a+"/db", list).Code == 429 {
-			busy++
-		}
+	var busy atomic.Int32
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 50 {
+				if do(false, "POST", a+"/db", list).Code == 429 {
+					busy.Add(1)
+				}
+			}
+		})
 	}
-	if busy == 0 {
+	wg.Wait()
+	if busy.Load() == 0 {
 		t.Error("nothing slows a stranger down")
 	}
 	if err := cs.SetCanvasAccess(ctx, app.ID, chat.AccessOwner); err != nil {
