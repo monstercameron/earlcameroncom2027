@@ -21,12 +21,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - id: goversion
-        name: Read Go version from go.mod
-        run: echo "version=$(awk '/^go / {print $2; exit}' go.mod)" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-go@v5
+      - name: Install Go from go.mod
+        run: |
+          v=$(awk '/^go / {print $2; exit}' go.mod)
+          sudo rm -rf /usr/local/go
+          curl -fsSL "https://go.dev/dl/go${v}.linux-amd64.tar.gz" | sudo tar -C /usr/local -xzf -
+          echo "/usr/local/go/bin" >> "$GITHUB_PATH"
+          /usr/local/go/bin/go version
+      - name: Cache Go modules and build cache
+        uses: actions/cache@v4
         with:
-          go-version: ${{ steps.goversion.outputs.version }}
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-
       - name: Vet (server and Wasm client)
         env:
           GOTOOLCHAIN: local
