@@ -311,7 +311,7 @@ func (c *chatState) tool(ctx context.Context, t *ChatTool, key, turn string) h.N
 	if len(t.Sources) > 1 {
 		l := []h.Item{chatSources.Sheet()}
 		for _, s := range t.Sources {
-			l = append(l, h.Li(h.A(h.Href(s.URL), h.Attr("target", "_blank"), h.Attr("rel", "noopener noreferrer"), h.T(s.Title)), h.T(" "), h.Span(meta.Sheet(), h.T(s.Site))))
+			l = append(l, h.Li(h.A(h.Href(safeLinkURL(s.URL)), h.Attr("target", "_blank"), h.Attr("rel", "noopener noreferrer"), h.T(s.Title)), h.T(" "), h.Span(meta.Sheet(), h.T(s.Site))))
 		}
 		body = append(body, h.Ul(l...))
 	} else if t.Out != "" {
@@ -452,7 +452,7 @@ func (c *chatState) reply(ctx context.Context, t ChatTurn) h.Node {
 			for _, src := range s.Tool.Sources {
 				if !seen[src.N] && strings.Contains(t.Text, "["+strconv.Itoa(src.N)+"]") {
 					seen[src.N] = true
-					cited = append(cited, h.Li(h.A(h.Href(src.URL), h.Attr("target", "_blank"), h.Attr("rel", "noopener noreferrer"), h.T(src.Title)), h.T(" "), h.Span(meta.Sheet(), h.T(src.Site))))
+					cited = append(cited, h.Li(h.A(h.Href(safeLinkURL(src.URL)), h.Attr("target", "_blank"), h.Attr("rel", "noopener noreferrer"), h.T(src.Title)), h.T(" "), h.Span(meta.Sheet(), h.T(src.Site))))
 				}
 			}
 		}

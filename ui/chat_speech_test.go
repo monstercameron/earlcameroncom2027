@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -109,5 +111,46 @@ func TestUnread(t *testing.T) {
 	}
 	if text, _ := unread("ab→cd", 3, true); text != "→cd" { // never from the middle of a letter
 		t.Fatalf("letters: %q", text)
+	}
+}
+
+func TestSpeechErrorClassification(t *testing.T) {
+	for _, status := range []int{0, 408, 429, 500, 502, 503, 504} {
+		if !isRecoverableSpeechStatus(status) {
+			t.Errorf("isRecoverableSpeechStatus(%d) = false, want true", status)
+		}
+		err := speechErr{status: status, msg: "transient"}
+		if got := classifySpeechErr(err); got != speechErrRecoverable {
+			t.Errorf("classifySpeechErr(status=%d) = %v, want recoverable", status, got)
+		}
+		if got := classifySpeechErr(fmt.Errorf("wrapped: %w", err)); got != speechErrRecoverable {
+			t.Errorf("classifySpeechErr(wrapped status=%d) = %v, want recoverable", status, got)
+		}
+	}
+
+	if isRecoverableSpeechStatus(401) {
+		t.Errorf("isRecoverableSpeechStatus(401) = true, want false")
+	}
+	if got := classifySpeechErr(speechErr{status: 401, msg: "signed out"}); got != speechErrAuth {
+		t.Errorf("classifySpeechErr(401) = %v, want auth", got)
+	}
+	if got := classifySpeechErr(fmt.Errorf("wrapped: %w", speechErr{status: 401, msg: "signed out"})); got != speechErrAuth {
+		t.Errorf("classifySpeechErr(wrapped 401) = %v, want auth", got)
+	}
+
+	for _, status := range []int{400, 403, 404, 413, 422} {
+		if isRecoverableSpeechStatus(status) {
+			t.Errorf("isRecoverableSpeechStatus(%d) = true, want false", status)
+		}
+		if got := classifySpeechErr(speechErr{status: status, msg: "bad"}); got != speechErrUnrecoverable {
+			t.Errorf("classifySpeechErr(status=%d) = %v, want unrecoverable", status, got)
+		}
+	}
+
+	if got := classifySpeechErr(errors.New("local decode error")); got != speechErrUnrecoverable {
+		t.Errorf("classifySpeechErr(plain error) = %v, want unrecoverable", got)
+	}
+	if got := classifySpeechErr(nil); got != speechErrUnrecoverable {
+		t.Errorf("classifySpeechErr(nil) = %v, want unrecoverable", got)
 	}
 }

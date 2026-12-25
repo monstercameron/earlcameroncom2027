@@ -56,6 +56,19 @@ func HashPassword(pw string) (string, error) {
 	return auth.HashPassword(pw)
 }
 
+// hashGate bounds concurrent Argon2id verifications so parallel sign-in or
+// confirmation attempts cannot spike memory (~64 MiB per call).
+var hashGate = make(chan struct{}, 2)
+
+func acquireHash(ctx context.Context) error {
+	select {
+	case hashGate <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // checkPassword compares pw with an encoded argon2id hash in constant time.
 // The hash carries its own cost settings, so older ones keep working.
 func checkPassword(encoded, pw string) bool {
@@ -64,6 +77,17 @@ func checkPassword(encoded, pw string) bool {
 	}
 	ok, _, err := auth.VerifyPassword(encoded, pw)
 	return err == nil && ok
+}
+
+func checkPasswordCtx(ctx context.Context, encoded, pw string) (bool, error) {
+	if len(pw) > MaxPassword {
+		return false, nil
+	}
+	if err := acquireHash(ctx); err != nil {
+		return false, err
+	}
+	defer func() { <-hashGate }()
+	return checkPassword(encoded, pw), nil
 }
 
 // dummyHash makes a failed lookup cost the same as a real password check.
@@ -187,13 +211,19 @@ func (s *Store) SignIn(ctx context.Context, th *Throttle, password, code, agent 
 	var last int64
 	err := s.db.QueryRowContext(ctx, `SELECT password_hash, totp_secret, totp_last_step FROM author WHERE id = 1`).Scan(&hash, &secret, &last)
 	if errors.Is(err, sql.ErrNoRows) {
-		checkPassword(dummyHash(), password)
+		_, err = checkPasswordCtx(ctx, dummyHash(), password)
+		if err != nil {
+			return "", err
+		}
 		return "", ErrNoAuthor
 	}
 	if err != nil {
 		return "", err
 	}
-	pwOK := checkPassword(hash, password)
+	pwOK, err := checkPasswordCtx(ctx, hash, password)
+	if err != nil {
+		return "", err
+	}
 	step, codeOK := matchTOTP(secret, code, now)
 	// A code can be used once: replaying the last accepted one fails.
 	if !pwOK || !codeOK || step <= last {
@@ -263,7 +293,11 @@ func (s *Store) Confirm(ctx context.Context, th *Throttle, password string) erro
 	} else if err != nil {
 		return err
 	}
-	if !checkPassword(hash, password) {
+	pwOK, err := checkPasswordCtx(ctx, hash, password)
+	if err != nil {
+		return err
+	}
+	if !pwOK {
 		th.fail(now)
 		return ErrBadCredentials
 	}

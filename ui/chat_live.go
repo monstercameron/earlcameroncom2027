@@ -228,15 +228,28 @@ func (c *chatState) catchUp() {
 func (c *chatState) listen(ctx context.Context) {
 	var stop context.CancelFunc
 	var start func()
+	backoff := [...]time.Duration{time.Second, 3 * time.Second, 6 * time.Second, 15 * time.Second}
+	attempt, retryGen := 0, 0
 	lost := false
+	resetBackoff := func() {
+		attempt = 0
+		retryGen++
+	}
+	nextDelay := func() time.Duration {
+		d := backoff[attempt]
+		attempt = min(attempt+1, len(backoff)-1)
+		return d
+	}
 	start = func() {
 		if stop != nil {
 			return
 		}
+		retryGen++
 		sub, cancel := context.WithCancel(ctx)
 		stop = cancel
 
 		ChatEvents.SubscribeWith(sub, struct{}{}, func(e ChatEvent) {
+			attempt = 0
 			if lost {
 				lost = false
 				c.catchUp()
@@ -248,16 +261,24 @@ func (c *chatState) listen(ctx context.Context) {
 			}
 			stop = nil
 			lost = true
-			rx.After(ctx, 3*time.Second, start)
+			gen := retryGen
+			rx.After(ctx, nextDelay(), func() {
+				if gen == retryGen {
+					start()
+				}
+			})
 		}))
 	}
 	c.hear = func(on bool) {
 		if on {
 			start()
-		} else if stop != nil {
-			end := stop
-			stop = nil
-			end()
+		} else {
+			retryGen++
+			if stop != nil {
+				end := stop
+				stop = nil
+				end()
+			}
 		}
 	}
 	start()
@@ -265,6 +286,7 @@ func (c *chatState) listen(ctx context.Context) {
 	onVisible(ctx, func(on bool) {
 		hidden++
 		if on {
+			resetBackoff()
 			if stop == nil && !c.live.Peek() {
 				lost = true
 				start()
@@ -279,6 +301,17 @@ func (c *chatState) listen(ctx context.Context) {
 				c.hear(false)
 			}
 		})
+	})
+	onOnline(ctx, func() {
+		resetBackoff()
+		select {
+		case c.watchWake <- struct{}{}:
+		default:
+		}
+		if stop == nil && !c.live.Peek() {
+			lost = true
+			start()
+		}
 	})
 }
 

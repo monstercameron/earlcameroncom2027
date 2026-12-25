@@ -220,8 +220,14 @@ func askedVersion(r *http.Request, owner bool) int {
 // SameSite=Lax, so it wouldn't come along either; the page in the sandbox
 // can't post here itself and has to ask the page around it.
 func sameSite(r *http.Request) bool {
-	s := r.Header.Get("Sec-Fetch-Site")
-	return s == "" || s == "same-origin"
+	if s := r.Header.Get("Sec-Fetch-Site"); s != "" {
+		return s == "same-origin"
+	}
+	if o := r.Header.Get("Origin"); o != "" {
+		u, err := url.Parse(o)
+		return err == nil && strings.EqualFold(u.Host, r.Host)
+	}
+	return true
 }
 
 // canvasCalls slows down strangers using a page's database.

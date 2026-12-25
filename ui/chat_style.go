@@ -131,7 +131,9 @@ var (
 	chatWaiting   = sheet("display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--fw-space-xs)", "grid-template-columns: minmax(0, 1fr); gap: 0")
 	chatDraftText = sheet("margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6")
 	chatWaitActs  = sheet("display: flex; flex-wrap: nowrap")
-	chatTitleBox  = sheet("flex: 1; min-inline-size: 0; display: flex; align-items: center; gap: 0.15rem")
+	chatTitleBox    = typedSheet(css.Decls("flex: 1; min-inline-size: 0"), css.DisplayFlex(), css.ItemsCenter(), css.Gap(css.Length("var(--fw-space-xs)")))
+	chatOptionsWrap = typedSheet(css.DisplayInlineFlex(), css.ItemsCenter(), css.Decls("flex: none"))
+	chatBarActs     = typedSheet(css.DisplayInlineFlex(), css.ItemsCenter(), css.Gap(css.Length("var(--fw-space-xs)")), css.Decls("flex: none"))
 	chatIdeas     = sheet("display: flex; flex-wrap: wrap; gap: var(--fw-space-xs)")
 	chatIdea      = sheet("max-inline-size: 100%; padding: 0.4rem 0.85rem; font: inherit; font-size: var(--fw-text-md); line-height: 1.4; text-align: start; color: var(--fw-fg); background: transparent; border: var(--fw-border-width) solid var(--fw-border-strong); border-radius: var(--fw-radius-md); cursor: pointer")
 	chatWholeRow  = sheet("inline-size: 100%; border-radius: var(--fw-radius-sm)")
@@ -277,10 +279,22 @@ var chatGlobals = []css.GlobalRule{
 	css.Global(css.LayerBaseState, `[data-drop="before"]`, css.Decls("box-shadow: 0 -2px 0 var(--fw-focus)")),
 	css.Global(css.LayerBaseState, `[data-drop="after"]`, css.Decls("box-shadow: 0 2px 0 var(--fw-focus)")),
 	// The composer's field is the box itself, so it drops its own frame; its
-	// visible label is the placeholder.
-	css.Global(css.LayerBaseState, `[data-ec="composer"] textarea:is(*, :focus, :focus-visible, :hover)`, css.Decls("border: 0; background: transparent; box-shadow: none; outline: none; padding: 0.35rem 0.5rem; min-block-size: 2.4rem; max-block-size: 40dvh; font-size: var(--fw-text-base); line-height: 1.5; resize: none")),
-	css.Global(css.LayerBaseState, `[data-ec="composer"]:focus-within`, css.Decls("border-color: var(--fw-fg)")),
-	css.Global(css.LayerBaseState, `[data-ec="chat-find"] label, [data-ec="seek"] label, [data-ec="rules"] label, [data-ec="composer"] label:has(+ textarea), [data-ec="composer"] label:has(+ * > textarea), [data-ec="composer"] label:has(+ select), [data-ec="composer"] label:has(+ * > select)`, css.Decls("position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap")),
+	// visible label is the placeholder. LayerWhen outranks kit's cInput/cLabel
+	// base and state layers regardless of sheet insertion order.
+	css.Global(css.LayerWhen, `[data-ec="composer"] textarea`,
+		css.Border("0"), css.Bg("transparent"), css.Shadow("none"), css.Outline("none"),
+		css.Padding(css.Length("0.35rem 0.5rem")), css.FontSize(css.Length("var(--fw-text-base)")), css.LineHeight("1.5"),
+		css.Decls("min-block-size: 2.4rem; max-block-size: 40dvh; resize: none; border-radius: 0")),
+	css.Global(css.LayerWhen, `[data-ec="composer"]:focus-within`, css.BorderColor("var(--fw-fg)")),
+	css.Global(css.LayerWhen, `[data-ec="typing"] label`,
+		css.Position("absolute"), css.Overflow("hidden"), css.WhiteSpace("nowrap"),
+		css.Decls("inline-size: 1px; block-size: 1px; clip-path: inset(50%)")),
+	css.Global(css.LayerWhen, `[data-ec="composer"] label:has(+ select), [data-ec="composer"] label:has(+ * > select)`,
+		css.Position("absolute"), css.Overflow("hidden"), css.WhiteSpace("nowrap"),
+		css.Decls("inline-size: 1px; block-size: 1px; clip-path: inset(50%)")),
+	css.Global(css.LayerBaseState, `[data-ec="chat-find"] label, [data-ec="seek"] label, [data-ec="rules"] label`,
+		css.Position("absolute"), css.Overflow("hidden"), css.WhiteSpace("nowrap"),
+		css.Decls("inline-size: 1px; block-size: 1px; clip-path: inset(50%)")),
 	css.Global(css.LayerBaseState, `[data-ec="typing"] > :first-child`, css.Decls("grid-area: 1 / 1")),
 	css.Global(css.LayerBaseState, `[data-ec="typing"][data-guess="on"] textarea::placeholder`, css.Decls("color: transparent")),
 	css.Global(css.LayerBaseState, `[data-ec="own"] textarea`, css.Decls("min-block-size: 0 !important; resize: none")),
@@ -291,7 +305,20 @@ var chatGlobals = []css.GlobalRule{
 
 	css.Global(css.LayerBaseState, `[data-ec="think"] > summary, [data-ec="wait"]`, css.Decls("display: inline-flex; align-items: center; gap: 0.6rem; min-block-size: 1.75rem; cursor: pointer; font-style: italic")),
 	css.Global(css.LayerBaseState, `[data-ec="think"] > summary:hover`, css.Decls("color: var(--fw-fg)")),
-	css.Global(css.LayerBaseState, `:is([data-ec="composer"], [data-ec="dock"], [data-ec="live"], [data-ec="thread"]) > div:empty`, css.Decls("display: none")),
+	css.Global(css.LayerBaseState, `:is([data-ec="composer"], [data-ec="dock"], [data-ec="live"], [data-ec="thread"], [data-ec="title-box"], [data-ec="chat-bar-acts"]) > div:empty, [data-ec="chat"] header > div:empty`, css.Decls("display: none")),
+	// Top-bar right action cluster: uniform height/alignment matching the theme toggle,
+	// with concert-palette glyph accents and soft hover tints.
+	css.Global(css.LayerBaseState, `[data-ec="chat-bar-acts"] button[data-size="sm"]`, css.Gap(css.Length("var(--fw-space-xs)")), css.PaddingX(css.Length("var(--fw-space-sm)")), css.Radius(css.Length("var(--fw-radius-sm)")), css.Decls("min-block-size: calc(var(--fw-control-icon-sm) + 0.125rem); white-space: nowrap; box-shadow: none; --act: var(--ec-cobalt)"), css.Transition("background-color var(--fw-duration-fast) var(--fw-ease-out), border-color var(--fw-duration-fast) var(--fw-ease-out), color var(--fw-duration-fast) var(--fw-ease-out)")),
+	css.Global(css.LayerBaseState, `[data-ec="chat-bar-acts"] button[data-size="sm"] svg[data-glyph][data-inline]`, css.Color("var(--act)"), css.Decls("inline-size: 1em; block-size: 1em")),
+	css.Global(css.LayerBaseState, `[data-ec="chat-bar-acts"] button[data-ec="act-keep"]`, css.CustomProp("--act", "var(--fw-emerald)")),
+	css.Global(css.LayerBaseState, `[data-ec="chat-bar-acts"] button[data-ec="act-temp"]`, css.CustomProp("--act", "var(--fw-amber)")),
+	css.Global(css.LayerBaseState, `[data-ec="chat-bar-acts"] button[data-ec="act-temp"][aria-pressed="true"] svg[data-glyph]`, css.Color("var(--fw-bg)")),
+	css.GlobalMedia(css.LayerBaseState, "(hover: hover)", `[data-ec="chat-bar-acts"] button[data-size="sm"]:not([aria-pressed="true"]):hover`, css.BorderColor("var(--act)"), css.Bg("color-mix(in oklab, var(--act) 12%, var(--fw-surface-elev))")),
+	css.Global(css.LayerBaseState, `[data-ec="chat-bar-acts"] button[data-ec="act-share"][aria-expanded="true"]`, css.BorderColor("var(--act)"), css.Bg("color-mix(in oklab, var(--act) 14%, var(--fw-surface-elev))")),
+	// Work around GoWebFrameWidgets kit.Button coupling iconBtn font-size to
+	// --fw-text-xl (1.75rem/28px under Garamond), which oversizes SizeSm (2rem)
+	// icon-only buttons and breaks vertical centering.
+	css.Global(css.LayerBaseState, `[data-ec="chat-options"] button[data-icon="true"]`, css.FontSize(css.Length("var(--fw-text-base)")), css.LineHeight("1")),
 	css.Keyframes("ec-note-think", css.KeyframeStop{Offset: "0%, 60%, 100%", Rules: []css.Rule{css.Decls("transform: none")}}, css.KeyframeStop{Offset: "30%", Rules: []css.Rule{css.Decls("transform: translateY(-0.35rem)")}}),
 	css.GlobalMedia(css.LayerBaseState, motionOK, `[data-busy="yes"] > span:first-child > span, [data-ec="wait"] > span:first-child > span`, css.Decls("animation: ec-note-think 1.4s ease-in-out infinite")),
 	css.GlobalMedia(css.LayerBaseState, motionOK, `:is([data-busy="yes"], [data-ec="wait"]) > span:first-child > span:nth-child(2)`, css.Decls("animation-delay: 0.15s")),

@@ -17,6 +17,10 @@ import (
 // fake is a model that thinks, then answers; "slow" never finishes.
 func fake(t *testing.T) *Glimmer {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
 		b, _ := io.ReadAll(r.Body)
 		if r.Header.Get("Authorization") != "Bearer k" {
 			http.Error(w, `{"error":{"message":"bad key"}}`, 401)

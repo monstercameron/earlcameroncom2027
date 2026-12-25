@@ -218,7 +218,7 @@ func EditPage(kind, src string, in TouchEdit) (string, error) {
 		tag, err := restyle(src[t.from:t.to], in.Style)
 		return src[:t.from] + tag + src[t.to:], err
 	case "link":
-		u := safeURL(in.Text)
+		u := SafeURL(in.Text)
 		if t.name != "a" || u == "#" && strings.TrimSpace(in.Text) != "#" {
 			return "", errors.New("that isn't an address a link can have")
 		}

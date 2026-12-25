@@ -404,11 +404,11 @@ func (c *chatState) settings(ctx context.Context) h.Node {
 		head := func(s string) h.Node { return h.H2(chatHead.Sheet(), h.T(s)) }
 		shared := []h.Item{chatRows2.Sheet()}
 		for _, s := range l.Shares {
-			shared = append(shared, h.Li(chatFact.Sheet(), h.A(h.Href("/share/"+s.Token), h.Attr("target", "_blank"), h.T(s.Title)), c.small(ctx, "Turn off", func() { c.drop("share", s.Token) })))
+			shared = append(shared, h.Li(chatFact.Sheet(), h.A(h.Href("/share/"+s.Token), h.Attr("target", "_blank"), h.Attr("rel", "noopener noreferrer"), h.T(s.Title)), c.small(ctx, "Turn off", func() { c.drop("share", s.Token) })))
 		}
 		for _, d := range l.Docs {
 			if d.Access != "" {
-				shared = append(shared, h.Li(chatFact.Sheet(), h.A(h.Href(canvasURL(d.ID, "", 0)), h.Attr("target", "_blank"), h.T(d.Title+" ("+accessLabel(d.Access)+")")), c.small(ctx, "Turn off", func() {
+				shared = append(shared, h.Li(chatFact.Sheet(), h.A(h.Href(canvasURL(d.ID, "", 0)), h.Attr("target", "_blank"), h.Attr("rel", "noopener noreferrer"), h.T(d.Title+" ("+accessLabel(d.Access)+")")), c.small(ctx, "Turn off", func() {
 					do(c, ChatEdit, ChatEditIn{Do: "access", ID: d.ID}, func(struct{}) { c.reloadShelf() })
 				})))
 			}

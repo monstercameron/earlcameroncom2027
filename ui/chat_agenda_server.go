@@ -56,6 +56,9 @@ func init() {
 			return "", chat.ErrNotFound
 		}
 		page, err := c.SignInGoogle(ctx, u.Scheme+"://"+u.Host+"/chat/oauth")
+		if p, e := url.Parse(page); err == nil && page != "" && (e != nil || p.Scheme != "https" && p.Scheme != "http") {
+			return "", rpc.Error(http.StatusBadGateway, "google", "Google's sign-in page has an address that can't be opened.")
+		}
 		return page, plainErr(err)
 	})
 	chatAction(ChatGoogleOut, func(ctx context.Context, c *chat.Chat, _ struct{}) (struct{}, error) {

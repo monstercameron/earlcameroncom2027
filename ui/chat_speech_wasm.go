@@ -139,16 +139,25 @@ func askSpeech(ctx context.Context, what string, body js.Value, kind string) (js
 	}
 	res, err := await(ctx, js.Global().Call("fetch", speechPath+what, o))
 	if err != nil {
-		return res, err
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
+		return res, speechErr{status: 0, msg: err.Error()}
 	}
 	if !res.Get("ok").Bool() || res.Get("redirected").Bool() {
+		status := res.Get("status").Int()
+		if res.Get("redirected").Bool() && status < 400 {
+			status = 401
+		}
 		s := "Glimmer's speech isn't available right now."
-		if t, err := await(ctx, res.Call("text")); err == nil && res.Get("status").Int() == 503 {
+		if status == 401 {
+			s = "You're signed out. Sign in again to use Glimmer's speech."
+		} else if t, err := await(ctx, res.Call("text")); err == nil && status == 503 {
 			if v := strings.TrimSpace(t.String()); v != "" && len(v) < 300 && !strings.Contains(v, "<") {
 				s = strings.ToUpper(v[:1]) + v[1:]
 			}
 		}
-		return res, errors.New(s)
+		return res, speechErr{status: status, msg: s}
 	}
 	return res, nil
 }
@@ -292,7 +301,8 @@ func (u *utterance) speak(ctx context.Context) string {
 	if !soundsRun(ctx) {
 		return u.text
 	}
-	parts, again := stretches(u.text), false
+	backoffs := [...]time.Duration{400 * time.Millisecond, time.Second, 2 * time.Second}
+	parts, retries := stretches(u.text), 0
 	for i := 0; i < len(parts); i++ {
 		for ctx.Err() == nil && mouth.head-loudspeaker.Get("currentTime").Float() > 20 { // far enough ahead
 			rest(ctx, 200*time.Millisecond)
@@ -302,11 +312,26 @@ func (u *utterance) speak(ctx context.Context) string {
 			return ""
 		}
 		if err == nil {
-			again = false
+			retries = 0
 			continue
 		}
-		if parts[i] = leftOf(parts[i], secs, u.rate); secs > 0 && !again { // it broke off: once more from there
-			again = true
+		if secs > 0 {
+			parts[i] = leftOf(parts[i], secs, u.rate)
+			if parts[i] == "" {
+				retries = 0
+				continue
+			}
+		}
+		kind := classifySpeechErr(err)
+		if kind == speechErrAuth {
+			speechSorry(err.Error())
+			return ""
+		}
+		if kind == speechErrRecoverable && retries < len(backoffs) {
+			if !rest(ctx, backoffs[retries]) {
+				return ""
+			}
+			retries++
 			i--
 			continue
 		}
@@ -353,7 +378,10 @@ func (u *utterance) stream(ctx context.Context, text string) (secs float64, err 
 	for {
 		v, err := await(ask, from.Call("read"))
 		if err != nil {
-			return secs, err
+			if ctx.Err() != nil {
+				return secs, ctx.Err()
+			}
+			return secs, speechErr{status: 0, msg: err.Error()}
 		}
 		over := v.Get("done").Bool()
 		if !over {
@@ -586,11 +614,21 @@ func (e *ear) pass(ctx context.Context, o *ownEar) {
 			return
 		}
 		if err != nil {
+			switch classifySpeechErr(err) {
+			case speechErrAuth:
+				e.quit(err.Error())
+				return
+			case speechErrUnrecoverable:
+				e.toBrowser(err.Error())
+				return
+			}
 			if bad++; bad > 4 {
 				e.toBrowser(err.Error())
 				return
 			}
-			rest(ctx, time.Duration(bad)*300*time.Millisecond)
+			if !rest(ctx, time.Duration(bad)*300*time.Millisecond) {
+				return
+			}
 			continue
 		}
 		bad, slow = 0, h.Slow
@@ -638,15 +676,24 @@ type heardJSON struct {
 }
 
 func hearNext(ctx context.Context, path string, b []byte) (h heardJSON, err error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	res, err := askSpeech(ctx, path, bytesJS(b), "application/octet-stream")
+	res, err := askSpeech(reqCtx, path, bytesJS(b), "application/octet-stream")
 	if err != nil {
+		if ctx.Err() != nil {
+			return h, ctx.Err()
+		}
+		if reqCtx.Err() != nil {
+			return h, speechErr{status: 0, msg: "Glimmer's speech isn't available right now."}
+		}
 		return h, err
 	}
-	t, err := await(ctx, res.Call("text"))
+	t, err := await(reqCtx, res.Call("text"))
 	if err != nil {
-		return h, err
+		if ctx.Err() != nil {
+			return h, ctx.Err()
+		}
+		return h, speechErr{status: 0, msg: err.Error()}
 	}
 	return h, json.Unmarshal([]byte(t.String()), &h)
 }
@@ -713,20 +760,37 @@ func writeDown(ctx context.Context, f device.File, at func(float64), said func(s
 		if from+len(s) < n {
 			s = s[:quietest(s)]
 		}
-		res, err := askSpeech(ctx, "write", bytesJS(wavOf(s)), "audio/wav")
-		if err != nil {
-			return err
-		}
-		t, err := await(ctx, res.Call("text"))
-		if err != nil {
-			return err
-		}
+		wav := wavOf(s)
+		backoffs := [...]time.Duration{500 * time.Millisecond, 1500 * time.Millisecond}
 		var l []struct {
 			At   float64
 			Text string
 		}
-		if err := json.Unmarshal([]byte(t.String()), &l); err != nil {
-			return errors.New("Glimmer's speech isn't available right now.")
+		for try := 0; ; try++ {
+			res, err := askSpeech(ctx, "write", bytesJS(wav), "audio/wav")
+			if err == nil {
+				t, readErr := await(ctx, res.Call("text"))
+				if readErr != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					err = speechErr{status: 0, msg: readErr.Error()}
+				} else if json.Unmarshal([]byte(t.String()), &l) != nil {
+					return errors.New("Glimmer's speech isn't available right now.")
+				}
+			}
+			if err == nil {
+				break
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if classifySpeechErr(err) != speechErrRecoverable || try >= len(backoffs) {
+				return err
+			}
+			if !rest(ctx, backoffs[try]) {
+				return ctx.Err()
+			}
 		}
 		for _, p := range l {
 			said(float64(from)/wavRate+p.At, p.Text)

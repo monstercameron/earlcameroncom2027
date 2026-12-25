@@ -518,7 +518,7 @@ func (v *canvasView) bar(ctx context.Context, d ChatDocument) h.Node {
 		h.WhenItem(plain && d.N == d.Of, flip("Edit", "edit")),
 		h.WhenItem(d.N == d.Of && (d.Kind == "html" || d.Kind == "react" || d.Kind == "svg"), flip("Edit in place", "touch")),
 		h.WhenItem(d.Kind == "code" && kind != "", c.small(ctx, "Run", func() { c.bench(benchIn{Title: d.Title, Lang: d.Lang, Text: d.Content, Doc: d.ID}) })),
-		h.A(chatTabLink.Sheet(), h.Href(canvasURL(d.ID, "", d.old())), h.Attr("target", "_blank"), h.T("Open in a tab"), h.Span(ds.SrOnly, h.T(" (new tab)"))),
+		h.A(chatTabLink.Sheet(), h.Href(canvasURL(d.ID, "", d.old())), h.Attr("target", "_blank"), h.Attr("rel", "noopener noreferrer"), h.T("Open in a tab"), h.Span(ds.SrOnly, h.T(" (new tab)"))),
 		c.shareCanvas(ctx, d, v.access),
 		widgets.Menu(ctx, widgets.MenuOpts{Label: kit.Lit("More for this canvas"), Icon: "⋯", IconOnly: true, NoCaret: true, Variant: kit.Ghost, Common: kit.Common{Size: kit.SizeSm}, Items: v.more(ctx, d)}),
 		c.madeBy(d.ChatDocRef),

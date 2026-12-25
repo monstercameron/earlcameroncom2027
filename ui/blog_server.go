@@ -95,8 +95,10 @@ func AdminSession(next http.Handler) http.Handler {
 		r = r.WithContext(context.WithValue(r.Context(), adminKey{}, sess))
 		// The chat page is private in the same way.
 		if p := r.URL.Path; p == "/admin" || strings.HasPrefix(p, "/admin/") || p == "/chat" || strings.HasPrefix(p, "/chat/") {
+			noStore := p == "/admin" || strings.HasPrefix(p, "/admin/") || p == "/chat"
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+			w.Header().Set("Referrer-Policy", "no-referrer")
 			open := p == "/admin/login" || p == "/admin/setup"
 			switch {
 			case sess.lost && !open:
@@ -110,10 +112,39 @@ func AdminSession(next http.Handler) http.Handler {
 				http.Redirect(w, r, "/admin/posts", http.StatusSeeOther)
 				return
 			}
+			w = lockPrivateHeaders{ResponseWriter: w, noStore: noStore}
 		}
 		next.ServeHTTP(w, r)
 	})
 }
+
+// lockPrivateHeaders keeps GoWebFrameWerks from overwriting Referrer-Policy
+// (server_handler_native.go:446) and Cache-Control (line 307) on /admin and
+// /chat SSR pages.
+type lockPrivateHeaders struct {
+	http.ResponseWriter
+	noStore bool
+}
+
+func (w lockPrivateHeaders) apply() {
+	h := w.Header()
+	h.Set("Referrer-Policy", "no-referrer")
+	if w.noStore {
+		h.Set("Cache-Control", "no-store")
+	}
+}
+
+func (w lockPrivateHeaders) WriteHeader(code int) {
+	w.apply()
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w lockPrivateHeaders) Write(b []byte) (int, error) {
+	w.apply()
+	return w.ResponseWriter.Write(b)
+}
+
+func (w lockPrivateHeaders) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // OwnerHint keeps OwnerCookie in step with the session. It goes in front of
 // every page, the prerendered ones too, so a browser that is signed in has
@@ -431,20 +462,50 @@ func init() {
 		return struct{}{}, nil
 	})
 
-	rpc.Handle(API, AdminImages, func(ctx context.Context, _ struct{}) ([]BlogImage, error) {
+	rpc.Handle(API, AdminImages, func(ctx context.Context, in BlogImagePageIn) (BlogImagePage, error) {
 		s, err := admin(ctx)
 		if err != nil {
-			return nil, err
+			return BlogImagePage{}, err
 		}
-		ims, err := s.Images(ctx)
+		res, err := s.ListImages(ctx, blog.ImageQuery{
+			Query: in.Query,
+			Tag:   in.Tag,
+			Page:  in.Page,
+			Limit: in.Limit,
+		})
 		if err != nil {
-			return nil, internal(ctx, "images", err)
+			return BlogImagePage{}, internal(ctx, "images", err)
 		}
-		out := []BlogImage{}
-		for _, im := range ims {
-			out = append(out, toImage(im))
+		out := BlogImagePage{
+			Images: make([]BlogImage, 0, len(res.Images)),
+			Total:  res.Total,
+			Page:   res.Page,
+			Pages:  res.Pages,
+		}
+		for _, im := range res.Images {
+			out.Images = append(out.Images, toImage(im))
+		}
+		for _, t := range res.Tags {
+			out.Tags = append(out.Tags, BlogTag{Tag: t.Tag, Count: t.Count})
 		}
 		return out, nil
+	})
+
+	rpc.Handle(API, AdminUpdateImage, func(ctx context.Context, in BlogImageMetaIn) (BlogImage, error) {
+		s, err := admin(ctx)
+		if err != nil {
+			return BlogImage{}, err
+		}
+		im, err := s.UpdateImageMeta(ctx, in.Name, in.Label, in.Tags)
+		switch {
+		case errors.Is(err, blog.ErrNotFound):
+			return BlogImage{}, rpc.Error(http.StatusNotFound, "not_found", "That picture doesn't exist.")
+		case err != nil && strings.HasPrefix(err.Error(), "blog:"):
+			return BlogImage{}, rpc.Error(http.StatusUnprocessableEntity, "invalid", strings.TrimPrefix(err.Error(), "blog: "))
+		case err != nil:
+			return BlogImage{}, internal(ctx, "updateImage", err)
+		}
+		return toImage(im), nil
 	})
 
 	rpc.Handle(API, AdminVideos, func(ctx context.Context, _ struct{}) ([]BlogVideoFile, error) {
@@ -547,7 +608,7 @@ func toChart(c *blog.Chart) *BlogChart {
 }
 
 func toImage(im blog.Image) BlogImage {
-	return BlogImage{Name: im.Name, URL: blog.ImagePrefix + im.Name, Width: im.Width, Height: im.Height, Alt: im.Alt}
+	return BlogImage{Name: im.Name, URL: blog.ImagePrefix + im.Name, Width: im.Width, Height: im.Height, Alt: im.Alt, Label: im.Label, Tags: im.Tags}
 }
 
 // setupKey groups the secret for typing and draws its QR code as one SVG

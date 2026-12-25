@@ -168,8 +168,17 @@
     if (heard && (q || a || o || b)) return reply((q || a || o || b).n, { error: "this page can't do that" });
     if (q && typeof q.values === "string") return answer(q.n, c.db, '{"query":' + JSON.stringify(q.query) + ',"values":' + q.values + "}");
     if (a) return answer(a.n, at + "/ask", JSON.stringify({ prompt: a.prompt, system: a.system }));
-    if (o && typeof o.args === "string") return use(String(o.tool), JSON.parse(o.args)).then(out => reply(o.n, { out }), e => reply(o.n, { error: e.message }));
-    if (b && typeof b.args === "string") return book(String(b.what), JSON.parse(b.args)).then(out => reply(b.n, { out }), e => reply(b.n, { error: e.message }));
+    const parseArgs = raw => { try { return JSON.parse(raw); } catch { return null; } };
+    if (o && typeof o.args === "string") {
+      const args = parseArgs(o.args);
+      if (args === null || typeof args !== "object") return reply(o.n, { error: "invalid arguments" });
+      return use(String(o.tool), args).then(out => reply(o.n, { out }), e => reply(o.n, { error: e.message }));
+    }
+    if (b && typeof b.args === "string") {
+      const args = parseArgs(b.args);
+      if (args === null || typeof args !== "object") return reply(b.n, { error: "invalid arguments" });
+      return book(String(b.what), args).then(out => reply(b.n, { out }), e => reply(b.n, { error: e.message }));
+    }
     if (e.data.canvasBookWatch) { if (c.owner && !heard && !watch) { watch = setInterval(look, 3000); look(); document.addEventListener("visibilitychange", look); } return; }
     if (m) {
       const no = submit(m.text);

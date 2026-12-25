@@ -431,6 +431,9 @@ func init() {
 			if cv, err = c.Store.Conv(ctx, in.Conv); err != nil {
 				return "", err
 			}
+			if err = openable(ctx, cv); err != nil {
+				return "", err
+			}
 		}
 		if _, err := time.LoadLocation(in.TZ); err == nil && in.TZ != "" && in.TZ != c.Store.Setting(ctx, "tz") {
 			_ = c.Store.SetSetting(ctx, "tz", in.TZ)
@@ -444,6 +447,11 @@ func init() {
 		return cv.ID, err
 	})
 	chatAction(ChatRetry, func(ctx context.Context, c *chat.Chat, in ChatRetryIn) (string, error) {
+		if m, err := c.Store.Message(ctx, in.Reply); err != nil {
+			return "", err
+		} else if err := mayUse(ctx, c, m.ConvID); err != nil {
+			return "", err
+		}
 		cv, err := c.Retry(ctx, in.Reply, chat.Conv{Effort: validEffort(in.Effort), Style: in.Style, OffTools: in.Off, Skills: ids(in.Skill)}, in.Hint)
 		return cv.ID, err
 	})
@@ -461,6 +469,9 @@ func init() {
 	chatAction(ChatSaveDraft, func(ctx context.Context, c *chat.Chat, in ChatUnsent) (struct{}, error) {
 		if len(in.Key) > 80 {
 			return struct{}{}, chat.ErrNotFound
+		}
+		if err := mayUse(ctx, c, in.Key); err != nil && !errors.Is(err, chat.ErrNotFound) {
+			return struct{}{}, err
 		}
 		d := chat.Draft{Text: clipText(in.Text, 200_000), Quote: in.Quote, Way: chat.Way(in.ChatWay)}
 		for _, f := range in.Files {
@@ -480,10 +491,18 @@ func init() {
 		return struct{}{}, c.Store.AddPush(ctx, in.Endpoint, string(b))
 	})
 	chatAction(ChatBranch, func(ctx context.Context, c *chat.Chat, msg string) (string, error) {
+		if m, err := c.Store.Message(ctx, msg); err != nil {
+			return "", err
+		} else if err := mayUse(ctx, c, m.ConvID); err != nil {
+			return "", err
+		}
 		cv, err := c.Branch(ctx, msg)
 		return cv.ID, err
 	})
 	chatAction(ChatNoted, func(ctx context.Context, c *chat.Chat, conv string) (int, error) {
+		if err := mayUse(ctx, c, conv); err != nil {
+			return 0, err
+		}
 		return c.Store.NotesFrom(ctx, conv), nil
 	})
 	chatAction(ChatName, func(ctx context.Context, c *chat.Chat, id string) (string, error) {
@@ -512,6 +531,9 @@ func init() {
 		if err != nil {
 			return ChatThread{}, err
 		}
+		if err := mayUse(ctx, c, m.ConvID); err != nil {
+			return ChatThread{}, err
+		}
 		if c.Running(m.ConvID) != nil {
 			return ChatThread{}, chat.ErrBusy
 		}
@@ -536,6 +558,9 @@ func init() {
 		return out, err
 	})
 	chatAction(ChatCut, func(ctx context.Context, c *chat.Chat, in ChatCutIn) (ChatThread, error) {
+		if err := mayUse(ctx, c, in.Conv); err != nil {
+			return ChatThread{}, err
+		}
 		if len(in.IDs) > 0 {
 			if err := c.CutMessages(ctx, in.Conv, in.IDs, in.Canvases); err != nil {
 				return ChatThread{}, err
@@ -612,6 +637,12 @@ func init() {
 	chatQuery(ChatFind, findAll)
 	chatAction(ChatBulk, func(ctx context.Context, c *chat.Chat, in ChatBulkIn) (struct{}, error) {
 		for _, id := range in.IDs {
+			if err := mayUse(ctx, c, id); err != nil {
+				if errors.Is(err, chat.ErrNotFound) {
+					continue
+				}
+				return struct{}{}, err
+			}
 			var err error
 			switch in.Do {
 			case "delete":
@@ -666,6 +697,9 @@ func init() {
 		return ChatShared{Token: s.Token, Title: s.Title, At: s.Created.Unix(), Old: cv.Updated.After(s.Created)}, err
 	}
 	chatQuery(ChatShareOf, func(ctx context.Context, c *chat.Chat, id string) (ChatShared, error) {
+		if err := mayUse(ctx, c, id); err != nil {
+			return ChatShared{}, err
+		}
 		s, err := c.Store.ShareOf(ctx, id)
 		return shared(ctx, c, s, err)
 	})
@@ -753,6 +787,9 @@ func init() {
 		if err != nil {
 			return 0, err
 		}
+		if err := openable(ctx, chat.Conv{Locked: a.Hidden}); err != nil {
+			return 0, err
+		}
 		e := chat.CanvasEdit{ID: clipText(in.Once, 40), By: clipText(in.Edit, 40), Amend: in.Amend, Change: func(string) (string, error) { return in.Content, nil }}
 		if in.N > 0 {
 			e.Base = &in.Base
@@ -761,9 +798,17 @@ func init() {
 		return d.N, err
 	})
 	chatAction(ChatNewDoc, func(ctx context.Context, c *chat.Chat, in ChatNewDocIn) (string, error) {
+		if in.Conv != "" {
+			if err := mayUse(ctx, c, in.Conv); err != nil {
+				return "", err
+			}
+		}
 		if in.From != "" {
 			a, err := c.Store.Canvas(ctx, in.From)
 			if err != nil {
+				return "", err
+			}
+			if err := openable(ctx, chat.Conv{Locked: a.Hidden}); err != nil {
 				return "", err
 			}
 			if in.Content, _, err = c.Store.CanvasContent(ctx, a.ID, 0); err != nil {
@@ -799,8 +844,10 @@ func init() {
 		var err error
 		switch in.Do {
 		case "add":
-			if err = need("Write the note first.", in.Text); err == nil {
-				_, err = c.Store.AddComment(ctx, in.Canvas, chat.Comment{By: "owner", Quote: clipText(in.Quote, 500), Text: clipText(in.Text, 4000)})
+			if err = mayShow(ctx, c, in.Canvas); err == nil {
+				if err = need("Write the note first.", in.Text); err == nil {
+					_, err = c.Store.AddComment(ctx, in.Canvas, chat.Comment{By: "owner", Quote: clipText(in.Quote, 500), Text: clipText(in.Text, 4000)})
+				}
 			}
 		case "done", "open":
 			err = c.Store.SettleComment(ctx, in.ID, in.Do == "done")
@@ -810,6 +857,11 @@ func init() {
 		return struct{}{}, err
 	})
 	chatAction(ChatRewrite, func(ctx context.Context, c *chat.Chat, in ChatRewriteIn) (struct{}, error) {
+		if m, err := c.Store.Message(ctx, in.ID); err != nil {
+			return struct{}{}, err
+		} else if err := mayUse(ctx, c, m.ConvID); err != nil {
+			return struct{}{}, err
+		}
 		err := c.Rewrite(ctx, in.ID, in.Old, in.New)
 		if errors.Is(err, chat.ErrNotFound) {
 			err = rpc.Error(http.StatusConflict, "changed", "That passage isn't in the reply any more, so nothing was changed.")
@@ -917,20 +969,32 @@ func chatEdit(ctx context.Context, c *chat.Chat, in ChatEditIn) (struct{}, error
 	case "hookopen":
 		err = c.SetHookOpen(ctx, in.ID, in.On)
 	case "hurry":
-		c.Hurry(in.ID)
+		if err = mayUse(ctx, c, in.ID); err == nil {
+			c.Hurry(in.ID)
+		}
 	case "rename":
-		t := clipText(strings.Join(strings.Fields(in.Value), " "), 120)
-		if err = need("A chat needs a name.", t); err == nil {
-			err = c.Store.NameByOwner(ctx, in.ID, t)
+		if err = mayUse(ctx, c, in.ID); err == nil {
+			t := clipText(strings.Join(strings.Fields(in.Value), " "), 120)
+			if err = need("A chat needs a name.", t); err == nil {
+				err = c.Store.NameByOwner(ctx, in.ID, t)
+			}
 		}
 	case "pin":
-		err = c.Store.Pin(ctx, in.ID, in.On)
+		if err = mayUse(ctx, c, in.ID); err == nil {
+			err = c.Store.Pin(ctx, in.ID, in.On)
+		}
 	case "archive":
-		err = c.Store.Archive(ctx, in.ID, in.On)
+		if err = mayUse(ctx, c, in.ID); err == nil {
+			err = c.Store.Archive(ctx, in.ID, in.On)
+		}
 	case "read":
-		err = c.Store.MarkRead(ctx, in.ID)
+		if err = mayUse(ctx, c, in.ID); err == nil {
+			err = c.Store.MarkRead(ctx, in.ID)
+		}
 	case "keep": // a temporary chat
-		err = c.Store.Keep(ctx, in.ID)
+		if err = mayUse(ctx, c, in.ID); err == nil {
+			err = c.Store.Keep(ctx, in.ID)
+		}
 	case "lock":
 		if !in.On && !unlocks.open(ctx) {
 			return struct{}{}, errLocked
@@ -940,27 +1004,39 @@ func chatEdit(ctx context.Context, c *chat.Chat, in ChatEditIn) (struct{}, error
 		}
 		err = c.Store.Lock(ctx, in.ID, in.On)
 	case "unnote": // those of a chat go
-		err = c.Store.DropNotes(ctx, in.ID)
+		if err = mayUse(ctx, c, in.ID); err == nil {
+			err = c.Store.DropNotes(ctx, in.ID)
+		}
 	case "note": // a passage, for the owner's notes
-		_, err = c.Store.KeepNote(ctx, in.ID, in.Value)
+		if err = mayUse(ctx, c, in.ID); err == nil {
+			_, err = c.Store.KeepNote(ctx, in.ID, in.Value)
+		}
 	case "pincanvas":
-		err = c.Store.PinCanvas(ctx, in.ID, in.On)
+		if err = mayShow(ctx, c, in.ID); err == nil {
+			err = c.Store.PinCanvas(ctx, in.ID, in.On)
+		}
 	case "pinproject":
 		err = c.Store.ProjectFlag(ctx, in.ID, "pinned", in.On)
 	case "archiveproject":
 		err = c.Store.ProjectFlag(ctx, in.ID, "archived", in.On)
 	case "move":
-		err = c.Store.Move(ctx, in.ID, in.Value)
+		if err = mayUse(ctx, c, in.ID); err == nil {
+			err = c.Store.Move(ctx, in.ID, in.Value)
+		}
 	case "place": // among the pinned, in a project, or a project among the others
 		err = c.Store.Place(ctx, in.ID, in.Value, in.By)
 	case "unplace":
 		err = c.Store.Unplace(ctx, in.ID)
 	case "canvas": // what the chat has open beside it
-		err = c.Store.SetOpenCanvas(ctx, in.ID, in.Value)
+		if err = mayUse(ctx, c, in.ID); err == nil {
+			err = c.Store.SetOpenCanvas(ctx, in.ID, in.Value)
+		}
 	case "retitle":
-		t := clipText(strings.Join(strings.Fields(in.Value), " "), 120)
-		if err = need("A canvas needs a title.", t); err == nil {
-			err = c.Store.RetitleCanvas(ctx, in.ID, t)
+		if err = mayShow(ctx, c, in.ID); err == nil {
+			t := clipText(strings.Join(strings.Fields(in.Value), " "), 120)
+			if err = need("A canvas needs a title.", t); err == nil {
+				err = c.Store.RetitleCanvas(ctx, in.ID, t)
+			}
 		}
 	case "access":
 		if err = mayShow(ctx, c, in.ID); err == nil {
@@ -975,12 +1051,16 @@ func chatEdit(ctx context.Context, c *chat.Chat, in ChatEditIn) (struct{}, error
 		n, _ := strconv.ParseInt(in.ID, 10, 64)
 		err = plainly(c.Store.PutBackMemory(ctx, n))
 	case "clear": // what the page in a canvas saved
-		err = c.Store.ClearCanvas(ctx, in.ID)
+		if err = mayShow(ctx, c, in.ID); err == nil {
+			err = c.Store.ClearCanvas(ctx, in.ID)
+		}
 	case "rate":
 		var m chat.Message
 		if m, err = c.Store.Message(ctx, in.ID); err == nil && m.Status != "running" {
-			m.Rating = map[string]int{"good": 1, "bad": -1}[in.Value]
-			err = c.Store.Save(ctx, m)
+			if err = mayUse(ctx, c, m.ConvID); err == nil {
+				m.Rating = map[string]int{"good": 1, "bad": -1}[in.Value]
+				err = c.Store.Save(ctx, m)
+			}
 		}
 	case "put": // a stored file, in a project or a skill
 		if kind, of, _ := strings.Cut(in.Value, ":"); kind == "project" {
@@ -1020,7 +1100,9 @@ func chatEdit(ctx context.Context, c *chat.Chat, in ChatEditIn) (struct{}, error
 		case "share":
 			err = s.DeleteShare(ctx, in.ID)
 		case "canvas":
-			err = s.DeleteCanvas(ctx, in.ID)
+			if err = mayShow(ctx, c, in.ID); err == nil {
+				err = s.DeleteCanvas(ctx, in.ID)
+			}
 		case "file":
 			err = s.DeleteFile(ctx, in.ID)
 		case "projectfile":

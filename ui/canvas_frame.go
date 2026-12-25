@@ -59,10 +59,19 @@ const drawStyle = `<style>:root{color-scheme:light dark}body{margin:0;padding:.7
 // anything but this site's own libraries: a page that was tricked into it has
 // nowhere to send a secret.
 func sandboxCSP(r *http.Request, sites string) string {
+	host := r.Host
+	if strings.ContainsAny(host, " \t\r\n;,") {
+		host = ""
+	}
+	libSrc, fontSrc := "", ""
+	if host != "" {
+		libSrc = " " + host + chat.LibPath
+		fontSrc = " " + host + "/canvas/lib/fonts/"
+	}
 	// connect-src lets it fetch the owner's files that are inside it
 	// (chat.Carried). It begins a policy because of GoWebFrameWerks#235.
-	return "sandbox allow-scripts allow-modals allow-forms allow-pointer-lock allow-downloads; frame-ancestors " + strings.TrimSpace("'self' "+sites) + ", connect-src data: blob:; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: " + r.Host + chat.LibPath + "; " +
-		"style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data: " + r.Host + "/canvas/lib/fonts/; worker-src blob:; form-action 'none'; base-uri 'none'"
+	return "sandbox allow-scripts allow-modals allow-forms allow-pointer-lock allow-downloads; frame-ancestors " + strings.TrimSpace("'self' "+sites) + ", connect-src data: blob:; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:" + libSrc + "; " +
+		"style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:" + fontSrc + "; worker-src blob:; form-action 'none'; base-uri 'none'"
 }
 
 var htmlTop = regexp.MustCompile(`(?is)^\s*(?:<!--.*?-->\s*)*(?:<!doctype[^>]*>)?\s*(?:<!--.*?-->\s*)*(?:<html\b[^>]*>)?\s*(?:<head\b[^>]*>)?`)

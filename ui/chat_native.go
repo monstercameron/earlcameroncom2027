@@ -24,6 +24,7 @@ func chatHooks(context.Context, *chatState)               {}
 func leaveFor(string) bool                                { return false }
 func notifyReply(string, string) bool                     { return false }
 func onVisible(context.Context, func(bool))               {}
+func onOnline(context.Context, func())                    {}
 func pushOn(context.Context) bool                         { return false }
 func pushStart(context.Context) error                     { return nil }
 func pushOff(context.Context) error                       { return nil }

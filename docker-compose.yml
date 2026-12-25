@@ -38,19 +38,28 @@ services:
       MAX_INFLIGHT: "256"               # pages rendering at once
       QUEUE_TIMEOUT: "2s"               # wait for a slot, then 503 + Retry-After
       LOG_LEVEL: "info"
-      # The private chat page (/chat). Off until both are set.
-      GLIMMER_URL: ${GLIMMER_URL:-}         # the model's gateway, http://host:port
+      # The private chat page (/chat). Off until GLIMMER_URL and a key are set.
+      # Over WireGuard the backends are e.g. http://10.77.0.2:8787 / 8791 / 8792.
+      # Prefer *_KEY_FILE with a read-only /keys mount over inline keys so
+      # secrets stay out of `docker inspect`.
+      GLIMMER_URL: ${GLIMMER_URL:-}
+      GLIMMER_MODEL: ${GLIMMER_MODEL:-}
       GLIMMER_KEY: ${GLIMMER_KEY:-}
-      SPEECH_URL: ${SPEECH_URL:-}           # its voice and hearing (optional)
+      GLIMMER_KEY_FILE: ${GLIMMER_KEY_FILE:-}
+      SPEECH_URL: ${SPEECH_URL:-}           # voice and hearing (optional)
       SPEECH_KEY: ${SPEECH_KEY:-}
-      RAG_URL: ${RAG_URL:-}                 # a library of documents to search by meaning (optional)
+      SPEECH_KEY_FILE: ${SPEECH_KEY_FILE:-}
+      RAG_URL: ${RAG_URL:-}                 # document library (optional)
       RAG_KEY: ${RAG_KEY:-}
-      BRAVE_API_KEY: ${BRAVE_API_KEY:-}     # lets the chat search the web (optional)
+      RAG_KEY_FILE: ${RAG_KEY_FILE:-}
+      BRAVE_API_KEY: ${BRAVE_API_KEY:-}     # web search (optional)
+      BRAVE_API_KEY_FILE: ${BRAVE_API_KEY_FILE:-}
       # GOMEMLIMIT defaults to 90% of the memory limit below.
     volumes:
       - acme:/acme
       - data:/data                       # blog posts and pictures: back this up
       # - /etc/ssl/earlcameron:/certs:ro   # with TLS_CERT_FILE=/certs/fullchain.pem
+      # - /etc/earlcameron/keys:/keys:ro   # mode 600, owned by uid 65532, for *_KEY_FILE
     stop_signal: SIGTERM
     stop_grace_period: 30s
     healthcheck:
@@ -76,3 +85,10 @@ services:
 volumes:
   acme:
   data:
+
+# Optional (Docker bridge over WireGuard): match WireGuard's MTU to avoid
+# fragmentation on large requests. Left commented for Podman Compose compatibility.
+# networks:
+#   default:
+#     driver_opts:
+#       com.docker.network.driver.mtu: "1420"

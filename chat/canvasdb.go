@@ -270,7 +270,7 @@ func scanSQL(q string) (scanned, error) {
 			switch {
 			case w == "ATTACH", w == "DETACH", w == "VACUUM", w == "LOAD_EXTENSION", w == "PRAGMA", strings.HasPrefix(w, "PRAGMA_"):
 				return s, dataErr("%s isn't available", w)
-			case w == "INSERT", w == "UPDATE", w == "DELETE":
+			case w == "INSERT", w == "UPDATE", w == "DELETE", w == "REPLACE", w == "CREATE", w == "DROP", w == "ALTER", w == "REINDEX":
 				writes = true
 			}
 			i = j

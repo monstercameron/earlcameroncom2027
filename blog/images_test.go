@@ -46,6 +46,115 @@ func TestSaveImage(t *testing.T) {
 	}
 }
 
+func TestImagePaginationSearchAndTags(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	// Re-open the store to confirm ensureImageColumns is idempotent.
+	if err := s.ensureImageColumns(ctx); err != nil {
+		t.Fatalf("idempotent ensureImageColumns: %v", err)
+	}
+
+	makeImg := func(r uint8, alt string) Image {
+		t.Helper()
+		src := image.NewRGBA(image.Rect(0, 0, 8, 8))
+		src.Set(0, 0, color.RGBA{r, 10, 20, 255})
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, src); err != nil {
+			t.Fatal(err)
+		}
+		im, err := s.SaveImage(ctx, &buf, alt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return im
+	}
+
+	im1 := makeImg(10, "Harbor sunrise")
+	im2 := makeImg(20, "City alley")
+	im3 := makeImg(30, "Mountain pass")
+
+	// Update metadata with mixed case, duplicates, comma-joined entry, and whitespace.
+	u1, err := s.UpdateImageMeta(ctx, im1.Name, "  Galicia   Coast 100%  ", []string{"Galicia", "coast, travel", "COAST", "Travel"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u1.Label != "Galicia Coast 100%" {
+		t.Fatalf("label = %q", u1.Label)
+	}
+	if len(u1.Tags) != 3 || u1.Tags[0] != "coast" || u1.Tags[1] != "galicia" || u1.Tags[2] != "travel" {
+		t.Fatalf("tags = %#v", u1.Tags)
+	}
+	if _, err := s.UpdateImageMeta(ctx, im2.Name, "Porto_Tram", []string{"city", "travel"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateImageMeta(ctx, im3.Name, "Picos Ridge", []string{"mountains", "galicia"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing or invalid image names return ErrNotFound.
+	if _, err := s.UpdateImageMeta(ctx, "bad-name", "x", nil); err != ErrNotFound {
+		t.Fatalf("invalid name err = %v", err)
+	}
+	if _, err := s.UpdateImageMeta(ctx, "000000000000000000000000.webp", "x", nil); err != ErrNotFound {
+		t.Fatalf("missing name err = %v", err)
+	}
+
+	// Pagination: limit=2 returns 2 on page 1, 1 on page 2, total=3, pages=2.
+	p1, err := s.ListImages(ctx, ImageQuery{Page: 1, Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1.Total != 3 || p1.Page != 1 || p1.Pages != 2 || len(p1.Images) != 2 {
+		t.Fatalf("page 1 = %+v", p1)
+	}
+	p2, err := s.ListImages(ctx, ImageQuery{Page: 2, Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p2.Total != 3 || p2.Page != 2 || p2.Pages != 2 || len(p2.Images) != 1 {
+		t.Fatalf("page 2 = %+v", p2)
+	}
+	// Out-of-range page clamps to last page.
+	p99, err := s.ListImages(ctx, ImageQuery{Page: 99, Limit: 2})
+	if err != nil || p99.Page != 2 || len(p99.Images) != 1 {
+		t.Fatalf("clamped page = %+v err=%v", p99, err)
+	}
+
+	// LIKE search matches label, tags, alt, and escapes % and _.
+	resPct, err := s.ListImages(ctx, ImageQuery{Query: "100%"})
+	if err != nil || resPct.Total != 1 || resPct.Images[0].Name != im1.Name {
+		t.Fatalf("percent search = %+v err=%v", resPct, err)
+	}
+	resUnder, err := s.ListImages(ctx, ImageQuery{Query: "porto_tram"})
+	if err != nil || resUnder.Total != 1 || resUnder.Images[0].Name != im2.Name {
+		t.Fatalf("underscore search = %+v err=%v", resUnder, err)
+	}
+	resWildcard, err := s.ListImages(ctx, ImageQuery{Query: "%"})
+	if err != nil || resWildcard.Total != 1 || resWildcard.Images[0].Name != im1.Name {
+		t.Fatalf("escaped %% search = %+v err=%v", resWildcard, err)
+	}
+	// Multi-word AND search across label + alt.
+	resMulti, err := s.ListImages(ctx, ImageQuery{Query: "galicia ridge"})
+	if err != nil || resMulti.Total != 1 || resMulti.Images[0].Name != im3.Name {
+		t.Fatalf("multi-word search = %+v err=%v", resMulti, err)
+	}
+
+	// Exact tag filter does not match partial tag substrings.
+	resTag, err := s.ListImages(ctx, ImageQuery{Tag: "galicia"})
+	if err != nil || resTag.Total != 2 {
+		t.Fatalf("tag galicia = %+v err=%v", resTag, err)
+	}
+	resPartialTag, err := s.ListImages(ctx, ImageQuery{Tag: "gal"})
+	if err != nil || resPartialTag.Total != 0 {
+		t.Fatalf("partial tag gal = %+v err=%v", resPartialTag, err)
+	}
+
+	// Library tag counts include all images (galicia:2, travel:2, city:1, coast:1, mountains:1).
+	if len(p1.Tags) != 5 || p1.Tags[0].Tag != "galicia" || p1.Tags[0].Count != 2 || p1.Tags[1].Tag != "travel" || p1.Tags[1].Count != 2 {
+		t.Fatalf("tag counts = %+v", p1.Tags)
+	}
+}
+
 func TestOrientation(t *testing.T) {
 	src := image.NewRGBA(image.Rect(0, 0, 4, 2))
 	src.Set(0, 0, color.RGBA{255, 0, 0, 255}) // top-left red

@@ -41,7 +41,7 @@ func (c *chatState) fileRow(ctx context.Context, files []ChatFile) h.Item {
 func (c *chatState) fileChip(f ChatFile, all func() []ChatFile) h.Node {
 	src := fileURL(f)
 	if !f.Image {
-		return h.A(chatDoc.Sheet(), h.Href(src), h.Attr("target", "_blank"), h.OnClick(func(e h.Event) {
+		return h.A(chatDoc.Sheet(), h.Href(src), h.Attr("target", "_blank"), h.Attr("rel", "noopener noreferrer"), h.OnClick(func(e h.Event) {
 			if plainClick(e) {
 				e.PreventDefault()
 				c.peek(f)

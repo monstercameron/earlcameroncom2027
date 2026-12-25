@@ -58,7 +58,7 @@ func problem(msg *rx.Signal[string]) h.Node {
 
 // safeNext is where to go after signing in: an editor page, never elsewhere.
 func safeNext(next string) string {
-	if (strings.HasPrefix(next, "/admin/") || next == "/chat" || strings.HasPrefix(next, "/chat/") || strings.HasPrefix(next, "/canvas/")) && !strings.HasPrefix(next, "/admin/login") && !strings.ContainsAny(next, "\\") && !strings.HasPrefix(next, "//") {
+	if (strings.HasPrefix(next, "/admin/") || next == "/chat" || strings.HasPrefix(next, "/chat/") || strings.HasPrefix(next, "/canvas/")) && !strings.HasPrefix(next, "/admin/login") && !strings.ContainsAny(next, "\\\r\n\x00") && !strings.HasPrefix(next, "//") {
 		return next
 	}
 	return "/admin/posts"
@@ -833,9 +833,11 @@ func AdminPostsPage(ctx context.Context, rc *router.Context, data rx.Read[[]Admi
 	})
 }
 
+const defaultImagePageSize = 12
+
 type editorData struct {
 	Post    AdminPost       `json:"post"`
-	Images  []BlogImage     `json:"images"`
+	Images  BlogImagePage   `json:"images"`
 	Videos  []BlogVideoFile `json:"videos"`
 	Preview Preview         `json:"preview"`
 }
@@ -855,7 +857,7 @@ func loadEditor(ctx context.Context, rc *router.Context) (editorData, error) {
 		}
 	}
 	var err error
-	if d.Images, err = AdminImages.Call(ctx, struct{}{}); err != nil {
+	if d.Images, err = AdminImages.Call(ctx, BlogImagePageIn{Page: 1, Limit: defaultImagePageSize}); err != nil {
 		return d, err
 	}
 	if d.Videos, err = AdminVideos.Call(ctx, struct{}{}); err != nil {
@@ -884,10 +886,24 @@ type editor struct {
 	previewN               *rx.Signal[int] // counts preview updates; the preview redraws on each
 	pics                   *opener
 	picked                 *rx.Signal[[]string] // picture URLs chosen for a gallery, in order
+	pickedMeta             map[string]BlogImage // cached image metadata for selections across pages
 	caret                  *kit.TextSelection   // the cursor in the body, for insert
 	entered                bool                 // the writer has been in the body
 	words                  *rx.Signal[int]
 	images                 *rx.Signal[[]BlogImage]
+	imageTotal             *rx.Signal[int]
+	imagePage              *rx.Signal[int]
+	imagePages             *rx.Signal[int]
+	imageTags              *rx.Signal[[]BlogTag]
+	imageSearch            *rx.Signal[string] // live text input value
+	imageQuery             *rx.Signal[string] // committed query sent to server
+	imageTag               *rx.Signal[string] // active tag filter chip
+	imageSize              *rx.Signal[string] // "8", "12", "24"
+	imageBusy              *rx.Signal[bool]
+	imageErr               *rx.Signal[string]
+	editingImg             *rx.Signal[string] // image Name with inline metadata editor open
+	imageGen               int
+	imageDebounce          *rx.Debouncer
 	videos                 *rx.Signal[[]BlogVideoFile]
 	uploading              *rx.Signal[int]
 	toast                  *widgets.Toaster
@@ -899,6 +915,22 @@ type editor struct {
 	ctx context.Context
 }
 
+func nonNilImages(in []BlogImage) []BlogImage {
+	if in == nil {
+		return []BlogImage{}
+	}
+	return in
+}
+
+func equalImage(a, b BlogImage) bool {
+	return a.Name == b.Name && a.URL == b.URL && a.Width == b.Width && a.Height == b.Height &&
+		a.Alt == b.Alt && a.Label == b.Label && slices.Equal(a.Tags, b.Tags)
+}
+
+func equalBlogTags(a, b []BlogTag) bool {
+	return slices.Equal(a, b)
+}
+
 func newEditor(ctx context.Context, d editorData) *editor {
 	p := d.Post
 	e := &editor{
@@ -908,18 +940,36 @@ func newEditor(ctx context.Context, d editorData) *editor {
 		slugTouched: p.ID != 0,
 		saved:       rx.NewEqual(p, func(a, b AdminPost) bool { return false }),
 		busy:        rx.New(false), failed: rx.New(""),
-		fields:   rx.NewEqual(map[string]string{}, func(a, b map[string]string) bool { return false }),
-		preview:  rx.NewEqual(d.Preview.Blocks, func(a, b []BlogBlock) bool { return false }),
-		previewN: rx.New(0), pics: newOpener(),
-		picked:    rx.NewEqual([]string{}, equalStrings),
-		words:     rx.New(d.Preview.Words),
-		images:    rx.NewEqual(d.Images, func(a, b []BlogImage) bool { return false }),
-		videos:    rx.NewEqual(d.Videos, func(a, b []BlogVideoFile) bool { return false }),
-		uploading: rx.New(0),
-		toast:     widgets.NewToaster(ctx, widgets.ToasterOpts{Position: widgets.ToastBottomEnd}),
-		caret:     kit.NewTextSelection(),
-		ctx:       ctx,
+		fields:      rx.NewEqual(map[string]string{}, func(a, b map[string]string) bool { return false }),
+		preview:     rx.NewEqual(d.Preview.Blocks, func(a, b []BlogBlock) bool { return false }),
+		previewN:    rx.New(0), pics: newOpener(),
+		picked:      rx.NewEqual([]string{}, equalStrings),
+		pickedMeta:  map[string]BlogImage{},
+		words:       rx.New(d.Preview.Words),
+		images:      rx.NewEqual(nonNilImages(d.Images.Images), func(a, b []BlogImage) bool { return false }),
+		imageTotal:  rx.New(d.Images.Total),
+		imagePage:   rx.New(max(d.Images.Page, 1)),
+		imagePages:  rx.New(max(d.Images.Pages, 1)),
+		imageTags:   rx.NewEqual(d.Images.Tags, equalBlogTags),
+		imageSearch: rx.New(""),
+		imageQuery:  rx.New(""),
+		imageTag:    rx.New(""),
+		imageSize:   rx.New(strconv.Itoa(defaultImagePageSize)),
+		imageBusy:   rx.New(false),
+		imageErr:    rx.New(""),
+		editingImg:  rx.New(""),
+		videos:      rx.NewEqual(d.Videos, func(a, b []BlogVideoFile) bool { return false }),
+		uploading:   rx.New(0),
+		toast:       widgets.NewToaster(ctx, widgets.ToasterOpts{Position: widgets.ToastBottomEnd}),
+		caret:       kit.NewTextSelection(),
+		ctx:         ctx,
 	}
+	e.imageDebounce = rx.NewDebouncer(ctx, 250*time.Millisecond, func() {
+		if strings.TrimSpace(e.imageSearch.Peek()) == e.imageQuery.Peek() {
+			return
+		}
+		e.fetchImages(1)
+	})
 	return e
 }
 
@@ -1024,15 +1074,127 @@ func (e *editor) upload(_ context.Context, files []device.File) {
 				e.toast.Show(widgets.Toast{Title: kit.Lit("Uploaded " + f.Name), Text: kit.Lit("Insert it from Videos."), Tone: widgets.ToneSuccess})
 				return
 			}
-			im, err := AdminUpload.Call(ctx, mf, nil, nil)
+			_, err := AdminUpload.Call(ctx, mf, nil, nil)
 			if err != nil {
 				e.toast.Show(widgets.Toast{Title: kit.Lit("Couldn't upload " + f.Name), Text: kit.Lit(messageOf(err)), Tone: widgets.ToneDanger, Duration: -1})
 				return
 			}
-			e.images.Update(func(list []BlogImage) []BlogImage { return append([]BlogImage{im}, list...) })
+			// Clear active filters and reload page 1 so the new upload is visible right away.
+			e.imageDebounce.Cancel()
+			rx.Batch(ctx, func() {
+				e.imageSearch.Set("")
+				e.imageQuery.Set("")
+				e.imageTag.Set("")
+			})
+			e.fetchImages(1)
 			e.toast.Show(widgets.Toast{Title: kit.Lit("Uploaded " + f.Name), Text: kit.Lit("Insert it from Pictures."), Tone: widgets.ToneSuccess})
 		})
 	}
+}
+
+func (e *editor) imageLimit() int {
+	n, err := strconv.Atoi(e.imageSize.Peek())
+	if err != nil || n <= 0 {
+		return defaultImagePageSize
+	}
+	return n
+}
+
+func (e *editor) fetchImages(targetPage int) {
+	e.imageGen++
+	gen := e.imageGen
+	limit := e.imageLimit()
+	q := strings.TrimSpace(e.imageSearch.Peek())
+	tag := strings.TrimSpace(e.imageTag.Peek())
+	e.imageQuery.Set(q)
+	e.imageBusy.Set(true)
+	e.imageErr.Set("")
+	app.Go(e.ctx, func(ctx context.Context) {
+		res, err := AdminImages.Call(ctx, BlogImagePageIn{
+			Query: q,
+			Tag:   tag,
+			Page:  max(targetPage, 1),
+			Limit: limit,
+		})
+		if gen != e.imageGen {
+			return
+		}
+		e.imageBusy.Set(false)
+		if err != nil {
+			e.imageErr.Set(messageOf(err))
+			return
+		}
+		for _, im := range res.Images {
+			if _, ok := e.pickedMeta[im.URL]; ok {
+				e.pickedMeta[im.URL] = im
+			}
+		}
+		rx.Batch(ctx, func() {
+			e.images.Set(nonNilImages(res.Images))
+			e.imageTotal.Set(res.Total)
+			e.imagePage.Set(max(res.Page, 1))
+			e.imagePages.Set(max(res.Pages, 1))
+			e.imageTags.Set(res.Tags)
+		})
+	})
+}
+
+func (e *editor) clearImageFilters() {
+	e.imageDebounce.Cancel()
+	e.editingImg.Set("")
+	rx.Batch(e.ctx, func() {
+		e.imageSearch.Set("")
+		e.imageQuery.Set("")
+		e.imageTag.Set("")
+	})
+	e.fetchImages(1)
+}
+
+func (e *editor) toggleImageTag(tag string) {
+	e.imageDebounce.Cancel()
+	e.editingImg.Set("")
+	if e.imageTag.Peek() == tag {
+		e.imageTag.Set("")
+	} else {
+		e.imageTag.Set(tag)
+	}
+	e.fetchImages(1)
+}
+
+func (e *editor) imagesFiltered(t *rx.Track) bool {
+	return strings.TrimSpace(e.imageQuery.Get(t)) != "" || strings.TrimSpace(e.imageTag.Get(t)) != ""
+}
+
+func (e *editor) saveImageMeta(name, label, rawTags string, busy *rx.Signal[bool], errSig *rx.Signal[string]) {
+	if busy.Peek() {
+		return
+	}
+	var tags []string
+	for _, part := range strings.Split(rawTags, ",") {
+		if t := strings.TrimSpace(part); t != "" {
+			tags = append(tags, t)
+		}
+	}
+	busy.Set(true)
+	errSig.Set("")
+	app.Go(e.ctx, func(ctx context.Context) {
+		updated, err := AdminUpdateImage.Call(ctx, BlogImageMetaIn{
+			Name:  name,
+			Label: strings.TrimSpace(label),
+			Tags:  tags,
+		})
+		busy.Set(false)
+		if err != nil {
+			errSig.Set(messageOf(err))
+			return
+		}
+		if _, ok := e.pickedMeta[updated.URL]; ok {
+			e.pickedMeta[updated.URL] = updated
+		}
+		e.editingImg.Set("")
+		e.fetchImages(e.imagePage.Peek())
+		e.toast.Show(widgets.Toast{Title: kit.Lit("Picture updated"), Tone: widgets.ToneSuccess})
+	})
 }
 
 // insert puts Markdown in the body as a paragraph of its own, below the line
@@ -1122,10 +1284,13 @@ func (e *editor) insertVideo(v BlogVideoFile) {
 const chartSettings = "type, title, caption, x, y, unit, stacked, horizontal, values, curve, min, max"
 
 // insertGallery adds the chosen pictures as one gallery and clears the
-// choice.
+// choice. Selections persist across pages via pickedMeta.
 func (e *editor) insertGallery() {
 	urls := e.picked.Peek()
 	byURL := map[string]BlogImage{}
+	for u, im := range e.pickedMeta {
+		byURL[u] = im
+	}
 	for _, im := range e.images.Peek() {
 		byURL[im.URL] = im
 	}
@@ -1138,23 +1303,67 @@ func (e *editor) insertGallery() {
 	if len(lines) < 2 {
 		return
 	}
+	e.pickedMeta = map[string]BlogImage{}
 	e.picked.Set([]string{})
 	e.insert(strings.Join(lines, "\n"), "Gallery of "+strconv.Itoa(len(lines))+" added", "Write each picture's description between its square brackets."+captionTip)
 }
 
-func (e *editor) togglePick(url string) {
+func (e *editor) togglePick(im BlogImage) {
 	e.picked.Update(func(list []string) []string {
 		out := make([]string, 0, len(list)+1)
 		for _, u := range list {
-			if u != url {
+			if u != im.URL {
 				out = append(out, u)
 			}
 		}
 		if len(out) == len(list) {
-			out = append(out, url)
+			e.pickedMeta[im.URL] = im
+			out = append(out, im.URL)
+		} else {
+			delete(e.pickedMeta, im.URL)
 		}
 		return out
 	})
+}
+
+func shortImageName(name string) string {
+	base := strings.TrimSuffix(name, ".webp")
+	if len(base) > 10 {
+		return base[:10] + "…"
+	}
+	return name
+}
+
+func imageDisplayName(im BlogImage) string {
+	if im.Label != "" {
+		return im.Label
+	}
+	return shortImageName(im.Name)
+}
+
+func imageTitleHint(im BlogImage) string {
+	parts := []string{im.Name}
+	if im.Label != "" {
+		parts = append(parts, im.Label)
+	}
+	if im.Alt != "" {
+		parts = append(parts, im.Alt)
+	}
+	return strings.Join(parts, " — ")
+}
+
+func imageCountLabel(shownStart, shownEnd, total int, filtered bool) string {
+	if total == 0 {
+		if filtered {
+			return "Showing 0 matching pictures"
+		}
+		return "Showing 0 pictures"
+	}
+	unit := "pictures"
+	if total == 1 {
+		unit = "picture"
+	}
+	return "Showing " + strconv.Itoa(shownStart) + "–" + strconv.Itoa(shownEnd) + " of " + strconv.Itoa(total) + " " + unit
 }
 
 // AdminEditorPage edits one post: its fields, the Markdown with a live
@@ -1297,7 +1506,7 @@ func AdminEditorPage(ctx context.Context, rc *router.Context, data rx.Read[edito
 // libraryPics are the uploaded pictures for the viewer, and where url is.
 func libraryPics(all []BlogImage, url string) (out []widgets.LightboxImage, at int) {
 	for i, im := range all {
-		p := lightboxPic(im.URL, im.Name)
+		p := lightboxPic(im.URL, imageDisplayName(im))
 		p.Width, p.Height = im.Width, im.Height
 		out = append(out, p)
 		if im.URL == url {
@@ -1307,31 +1516,113 @@ func libraryPics(all []BlogImage, url string) (out []widgets.LightboxImage, at i
 	return out, at
 }
 
-// pictures is the upload zone and the library of uploaded pictures.
+// pictures is the upload zone and the paginated, searchable, taggable asset grid.
 func pictures(ctx context.Context, e *editor) h.Node {
-	return h.Section(picturesBox.Sheet(), h.Attr("aria-labelledby", "pictures-title"),
-		h.H2(paneTitle.Sheet(), h.ID("pictures-title"), h.T("Pictures and videos")),
-		widgets.FileDrop(ctx, widgets.FileDropOpts{Title: kit.Lit("Upload pictures and videos"),
-			Prompt: kit.Lit("Drop JPEG, PNG, GIF or WebP pictures (up to 20 MB; wider ones are resized to 2400 pixels) or MP4 and WebM videos (up to 200 MB, kept as they are) here, or press to choose."),
-			Accept: "image/jpeg,image/png,image/gif,image/webp,video/mp4,video/webm", Multiple: true, Compact: true, MaxFileBytes: 200 << 20,
-			OnFiles: func(files []device.File) { e.upload(ctx, files) }}),
-		h.P(meta.Sheet(), h.Attr("aria-live", "polite"), h.Text(func(t *rx.Track) string {
-			if n := e.uploading.Get(t); n > 0 {
-				return "Uploading " + strconv.Itoa(n) + "…"
-			}
-			return ""
-		})),
-		h.Div(galleryBar.Sheet(),
-			h.P(meta.Sheet(), h.Attr("aria-live", "polite"), h.Text(func(t *rx.Track) string {
-				switch n := len(e.picked.Get(t)); n {
-				case 0:
-					return "For a gallery, choose two or more pictures with Add to gallery."
-				case 1:
-					return "1 picture chosen for a gallery. Choose at least one more."
-				default:
-					return strconv.Itoa(n) + " pictures chosen for a gallery, in the order shown."
-				}
+	toolbar := h.Div(picToolbar.Sheet(),
+		h.Div(picSearchBox.Sheet(),
+			kit.TextField(ctx, kit.TextFieldOpts{
+				Label:       kit.Lit("Search pictures"),
+				Kind:        kit.KindSearch,
+				Placeholder: kit.Lit("Name, label, tag, or alt…"),
+				Clearable:   true,
+				Value:       e.imageSearch,
+				OnInput: func(v string) {
+					if strings.TrimSpace(v) == "" {
+						e.imageDebounce.Cancel()
+						if e.imageQuery.Peek() != "" {
+							e.fetchImages(1)
+						}
+						return
+					}
+					e.imageDebounce.Trigger()
+				},
+				OnChange: func(v string) {
+					e.imageDebounce.Cancel()
+					if strings.TrimSpace(v) != e.imageQuery.Peek() {
+						e.fetchImages(1)
+					}
+				},
+				Common: kit.Common{Size: kit.SizeSm},
 			})),
+		h.Div(picSizeBox.Sheet(),
+			kit.Select(ctx, kit.SelectOpts{
+				Label: kit.Lit("Per page"),
+				Value: e.imageSize,
+				Options: []kit.Option{
+					{Value: "8", Label: kit.Lit("8")},
+					{Value: "12", Label: kit.Lit("12")},
+					{Value: "24", Label: kit.Lit("24")},
+				},
+				OnChange: func(string) {
+					e.imageDebounce.Cancel()
+					e.editingImg.Set("")
+					e.fetchImages(1)
+				},
+				Common:   kit.Common{Size: kit.SizeSm},
+			})),
+	)
+
+	metaBar := h.Div(adminMetaBar.Sheet(),
+		h.P(adminCount.Sheet(), h.Role("status"), h.Attr("aria-live", "polite"), h.Text(func(t *rx.Track) string {
+			if e.imageBusy.Get(t) {
+				return "Loading pictures…"
+			}
+			total := e.imageTotal.Get(t)
+			if total == 0 {
+				return imageCountLabel(0, 0, 0, e.imagesFiltered(t))
+			}
+			limit, err := strconv.Atoi(e.imageSize.Get(t))
+			if err != nil || limit <= 0 {
+				limit = defaultImagePageSize
+			}
+			cur := min(max(e.imagePage.Get(t), 1), max(e.imagePages.Get(t), 1))
+			start := (cur-1)*limit + 1
+			end := min(start+max(len(e.images.Get(t)), 1)-1, total)
+			return imageCountLabel(start, end, total, e.imagesFiltered(t))
+		})),
+		h.If(e.imagesFiltered, func(ctx context.Context) h.Node {
+			return kit.Button(ctx, kit.ButtonOpts{
+				Label:   kit.Lit("Clear filters"),
+				Leading: cue("close"),
+				Variant: kit.Ghost,
+				OnClick: e.clearImageFilters,
+				Common:  kit.Common{Size: kit.SizeSm, Attrs: []h.Item{h.Data("ec", "pic-clear")}},
+			})
+		}),
+	)
+
+	tagBar := h.If(func(t *rx.Track) bool { return len(e.imageTags.Get(t)) > 0 }, func(ctx context.Context) h.Node {
+		return h.Div(picTagBar.Sheet(), h.Attr("role", "group"), h.Attr("aria-label", "Filter pictures by tag"),
+			h.ForSlice(e.imageTags.Get, func(bt BlogTag) string { return bt.Tag }, func(a, b BlogTag) bool { return a == b },
+				func(ctx context.Context, item rx.Read[BlogTag], _ rx.Read[int]) h.Node {
+					bt := item.Peek()
+					active := func(t *rx.Track) string {
+						if e.imageTag.Get(t) == bt.Tag {
+							return "true"
+						}
+						return "false"
+					}
+					return h.Button(picTagFilter.Sheet(), h.Type("button"),
+						h.Data("tag-tone", tagTone(bt.Tag)),
+						h.BindAttr("aria-pressed", active),
+						h.Click(func() { e.toggleImageTag(bt.Tag) }),
+						h.Span(h.T(bt.Tag)),
+						h.Span(picTagCount.Sheet(), h.T("("+strconv.Itoa(bt.Count)+")")))
+				}))
+	})
+
+	galleryControls := h.Div(galleryBar.Sheet(),
+		h.P(adminCount.Sheet(), h.Attr("aria-live", "polite"), h.Text(func(t *rx.Track) string {
+			switch n := len(e.picked.Get(t)); n {
+			case 0:
+				return "For a gallery, choose two or more pictures with Gallery."
+			case 1:
+				return "1 picture chosen for a gallery. Choose at least one more."
+			default:
+				return strconv.Itoa(n) + " pictures chosen for a gallery (persists across pages)."
+			}
+		})),
+		h.Div(galleryBarAct.Sheet(),
 			kit.Button(ctx, kit.ButtonOpts{Label: kit.Fn(func(t *rx.Track) string {
 				if n := len(e.picked.Get(t)); n >= 2 {
 					return "Insert gallery of " + strconv.Itoa(n)
@@ -1340,50 +1631,215 @@ func pictures(ctx context.Context, e *editor) h.Node {
 			}), Variant: kit.Secondary, Leading: cue("plus"), OnClick: func() { e.insertGallery() },
 				Common: kit.Common{Size: kit.SizeSm, Disabled: func(t *rx.Track) bool { return len(e.picked.Get(t)) < 2 }}}),
 			h.If(func(t *rx.Track) bool { return len(e.picked.Get(t)) > 0 }, func(ctx context.Context) h.Node {
-				return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Clear choice"), Variant: kit.Ghost, OnClick: func() { e.picked.Set([]string{}) },
+				return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Clear choice"), Leading: cue("close"), Variant: kit.Ghost,
+					OnClick: func() {
+						e.pickedMeta = map[string]BlogImage{}
+						e.picked.Set([]string{})
+					},
 					Common: kit.Common{Size: kit.SizeSm}})
 			}),
 		),
-		h.Div(pictureGrid.Sheet(), h.ForSlice(e.images.Get, func(im BlogImage) string { return im.Name }, func(a, b BlogImage) bool { return a == b },
+	)
+
+	gridOrEmpty := h.IfElse(func(t *rx.Track) bool { return len(e.images.Get(t)) == 0 }, func(ctx context.Context) h.Node {
+		return h.IfElse(e.imagesFiltered, func(ctx context.Context) h.Node {
+			return widgets.EmptyState(ctx, widgets.EmptyOpts{
+				Bordered:     true,
+				Compact:      true,
+				HeadingLevel: 3,
+				Title:        kit.Lit("No matching pictures"),
+				Text:         kit.Lit("Try another search term or clear your active filter."),
+				Actions: []widgets.Action{{
+					ID:      "clear",
+					Label:   kit.Lit("Clear filters"),
+					Leading: cue("close"),
+					Variant: kit.Secondary,
+				}},
+				OnAction: func(id string) {
+					if id == "clear" {
+						e.clearImageFilters()
+					}
+				},
+			})
+		}, func(ctx context.Context) h.Node {
+			return widgets.EmptyState(ctx, widgets.EmptyOpts{
+				Bordered:     true,
+				Compact:      true,
+				HeadingLevel: 3,
+				Title:        kit.Lit("No pictures yet"),
+				Text:         kit.Lit("Drop or choose images above to start your library."),
+			})
+		})
+	}, func(ctx context.Context) h.Node {
+		return h.Div(picGrid.Sheet(), h.ForSlice(e.images.Get, func(im BlogImage) string { return im.Name }, equalImage,
 			func(ctx context.Context, item rx.Read[BlogImage], _ rx.Read[int]) h.Node {
 				im := item.Peek()
 				isCover := func(t *rx.Track) bool { return e.cover.Get(t) == im.URL }
 				place := func(t *rx.Track) int { return slices.Index(e.picked.Get(t), im.URL) + 1 }
-				return h.Figure(pictureCard.Sheet(),
-					e.pics.link(im.URL, func() ([]widgets.LightboxImage, int) { return libraryPics(e.images.Peek(), im.URL) },
-						h.Attr("aria-label", "View picture "+im.Name+" full screen"),
-						h.Img(pictureThumb.Sheet(), h.Src(im.URL), h.Alt(""), h.Attr("width", strconv.Itoa(im.Width)), h.Attr("height", strconv.Itoa(im.Height)), h.Group(lazy()...))),
-					h.Figcaption(meta.Sheet(), h.T(strconv.Itoa(im.Width)+" × "+strconv.Itoa(im.Height))),
-					h.Div(pictureActs.Sheet(),
-						kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Insert"), Variant: kit.Secondary, OnClick: func() { e.insertFigure(im) },
-							Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Insert picture " + im.Name + " into the post")}}),
-						kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Banner"), Variant: kit.Ghost, OnClick: func() { e.insertBanner(im) },
-							Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Insert picture " + im.Name + " as a banner")}}),
-						// The badge is the picture's place in the gallery.
-						kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Add to gallery"), Variant: kit.Ghost, Pressed: func(t *rx.Track) bool { return place(t) > 0 },
-							Badge: kit.Fn(func(t *rx.Track) string {
-								if n := place(t); n > 0 {
-									return strconv.Itoa(n)
-								}
-								return ""
-							}),
-							OnClick: func() { e.togglePick(im.URL) },
-							Common:  kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Choose picture " + im.Name + " for a gallery")}}),
-						kit.Button(ctx, kit.ButtonOpts{Label: kit.Fn(func(t *rx.Track) string {
-							if isCover(t) {
-								return "Cover"
-							}
-							return "Make cover"
-						}), Variant: kit.Ghost, Pressed: isCover,
-							OnClick: func() {
-								if e.cover.Peek() == im.URL {
-									e.cover.Set("")
-								} else {
-									e.cover.Set(im.URL)
-								}
-							}, Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Use picture " + im.Name + " as the cover")}}),
+				isEditing := func(t *rx.Track) bool { return e.editingImg.Get(t) == im.Name }
+
+				var tagsRow h.Node
+				if len(im.Tags) > 0 {
+					chips := []h.Item{picCardTags.Sheet()}
+					for _, tag := range im.Tags {
+						tName := tag
+						chips = append(chips, h.Button(picTagChipBtn.Sheet(), h.Type("button"),
+							h.Data("tag-tone", tagTone(tName)),
+							h.Attr("aria-label", "Filter pictures by tag "+tName),
+							h.Click(func() { e.toggleImageTag(tName) }),
+							h.T(tName)))
+					}
+					tagsRow = h.Div(chips...)
+				}
+
+				return h.Figure(picCard.Sheet(), h.Data("ec", "pic-card"),
+					h.BindAttr("data-cover", func(t *rx.Track) string {
+						if isCover(t) {
+							return "true"
+						}
+						return ""
+					}),
+					h.BindAttr("data-picked", func(t *rx.Track) string {
+						if place(t) > 0 {
+							return "true"
+						}
+						return ""
+					}),
+					h.Div(picThumbWrap.Sheet(),
+						e.pics.link(im.URL, func() ([]widgets.LightboxImage, int) { return libraryPics(e.images.Peek(), im.URL) },
+							picThumbLink.Sheet(),
+							h.Attr("aria-label", "View picture "+imageDisplayName(im)+" full screen"),
+							h.Img(picThumb.Sheet(), h.Src(im.URL), h.Alt(""), h.Attr("width", strconv.Itoa(im.Width)), h.Attr("height", strconv.Itoa(im.Height)), h.Group(lazy()...))),
+						h.If(isCover, func(ctx context.Context) h.Node {
+							return h.Span(picCorner.Sheet(), h.T("Cover"))
+						}),
+						h.If(func(t *rx.Track) bool { return place(t) > 0 }, func(ctx context.Context) h.Node {
+							return h.Span(picPickBadge.Sheet(), h.Text(func(t *rx.Track) string { return "#" + strconv.Itoa(place(t)) }))
+						}),
+					),
+					h.Div(picCardBody.Sheet(),
+						h.Div(picCardHead.Sheet(),
+							h.Figcaption(picCardName.Sheet(), h.Attr("title", imageTitleHint(im)), h.T(imageDisplayName(im))),
+							h.Span(picCardDims.Sheet(), h.T(strconv.Itoa(im.Width)+" × "+strconv.Itoa(im.Height))),
+						),
+						tagsRow,
+						h.Div(picCardActs.Sheet(), h.Data("ec", "pic-acts"),
+							kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Insert"), Leading: cue("plus"), Variant: kit.Secondary, OnClick: func() { e.insertFigure(im) },
+								Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Insert picture " + imageDisplayName(im) + " into the post")}}),
+							kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Banner"), Leading: cue("expand"), Variant: kit.Ghost, OnClick: func() { e.insertBanner(im) },
+								Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Insert picture " + imageDisplayName(im) + " as a banner")}}),
+							kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Gallery"), Variant: kit.Ghost, Pressed: func(t *rx.Track) bool { return place(t) > 0 },
+								Badge: kit.Fn(func(t *rx.Track) string {
+									if n := place(t); n > 0 {
+										return strconv.Itoa(n)
+									}
+									return ""
+								}),
+								OnClick: func() { e.togglePick(im) },
+								Common:  kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Choose picture " + imageDisplayName(im) + " for a gallery")}}),
+							kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Cover"), Leading: cue("image"), Variant: kit.Ghost, Pressed: isCover,
+								OnClick: func() {
+									if e.cover.Peek() == im.URL {
+										e.cover.Set("")
+									} else {
+										e.cover.Set(im.URL)
+									}
+								}, Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Use picture " + imageDisplayName(im) + " as the cover")}}),
+							kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Tag"), Leading: cue("tag"), Variant: kit.Ghost, Pressed: isEditing,
+								OnClick: func() {
+									if e.editingImg.Peek() == im.Name {
+										e.editingImg.Set("")
+									} else {
+										e.editingImg.Set(im.Name)
+									}
+								}, Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Edit label and tags for " + imageDisplayName(im))}}),
+						),
+						h.If(isEditing, func(ctx context.Context) h.Node {
+							lbl := rx.New(im.Label)
+							tagTxt := rx.New(strings.Join(im.Tags, ", "))
+							saving := rx.New(false)
+							errMsg := rx.New("")
+							return h.Div(picMetaForm.Sheet(),
+								kit.TextField(ctx, kit.TextFieldOpts{
+									Label:       kit.Lit("Label"),
+									Placeholder: kit.Lit("Short title for search"),
+									MaxLength:   120,
+									Value:       lbl,
+									Common:      kit.Common{Size: kit.SizeSm},
+								}),
+								kit.TextField(ctx, kit.TextFieldOpts{
+									Label:       kit.Lit("Tags"),
+									Placeholder: kit.Lit("galicia, coast, travel"),
+									Value:       tagTxt,
+									Common:      kit.Common{Size: kit.SizeSm},
+								}),
+								problem(errMsg),
+								h.Div(picMetaBtns.Sheet(),
+									kit.Button(ctx, kit.ButtonOpts{
+										Label:   kit.Lit("Save"),
+										Leading: cue("check"),
+										Variant: kit.Secondary,
+										Busy:    saving.Get,
+										OnClick: func() { e.saveImageMeta(im.Name, lbl.Peek(), tagTxt.Peek(), saving, errMsg) },
+										Common:  kit.Common{Size: kit.SizeSm},
+									}),
+									kit.Button(ctx, kit.ButtonOpts{
+										Label:   kit.Lit("Cancel"),
+										Leading: cue("close"),
+										Variant: kit.Ghost,
+										OnClick: func() { e.editingImg.Set("") },
+										Common:  kit.Common{Size: kit.SizeSm},
+									}),
+								),
+							)
+						}),
 					))
+			}))
+	})
+
+	pager := h.If(func(t *rx.Track) bool { return e.imageTotal.Get(t) > 0 }, func(ctx context.Context) h.Node {
+		return h.Div(adminPagerBar.Sheet(),
+			h.P(adminPageInfo.Sheet(), h.Text(func(t *rx.Track) string {
+				pages := max(e.imagePages.Get(t), 1)
+				cur := min(max(e.imagePage.Get(t), 1), pages)
+				return "Page " + strconv.Itoa(cur) + " of " + strconv.Itoa(pages)
 			})),
+			widgets.Pagination(ctx, widgets.PaginationOpts{
+				Common:     kit.Common{Size: kit.SizeSm},
+				Label:      kit.Lit("Pictures pagination"),
+				Page:       e.imagePage,
+				PagesFn:    e.imagePages.Get,
+				SyncBounds: true,
+				OnChange: func(p int) {
+					e.imageDebounce.Cancel()
+					e.editingImg.Set("")
+					e.fetchImages(p)
+				},
+			}),
+		)
+	})
+
+	return h.Section(picturesBox.Sheet(), h.Data("ec", "picture-library"), h.Attr("aria-labelledby", "pictures-title"),
+		h.Div(picHeaderRow.Sheet(),
+			h.H2(paneTitle.Sheet(), h.ID("pictures-title"), h.T("Pictures and videos")),
+			h.P(adminCount.Sheet(), h.Attr("aria-live", "polite"), h.Text(func(t *rx.Track) string {
+				if n := e.uploading.Get(t); n > 0 {
+					return "Uploading " + strconv.Itoa(n) + "…"
+				}
+				return ""
+			})),
+		),
+		widgets.FileDrop(ctx, widgets.FileDropOpts{Title: kit.Lit("Upload pictures and videos"),
+			Prompt: kit.Lit("Drop JPEG, PNG, GIF or WebP pictures (up to 20 MB; wider ones are resized to 2400 pixels) or MP4 and WebM videos (up to 200 MB, kept as they are) here, or press to choose."),
+			Accept: "image/jpeg,image/png,image/gif,image/webp,video/mp4,video/webm", Multiple: true, Compact: true, MaxFileBytes: 200 << 20,
+			OnFiles: func(files []device.File) { e.upload(ctx, files) }}),
+		toolbar,
+		metaBar,
+		tagBar,
+		galleryControls,
+		problem(e.imageErr),
+		gridOrEmpty,
+		pager,
 		h.If(func(t *rx.Track) bool { return len(e.videos.Get(t)) > 0 }, func(ctx context.Context) h.Node {
 			return h.Div(videoList.Sheet(),
 				h.H3(paneTitle.Sheet(), h.T("Videos")),

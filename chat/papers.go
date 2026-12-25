@@ -41,18 +41,25 @@ var (
 
 // Library is a client of it.
 type Library struct {
-	Base, Key string
-	HTTP      *http.Client
-	log       *slog.Logger
-	mu        sync.Mutex // held while what is kept changes
+	Base, Key  string
+	HTTP       *http.Client
+	RetryDelay time.Duration // base backoff for idempotent retries; defaults to 400ms
+	log        *slog.Logger
+	mu         sync.Mutex // held while what is kept changes
 }
 
 // NewLibrary returns a client. The first search has to load its models, which
 // takes some seconds, and that computer sometimes stands still for up to two
 // minutes, so it waits long.
 func NewLibrary(base, key string, log *slog.Logger) *Library {
-	return &Library{Base: strings.TrimSuffix(strings.TrimRight(base, "/"), "/v1"), Key: key, log: log, HTTP: &http.Client{Timeout: 4 * time.Minute, Transport: &http.Transport{
-		DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext, TLSHandshakeTimeout: 8 * time.Second, MaxIdleConnsPerHost: 4, IdleConnTimeout: 90 * time.Second}}}
+	tr := &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 20 * time.Second}).DialContext,
+		TLSHandshakeTimeout: 8 * time.Second,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     90 * time.Second,
+	}
+	return &Library{Base: strings.TrimSuffix(strings.TrimRight(base, "/"), "/v1"), Key: key, log: log, HTTP: &http.Client{Timeout: 4 * time.Minute, Transport: tr}}
 }
 
 // Paper is a document in the library.
@@ -76,39 +83,81 @@ func (c *Chat) shelfNow(ctx context.Context) (s shelfOf) {
 	return
 }
 
+func (l *Library) retryDelay() time.Duration {
+	if l.RetryDelay > 0 {
+		return l.RetryDelay
+	}
+	return 400 * time.Millisecond
+}
+
 func (l *Library) do(ctx context.Context, method, path, kind string, body io.Reader, out any) error {
-	r, err := http.NewRequestWithContext(ctx, method, l.Base+"/v1"+path, body)
-	if err != nil {
-		return err
-	}
-	r.Header.Set("Authorization", "Bearer "+l.Key)
-	if kind != "" {
-		r.Header.Set("Content-Type", kind)
-	}
-	res, err := l.HTTP.Do(r)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	retryable := method == http.MethodGet || (method == http.MethodPost && strings.HasSuffix(path, "/search"))
+	var raw []byte
+	if retryable && body != nil {
+		var err error
+		if raw, err = io.ReadAll(body); err != nil {
+			l.log.Warn("chat library", "err", err)
+			return errLibrary
 		}
-		l.log.Warn("chat library", "err", err)
-		return errLibrary
 	}
-	defer res.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(res.Body, 32<<20))
-	switch {
-	case res.StatusCode == http.StatusNotFound:
-		return ErrNotFound
-	case res.StatusCode >= 500 || res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusMisdirectedRequest:
-		l.log.Warn("chat library", "path", path, "status", res.StatusCode)
-		return errLibrary
-	case res.StatusCode >= 400:
-		var v struct{ Error struct{ Message string } }
-		_ = json.Unmarshal(b, &v)
-		return errors.New("the document library said no: " + clip(cmp.Or(v.Error.Message, res.Status), 200))
-	case err != nil || out != nil && json.Unmarshal(b, out) != nil:
-		return errLibrary
+	baseDelay := l.retryDelay()
+	waits := [...]time.Duration{baseDelay, baseDelay * 3}
+	for attempt := 0; ; attempt++ {
+		reqBody := body
+		if retryable {
+			if len(raw) > 0 {
+				reqBody = bytes.NewReader(raw)
+			} else {
+				reqBody = nil
+			}
+		}
+		r, err := http.NewRequestWithContext(ctx, method, l.Base+"/v1"+path, reqBody)
+		if err != nil {
+			l.log.Warn("chat library", "err", err)
+			return errLibrary
+		}
+		r.Header.Set("Authorization", "Bearer "+l.Key)
+		if kind != "" {
+			r.Header.Set("Content-Type", kind)
+		}
+		res, err := l.HTTP.Do(r)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if retryable && attempt < len(waits) {
+				l.HTTP.CloseIdleConnections()
+				if err := waitCtx(ctx, waits[attempt]); err != nil {
+					return err
+				}
+				continue
+			}
+			l.log.Warn("chat library", "err", err)
+			return errLibrary
+		}
+		b, err := io.ReadAll(io.LimitReader(res.Body, 32<<20))
+		res.Body.Close()
+		if retryable && attempt < len(waits) && (res.StatusCode == http.StatusBadGateway || res.StatusCode == http.StatusServiceUnavailable || res.StatusCode == http.StatusGatewayTimeout) {
+			if err := waitCtx(ctx, waits[attempt]); err != nil {
+				return err
+			}
+			continue
+		}
+		switch {
+		case res.StatusCode == http.StatusNotFound:
+			return ErrNotFound
+		case res.StatusCode >= 500 || res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusMisdirectedRequest:
+			l.log.Warn("chat library", "path", path, "status", res.StatusCode)
+			return errLibrary
+		case res.StatusCode >= 400:
+			var v struct{ Error struct{ Message string } }
+			_ = json.Unmarshal(b, &v)
+			return errors.New("the document library said no: " + clip(cmp.Or(v.Error.Message, res.Status), 200))
+		case err != nil || out != nil && json.Unmarshal(b, out) != nil:
+			return errLibrary
+		}
+		return nil
 	}
-	return nil
 }
 
 func (l *Library) post(ctx context.Context, path string, in, out any) error {

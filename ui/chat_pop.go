@@ -189,7 +189,7 @@ func (c *chatState) bar(ctx context.Context, mode *widgets.ModeToggle) h.Node {
 		h.Span(chatOnlyNarrow.Sheet(), kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Chats"), IconOnly: true, Leading: cue("menu"), Variant: kit.Ghost, OnClick: func() { c.drawer.Set(true) }})),
 		h.Span(chatOnlyWide.Sheet(), h.Attr("data-ec", "show-list"), kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Show chats"), IconOnly: true, Leading: cue("menu"), Variant: kit.Ghost,
 			OnClick: func() { c.hideList(false) }, Common: kit.Common{Attrs: []h.Item{h.Ref(c.showBtn)}}})),
-		h.Div(chatTitleBox.Sheet(),
+		h.Div(chatTitleBox.Sheet(), h.Attr("data-ec", "title-box"),
 			h.H1(chatTitle.Sheet(), h.Text(func(t *rx.Track) string {
 				if v := c.rc.Query(t, "view"); v != "" {
 					return panelTitle(v)
@@ -205,7 +205,7 @@ func (c *chatState) bar(ctx context.Context, mode *widgets.ModeToggle) h.Node {
 				}
 				return "New chat"
 			})),
-			h.Div(h.Key(func(t *rx.Track) string {
+			h.Div(chatOptionsWrap.Sheet(), h.Attr("data-ec", "chat-options"), h.Key(func(t *rx.Track) string {
 				it := c.info.Get(t)
 				if it.ID == "" || !talk(t) || c.temp.Get(t) || c.shelf.Get(t).Model == "" { // the menu lists the projects
 					return ""
@@ -223,24 +223,31 @@ func (c *chatState) bar(ctx context.Context, mode *widgets.ModeToggle) h.Node {
 						c.say("Finding a better name…")
 					}
 				})...)
-				return widgets.Menu(ctx, widgets.MenuOpts{Label: kit.Lit("Chat options"), Icon: "⌄", IconOnly: true, NoCaret: true, Variant: kit.Ghost, Items: items, Common: kit.Common{Size: kit.SizeSm}})
+				return widgets.Menu(ctx, widgets.MenuOpts{Label: kit.Lit("Chat options"), Leading: cue("chevron"), IconOnly: true, NoCaret: true, Variant: kit.Ghost, Items: items, Common: kit.Common{Size: kit.SizeSm}})
 			}))),
-		h.Div(h.If(func(t *rx.Track) bool { return c.rc.Query(t, "c") != "" && talk(t) && c.temp.Get(t) }, func(ctx context.Context) h.Node {
-			return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Keep this chat"), Variant: kit.Ghost, OnClick: func() {
-				c.edit(ChatEditIn{Do: "keep", ID: c.conv})()
-				c.say("It's an ordinary chat now, and listed with the others.")
-			}})
-		})),
-		h.Div(h.If(func(t *rx.Track) bool { return c.rc.Query(t, "c") != "" && talk(t) }, c.shareMenu)),
-		h.Div(h.If(func(t *rx.Track) bool { return c.rc.Query(t, "c") == "" && talk(t) }, func(ctx context.Context) h.Node {
-			return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Temporary"), Variant: kit.Ghost, Pressed: func(t *rx.Track) bool { return c.rc.Query(t, "temp") == "1" }, OnClick: func() {
-				if c.rc.PeekQuery("temp") == "1" {
-					c.tidy("temp", "")
-				} else {
-					c.tidy("temp", "1")
-				}
-			}})
-		})),
+		h.Div(chatBarActs.Sheet(), h.Attr("data-ec", "chat-bar-acts"),
+			h.Div(h.If(func(t *rx.Track) bool { return !talk(t) }, func(ctx context.Context) h.Node {
+				return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Back to chat"), Leading: cue("arrow-left"), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeSm, Attrs: []h.Item{h.Attr("data-ec", "act-back")}}, OnClick: func() {
+					c.nav("view", "", "s", "")
+				}})
+			})),
+			h.Div(h.If(func(t *rx.Track) bool { return c.rc.Query(t, "c") != "" && talk(t) && c.temp.Get(t) }, func(ctx context.Context) h.Node {
+				return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Keep this chat"), Leading: cue("check-circle"), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeSm, Attrs: []h.Item{h.Attr("data-ec", "act-keep")}}, OnClick: func() {
+					c.edit(ChatEditIn{Do: "keep", ID: c.conv})()
+					c.say("It's an ordinary chat now, and listed with the others.")
+				}})
+			})),
+			h.Div(h.If(func(t *rx.Track) bool { return c.rc.Query(t, "c") != "" && talk(t) }, c.shareMenu)),
+			h.Div(h.If(func(t *rx.Track) bool { return c.rc.Query(t, "c") == "" && talk(t) }, func(ctx context.Context) h.Node {
+				return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Temporary"), Leading: cue("clock"), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeSm, Attrs: []h.Item{h.Attr("data-ec", "act-temp")}}, Pressed: func(t *rx.Track) bool { return c.rc.Query(t, "temp") == "1" }, OnClick: func() {
+					if c.rc.PeekQuery("temp") == "1" {
+						c.tidy("temp", "")
+					} else {
+						c.tidy("temp", "1")
+					}
+				}})
+			})),
+		),
 		mode.Node(ctx),
 	)
 }
@@ -248,7 +255,11 @@ func (c *chatState) bar(ctx context.Context, mode *widgets.ModeToggle) h.Node {
 // ---- Sharing and exporting -------------------------------------------------------------
 
 func (c *chatState) shareMenu(ctx context.Context) h.Node {
-	return widgets.Popover(ctx, widgets.PopoverOpts{Label: kit.Lit("Share"), Variant: kit.Ghost, Title: kit.Lit("Share or save this chat"), PanelWidth: widgets.PopoverWidthLg,
+	return widgets.Popover(ctx, widgets.PopoverOpts{Label: kit.Lit("Share"), Title: kit.Lit("Share or save this chat"), PanelWidth: widgets.PopoverWidthLg,
+		Trigger: func(ctx context.Context, attrs []h.Item) h.Node {
+			return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Share"), Leading: cue("share"), Variant: kit.Secondary,
+				Common: kit.Common{Size: kit.SizeSm, Attrs: append(attrs, h.Attr("data-ec", "act-share"))}})
+		},
 		Body: func(ctx context.Context) h.Node {
 			conv, now, ready := c.conv, rx.New(ChatShared{}), rx.New(false)
 			said := rx.New("Copy the link")

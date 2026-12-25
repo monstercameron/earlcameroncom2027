@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/binary"
+	"errors"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -32,6 +33,49 @@ func (o ownSpeech) speaks(lang string) bool {
 // hears says whether it understands a language: English only.
 func (o ownSpeech) hears(lang string) bool {
 	return o.Can.On && o.Hear && short(strings.ToLower(lang)) == "en"
+}
+
+// speechErr records the HTTP status of a failed speech request (0 for network
+// or fetch errors) alongside a message suitable for the owner.
+type speechErr struct {
+	status int
+	msg    string
+}
+
+func (e speechErr) Error() string { return e.msg }
+
+type speechErrKind int
+
+const (
+	speechErrUnrecoverable speechErrKind = iota
+	speechErrRecoverable
+	speechErrAuth
+)
+
+func isRecoverableSpeechStatus(status int) bool {
+	switch status {
+	case 0, 408, 429, 500, 502, 503, 504:
+		return true
+	default:
+		return false
+	}
+}
+
+func classifySpeechErr(err error) speechErrKind {
+	if err == nil {
+		return speechErrUnrecoverable
+	}
+	var se speechErr
+	if !errors.As(err, &se) {
+		return speechErrUnrecoverable
+	}
+	if se.status == 401 {
+		return speechErrAuth
+	}
+	if isRecoverableSpeechStatus(se.status) {
+		return speechErrRecoverable
+	}
+	return speechErrUnrecoverable
 }
 
 // The first stretch is short, so that the reading soon begins; the others are

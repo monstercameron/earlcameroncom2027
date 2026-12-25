@@ -202,7 +202,7 @@ func (c *chatState) atlas(ctx context.Context, key string, v cards.Places) h.Nod
 		}
 		links := []h.Item{chatPlaceLinks.Sheet()}
 		link := func(label, href string) {
-			links = append(links, h.A(chatUnder.Sheet(), h.Href(href), h.Attr("target", "_blank"), h.Attr("rel", "noopener noreferrer"), h.T(label)))
+			links = append(links, h.A(chatUnder.Sheet(), h.Href(safeLinkURL(href)), h.Attr("target", "_blank"), h.Attr("rel", "noopener noreferrer"), h.T(label)))
 		}
 		if p.Web != "" {
 			link("Website", p.Web)

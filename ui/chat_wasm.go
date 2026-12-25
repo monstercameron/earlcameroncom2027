@@ -30,7 +30,13 @@ func wide() bool {
 	return js.Global().Call("matchMedia", wideScreen).Get("matches").Bool()
 }
 
-func openTab(path string) { js.Global().Call("open", path, "_blank", "noopener") }
+func openTab(path string) {
+	u := safeLinkURL(path)
+	if u == "#" {
+		return
+	}
+	js.Global().Call("open", u, "_blank", "noopener,noreferrer")
+}
 
 // leaveFor loads a page that belongs to the other bundle.
 func leaveFor(path string) bool {
@@ -409,6 +415,14 @@ func deviceMode(ctx context.Context, fn func(string)) {
 func onVisible(ctx context.Context, fn func(bool)) {
 	doc := js.Global().Get("document")
 	on(ctx, doc, "visibilitychange", func(js.Value) { fn(!doc.Get("hidden").Bool()) })
+}
+
+func onOnline(ctx context.Context, fn func()) {
+	win := js.Global().Get("window")
+	if win.IsUndefined() || win.Get("addEventListener").IsUndefined() {
+		return
+	}
+	on(ctx, win, "online", func(js.Value) { fn() })
 }
 
 // worker registers the script that shows notifications. It does nothing

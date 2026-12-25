@@ -27,13 +27,14 @@ var (
 // The editor. Every admin.* procedure but the sign-in ones needs a session
 // (enforced by middleware on the server).
 var (
-	AdminState    = rpc.Query[struct{}, AdminStatus](API, "admin.state")
-	AdminPosts    = rpc.Query[struct{}, []AdminPost](API, "admin.posts")
-	AdminPostByID = rpc.Query[int64, AdminPost](API, "admin.post")
-	AdminImages   = rpc.Query[struct{}, []BlogImage](API, "admin.images")
-	AdminVideos   = rpc.Query[struct{}, []BlogVideoFile](API, "admin.videos")
-	AdminPreview  = rpc.Query[string, Preview](API, "admin.preview")
-	AdminSetupKey = rpc.Query[string, SetupKey](API, "admin.setupKey")
+	AdminState       = rpc.Query[struct{}, AdminStatus](API, "admin.state")
+	AdminPosts       = rpc.Query[struct{}, []AdminPost](API, "admin.posts")
+	AdminPostByID    = rpc.Query[int64, AdminPost](API, "admin.post")
+	AdminImages      = rpc.Query[BlogImagePageIn, BlogImagePage](API, "admin.images")
+	AdminUpdateImage = rpc.Action[BlogImageMetaIn, BlogImage](API, "admin.updateImage")
+	AdminVideos      = rpc.Query[struct{}, []BlogVideoFile](API, "admin.videos")
+	AdminPreview     = rpc.Query[string, Preview](API, "admin.preview")
+	AdminSetupKey    = rpc.Query[string, SetupKey](API, "admin.setupKey")
 
 	AdminSignIn  = rpc.Action[SignInIn, AdminStatus](API, "admin.signIn")
 	AdminSignOut = rpc.Action[struct{}, AdminStatus](API, "admin.signOut")
@@ -135,11 +136,37 @@ func (p AdminPost) Draft() bool { return p.Published == "" }
 
 // BlogImage is an uploaded picture.
 type BlogImage struct {
-	Name   string `json:"name"`
-	URL    string `json:"url"`
-	Width  int    `json:"width"`
-	Height int    `json:"height"`
-	Alt    string `json:"alt,omitempty"`
+	Name   string   `json:"name"`
+	URL    string   `json:"url"`
+	Width  int      `json:"width"`
+	Height int      `json:"height"`
+	Alt    string   `json:"alt,omitempty"`
+	Label  string   `json:"label,omitempty"`
+	Tags   []string `json:"tags,omitempty"`
+}
+
+// BlogImagePageIn selects a paginated slice of uploaded pictures.
+type BlogImagePageIn struct {
+	Query string `json:"query,omitempty"`
+	Tag   string `json:"tag,omitempty"`
+	Page  int    `json:"page,omitempty"`
+	Limit int    `json:"limit,omitempty"`
+}
+
+// BlogImagePage is one page of the image library plus its tag counts.
+type BlogImagePage struct {
+	Images []BlogImage `json:"images"`
+	Total  int         `json:"total"`
+	Page   int         `json:"page"`
+	Pages  int         `json:"pages"`
+	Tags   []BlogTag   `json:"tags,omitempty"`
+}
+
+// BlogImageMetaIn updates a picture's label and tags.
+type BlogImageMetaIn struct {
+	Name  string   `json:"name"`
+	Label string   `json:"label"`
+	Tags  []string `json:"tags"`
 }
 
 // Preview is a post body rendered by the same code as the public page.

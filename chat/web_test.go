@@ -11,7 +11,7 @@ import (
 )
 
 func TestPrivateAddresses(t *testing.T) {
-	for s, want := range map[string]bool{"8.8.8.8": true, "2606:4700::1111": true, "127.0.0.1": false, "10.0.0.1": false, "192.168.1.20": false, "172.16.0.1": false,
+	for s, want := range map[string]bool{"8.8.8.8": true, "2606:4700::1111": true, "127.0.0.1": false, "10.0.0.1": false, "10.77.0.2": false, "192.168.1.20": false, "172.16.0.1": false,
 		"169.254.169.254": false, "100.100.1.1": false, "::1": false, "fd00::1": false, "fe80::1": false, "::ffff:192.168.0.1": false, "0.0.0.0": false, "64:ff9b::c0a8:1": false} {
 		if got := public(netip.MustParseAddr(s)); got != want {
 			t.Errorf("public(%s) = %v", s, got)

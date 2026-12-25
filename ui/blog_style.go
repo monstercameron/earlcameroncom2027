@@ -159,6 +159,17 @@ var blogGlobals = []css.GlobalRule{
 	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-tag-tone="1"]`, css.CustomProp("--part", "var(--ec-cobalt)")),
 	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-tag-tone="2"]`, css.CustomProp("--part", "var(--fw-amber)")),
 	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-tag-tone="3"]`, css.CustomProp("--part", "var(--ec-red)")),
+	// Image asset library palette accents matching the posts admin surface.
+	css.Global(css.LayerBaseState, `[data-ec="picture-library"] [data-tag-tone="0"]`, css.CustomProp("--part", "var(--fw-emerald)")),
+	css.Global(css.LayerBaseState, `[data-ec="picture-library"] [data-tag-tone="1"]`, css.CustomProp("--part", "var(--ec-cobalt)")),
+	css.Global(css.LayerBaseState, `[data-ec="picture-library"] [data-tag-tone="2"]`, css.CustomProp("--part", "var(--fw-amber)")),
+	css.Global(css.LayerBaseState, `[data-ec="picture-library"] [data-tag-tone="3"]`, css.CustomProp("--part", "var(--ec-red)")),
+	css.Global(css.LayerBaseState, `[data-ec="picture-library"] button[data-tag-tone][aria-pressed="true"]`, css.Bg("color-mix(in srgb, var(--part, var(--ec-cobalt)) 24%, var(--fw-surface-elev))"), css.BorderColor("var(--part, var(--ec-cobalt))"), css.Color("var(--fw-fg)"), css.FontSemibold()),
+	css.Global(css.LayerBaseState, `[data-ec="picture-library"] nav[aria-label="Pictures pagination"] button[aria-current="page"]`, css.Bg("var(--ec-cobalt)"), css.Color("var(--fw-bg)"), css.BorderColor("var(--ec-cobalt)"), css.FontSemibold()),
+	css.Global(css.LayerBaseState, `[data-ec="picture-library"] [data-ec="pic-card"]:hover`, css.BorderColor("color-mix(in srgb, var(--ec-cobalt) 55%, var(--fw-border-strong))")),
+	css.Global(css.LayerBaseState, `[data-ec="picture-library"] [data-ec="pic-card"][data-cover="true"]`, css.BorderColor("var(--fw-emerald)")),
+	css.Global(css.LayerBaseState, `[data-ec="picture-library"] [data-ec="pic-card"][data-picked="true"]`, css.BorderColor("var(--ec-cobalt)")),
+	css.Global(css.LayerBaseState, `[data-ec="picture-library"] [data-ec="pic-card"] [data-ec="pic-acts"] button[aria-pressed="true"]`, css.Bg("color-mix(in srgb, var(--ec-cobalt) 18%, var(--fw-surface-elev))"), css.Color("var(--fw-fg)")),
 }
 
 // adminSplashBar is the site's 4-part concert accent rule for admin surfaces.
@@ -217,18 +228,38 @@ var (
 	previewPane  = sheet("container-type: inline-size; position: sticky; top: 5.5rem; max-block-size: calc(100vh - 7rem); overflow: auto; padding: var(--fw-space-md) var(--fw-space-lg); background: var(--fw-surface); border: var(--fw-border-width) solid var(--fw-border); border-radius: var(--fw-radius-md)", "position: static; max-block-size: none")
 	paneTitle    = sheet("margin: 0; font-weight: 600; font-size: var(--fw-text-lg)")
 	bodyField    = sheet(`font-family: ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace; font-size: 0.95rem; line-height: 1.6`)
-	picturesBox  = sheet("display: grid; gap: var(--fw-space-md); padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width) solid var(--fw-border-strong)")
-	pictureGrid  = sheet("display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: var(--fw-space-md)")
-	pictureCard  = sheet("margin: 0; display: grid; gap: var(--fw-space-xs); align-content: start")
-	pictureThumb = sheet("display: block; inline-size: 100%; block-size: auto; aspect-ratio: 4 / 3; object-fit: cover; border-radius: var(--fw-radius-sm); border: var(--fw-border-width) solid var(--fw-border-strong); background: var(--fw-surface-alt)")
-	blockBar     = sheet("display: flex; flex-wrap: wrap; gap: var(--fw-space-xs)")
-	videoList    = sheet("display: grid; gap: var(--fw-space-sm)")
-	videoRows    = sheet("display: grid; gap: var(--fw-space-sm); margin: 0; padding: 0; list-style: none")
-	videoRow     = sheet("display: grid; grid-template-columns: 8rem minmax(0, 1fr) auto; align-items: center; gap: var(--fw-space-md)", "grid-template-columns: 6rem minmax(0, 1fr)")
-	videoThumb   = sheet("display: block; inline-size: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: var(--fw-radius-sm); background: black")
-	pictureActs  = sheet("display: flex; flex-wrap: wrap; gap: var(--fw-space-xs)")
-	galleryBar   = sheet("display: flex; flex-wrap: wrap; align-items: center; gap: var(--fw-space-sm)")
-	dangerZone   = sheet("display: grid; gap: var(--fw-space-sm); justify-items: start; padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width) solid var(--fw-border-strong)")
+	picturesBox   = typedSheet(css.DisplayGrid(), css.Gap(css.Length("var(--fw-space-md)")), css.Decls("padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width) solid var(--fw-border-strong); background: " + adminSplashBar))
+	picHeaderRow  = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.ItemsCenter(), css.JustifyBetween(), css.Gap(css.Length("var(--fw-space-xs) var(--fw-space-md)")))
+	picToolbar    = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.ItemsEnd(), css.Gap(css.Length("var(--fw-space-sm) var(--fw-space-md)")), css.Decls("min-inline-size: 0"))
+	picSearchBox  = typedSheet(css.Decls("flex: 1 1 var(--fw-size-col-form); min-inline-size: var(--fw-size-col-card)"))
+	picSizeBox    = typedSheet(css.Decls("flex: 0 0 var(--fw-size-col-cell)"))
+	picTagBar     = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.ItemsCenter(), css.Gap(css.Length("var(--fw-space-xs)")), css.Decls("min-inline-size: 0"))
+	picTagFilter  = typedSheet(css.DisplayInlineFlex(), css.ItemsCenter(), css.Gap(css.Length("var(--fw-space-2xs)")), css.PaddingX(css.Length("var(--fw-space-sm)")), css.PaddingY(css.Length("var(--fw-space-2xs)")), css.Border("var(--fw-border-width) solid color-mix(in srgb, var(--part, var(--ec-cobalt)) 36%, var(--fw-border))"), css.Radius(css.Length("var(--fw-radius-full)")), css.Bg("color-mix(in srgb, var(--part, var(--ec-cobalt)) 10%, var(--fw-surface))"), css.Color("color-mix(in srgb, var(--part, var(--ec-cobalt)) 82%, var(--fw-fg))"), css.FontSize(css.Length("var(--fw-text-xs)")), css.LineHeight("var(--fw-leading-tight)"), css.CursorPointer(), css.Transition("background-color var(--fw-duration-fast) var(--fw-ease-out), border-color var(--fw-duration-fast) var(--fw-ease-out)"), css.Hover(css.Bg("color-mix(in srgb, var(--part, var(--ec-cobalt)) 18%, var(--fw-surface-elev))")), ds.FocusRing)
+	picTagCount   = typedSheet(css.Opacity(0.75), css.Decls("font-variant-numeric: tabular-nums"))
+	picGrid       = typedSheet(css.DisplayGrid(), css.Gap(css.Length("var(--fw-space-md)")), css.Decls("grid-template-columns: repeat(auto-fill, minmax(15.5rem, 1fr))"))
+	picCard       = typedSheet(css.Margin(css.Length("0")), css.DisplayGrid(), css.Overflow("hidden"), css.Bg("var(--fw-surface)"), css.Border("var(--fw-border-width) solid var(--fw-border)"), css.Radius(css.Length("var(--fw-radius-md)")), css.Transition("border-color var(--fw-duration-fast) var(--fw-ease-out)"), css.Decls("align-content: start; grid-template-rows: auto 1fr"))
+	picThumbWrap  = typedSheet(css.Position("relative"), css.Overflow("hidden"), css.Bg("var(--fw-surface-alt)"))
+	picThumbLink  = typedSheet(css.DisplayBlock(), css.WidthFull(), css.Radius(css.Length("0")), css.Decls("cursor: zoom-in"), ds.FocusRing)
+	picThumb      = typedSheet(css.DisplayBlock(), css.WidthFull(), css.Decls("block-size: auto; aspect-ratio: 16 / 10; object-fit: cover"))
+	picCorner     = typedSheet(css.Position("absolute"), css.DisplayInlineFlex(), css.ItemsCenter(), css.Gap(css.Length("var(--fw-space-2xs)")), css.PaddingX(css.Length("var(--fw-space-xs)")), css.PaddingY(css.Length("calc(var(--fw-space-2xs) * 0.5)")), css.Radius(css.Length("var(--fw-radius-sm)")), css.FontSize(css.Length("var(--fw-text-xs)")), css.FontSemibold(), css.Decls("inset-block-start: var(--fw-space-xs); inset-inline-start: var(--fw-space-xs); pointer-events: none; background: color-mix(in srgb, var(--fw-emerald) 90%, var(--fw-bg)); color: var(--fw-bg)"))
+	picPickBadge  = typedSheet(css.Position("absolute"), css.DisplayInlineFlex(), css.ItemsCenter(), css.PaddingX(css.Length("var(--fw-space-xs)")), css.PaddingY(css.Length("calc(var(--fw-space-2xs) * 0.5)")), css.Radius(css.Length("var(--fw-radius-sm)")), css.FontSize(css.Length("var(--fw-text-xs)")), css.FontSemibold(), css.Decls("inset-block-start: var(--fw-space-xs); inset-inline-end: var(--fw-space-xs); pointer-events: none; background: var(--ec-cobalt); color: var(--fw-bg); font-variant-numeric: tabular-nums"))
+	picCardBody   = typedSheet(css.DisplayGrid(), css.Gap(css.Length("var(--fw-space-xs)")), css.Padding(css.Length("var(--fw-space-sm)")), css.Decls("align-content: space-between; min-inline-size: 0"))
+	picCardHead   = typedSheet(css.DisplayFlex(), css.ItemsCenter(), css.JustifyBetween(), css.Gap(css.Length("var(--fw-space-xs)")), css.Decls("min-inline-size: 0"))
+	picCardName   = typedSheet(css.Margin(css.Length("0")), css.FontSize(css.Length("var(--fw-text-sm)")), css.FontMedium(), css.Color("var(--fw-fg)"), css.Overflow("hidden"), css.WhiteSpace("nowrap"), css.Decls("text-overflow: ellipsis; min-inline-size: 0"))
+	picCardDims   = typedSheet(css.FontSize(css.Length("var(--fw-text-xs)")), css.Color("var(--fw-fg-soft)"), css.WhiteSpace("nowrap"), css.Decls("flex: none; font-variant-numeric: tabular-nums"))
+	picCardTags   = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.Gap(css.Length("var(--fw-space-2xs)")))
+	picTagChipBtn = typedSheet(css.DisplayInlineFlex(), css.ItemsCenter(), css.PaddingX(css.Length("var(--fw-space-xs)")), css.PaddingY(css.Length("calc(var(--fw-space-2xs) * 0.5)")), css.Border("var(--fw-border-width) solid color-mix(in srgb, var(--part, var(--ec-cobalt)) 38%, var(--fw-border))"), css.Radius(css.Length("var(--fw-radius-sm)")), css.Bg("color-mix(in srgb, var(--part, var(--ec-cobalt)) 14%, transparent)"), css.FontSize(css.Length("var(--fw-text-xs)")), css.LineHeight("var(--fw-leading-tight)"), css.Color("color-mix(in srgb, var(--part, var(--ec-cobalt)) 78%, var(--fw-fg))"), css.WhiteSpace("nowrap"), css.CursorPointer(), ds.FocusRing)
+	picCardActs   = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.Gap(css.Length("var(--fw-space-2xs)")), css.Decls("padding-block-start: var(--fw-space-2xs); border-block-start: var(--fw-border-width) solid var(--fw-border)"))
+	picMetaForm   = typedSheet(css.DisplayGrid(), css.Gap(css.Length("var(--fw-space-xs)")), css.Padding(css.Length("var(--fw-space-sm)")), css.Bg("var(--fw-surface-alt)"), css.Radius(css.Length("var(--fw-radius-sm)")), css.Border("var(--fw-border-width) solid var(--fw-border)"))
+	picMetaBtns   = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.ItemsCenter(), css.Gap(css.Length("var(--fw-space-xs)")))
+	blockBar      = sheet("display: flex; flex-wrap: wrap; gap: var(--fw-space-xs)")
+	videoList     = sheet("display: grid; gap: var(--fw-space-sm)")
+	videoRows     = sheet("display: grid; gap: var(--fw-space-sm); margin: 0; padding: 0; list-style: none")
+	videoRow      = sheet("display: grid; grid-template-columns: 8rem minmax(0, 1fr) auto; align-items: center; gap: var(--fw-space-md)", "grid-template-columns: 6rem minmax(0, 1fr)")
+	videoThumb    = sheet("display: block; inline-size: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: var(--fw-radius-sm); background: black")
+	galleryBar    = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.ItemsCenter(), css.JustifyBetween(), css.Gap(css.Length("var(--fw-space-xs) var(--fw-space-md)")), css.PaddingX(css.Length("var(--fw-space-sm)")), css.PaddingY(css.Length("var(--fw-space-xs)")), css.Bg("var(--fw-surface)"), css.Border("var(--fw-border-width) solid var(--fw-border)"), css.Radius(css.Length("var(--fw-radius-md)")))
+	galleryBarAct = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.ItemsCenter(), css.Gap(css.Length("var(--fw-space-xs)")))
+	dangerZone    = sheet("display: grid; gap: var(--fw-space-sm); justify-items: start; padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width) solid var(--fw-border-strong)")
 )
 
 // Pictures in a post. A figure keeps the text's measure; a banner spans the

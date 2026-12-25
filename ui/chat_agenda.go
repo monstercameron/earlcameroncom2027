@@ -97,7 +97,7 @@ func (c *chatState) agendaDays(a cards.Agenda, all bool) h.Node {
 func (c *chatState) meeting(e cards.Meeting) h.Node {
 	title := h.Node(h.Strong(h.T(e.Title)))
 	out := func(to string, body h.Item) h.Node {
-		return h.A(h.Href(to), h.Attr("target", "_blank"), h.Attr("rel", "noopener noreferrer"), body)
+		return h.A(h.Href(safeLinkURL(to)), h.Attr("target", "_blank"), h.Attr("rel", "noopener noreferrer"), body)
 	}
 	if e.Link != "" {
 		title = out(e.Link, title)
@@ -351,7 +351,7 @@ func (c *chatState) papers(ctx context.Context) h.Node {
 			rows := []h.Item{chatRows2.Sheet()}
 			for _, p := range got.Peek() {
 				state := map[string]string{"in_progress": "Being read", "failed": "It couldn't be read. " + p.Why}[p.State]
-				rows = append(rows, h.Li(chatFact.Sheet(), h.Span(h.A(h.Href(p.URL), h.Attr("target", "_blank"), h.T(p.Name)), h.WhenItem(state != "", h.Span(meta.Sheet(), h.Br(), h.T(state)))),
+				rows = append(rows, h.Li(chatFact.Sheet(), h.Span(h.A(h.Href(safeLinkURL(p.URL)), h.Attr("target", "_blank"), h.Attr("rel", "noopener noreferrer"), h.T(p.Name)), h.WhenItem(state != "", h.Span(meta.Sheet(), h.Br(), h.T(state)))),
 					kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Take out"), Variant: kit.Ghost, Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Take out " + p.Name)}, OnClick: func() { fix(ChatPaperFix{Drop: p.ID}, p.Name+" is out of the library. The file is still here.") }})))
 			}
 			if len(rows) == 1 {

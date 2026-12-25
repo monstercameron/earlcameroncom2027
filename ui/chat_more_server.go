@@ -458,9 +458,20 @@ func withShared(ctx context.Context, s *chat.Store) error {
 // sent yet, and opens the chat page on it. A page elsewhere can't do this:
 // the session cookie isn't sent along with its forms.
 func takeShared(w http.ResponseWriter, r *http.Request) {
-	if s := r.Header.Get("Sec-Fetch-Site"); r.Method != http.MethodPost || s == "cross-site" || s == "same-site" {
+	if r.Method != http.MethodPost {
 		http.Error(w, "Not allowed", http.StatusForbidden)
 		return
+	}
+	if s := r.Header.Get("Sec-Fetch-Site"); s == "cross-site" || s == "same-site" {
+		http.Error(w, "Not allowed", http.StatusForbidden)
+		return
+	} else if s == "" {
+		if o := r.Header.Get("Origin"); o != "" {
+			if u, err := url.Parse(o); err != nil || !strings.EqualFold(u.Host, r.Host) {
+				http.Error(w, "Not allowed", http.StatusForbidden)
+				return
+			}
+		}
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4*chat.MaxFile)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {

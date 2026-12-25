@@ -406,7 +406,7 @@ func (nodes) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
 		}
 		if s := n.(*citeNode).src; in {
 			fmt.Fprintf(w, `<a data-md="cite" href="%s" target="_blank" rel="noopener noreferrer" data-n="%d" data-title="%s" data-text="%s" data-date="%s">%s</a>`,
-				stdhtml.EscapeString(safeURL(s.URL)), s.N, stdhtml.EscapeString(s.Title), stdhtml.EscapeString(cmp.Or(s.Quote, s.Snippet)), stdhtml.EscapeString(s.Date), stdhtml.EscapeString(s.Site()))
+				stdhtml.EscapeString(SafeURL(s.URL)), s.N, stdhtml.EscapeString(s.Title), stdhtml.EscapeString(cmp.Or(s.Quote, s.Snippet)), stdhtml.EscapeString(s.Date), stdhtml.EscapeString(s.Site()))
 		}
 		return ast.WalkSkipChildren, nil
 	})
@@ -455,14 +455,14 @@ func (nodes) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
 			src, alt := stdhtml.EscapeString(dst), stdhtml.EscapeString(alt)
 			img := fmt.Sprintf(`<img src="%s" alt="%s" loading="lazy" decoding="async" />`, src, alt)
 			if !inLink(n) {
-				img = fmt.Sprintf(PicOpen+` data-src="%s" data-alt="%s" href="%s" target="_blank">%s</a>`, src, alt, src, img)
+				img = fmt.Sprintf(PicOpen+` data-src="%s" data-alt="%s" href="%s" target="_blank" rel="noopener noreferrer">%s</a>`, src, alt, src, img)
 			}
 			_, _ = w.WriteString(img)
 		} else {
 			if alt == "" {
 				alt = "picture"
 			}
-			fmt.Fprintf(w, `<a href="%s" target="_blank" rel="noopener noreferrer">%s</a>`, stdhtml.EscapeString(safeURL(dst)), stdhtml.EscapeString(alt))
+			fmt.Fprintf(w, `<a href="%s" target="_blank" rel="noopener noreferrer">%s</a>`, stdhtml.EscapeString(SafeURL(dst)), stdhtml.EscapeString(alt))
 		}
 		return ast.WalkSkipChildren, nil
 	})
@@ -471,7 +471,7 @@ func (nodes) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
 			_, _ = w.WriteString("</a>")
 			return ast.WalkContinue, nil
 		}
-		fmt.Fprintf(w, `<a href="%s" target="_blank" rel="noopener noreferrer">`, stdhtml.EscapeString(safeURL(string(n.(*ast.Link).Destination))))
+		fmt.Fprintf(w, `<a href="%s" target="_blank" rel="noopener noreferrer">`, stdhtml.EscapeString(SafeURL(string(n.(*ast.Link).Destination))))
 		return ast.WalkContinue, nil
 	})
 	r.Register(ast.KindAutoLink, func(w util.BufWriter, src []byte, n ast.Node, in bool) (ast.WalkStatus, error) {
@@ -480,7 +480,7 @@ func (nodes) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
 			if v.AutoLinkType == ast.AutoLinkEmail && !strings.HasPrefix(u, "mailto:") {
 				u = "mailto:" + u
 			}
-			fmt.Fprintf(w, `<a href="%s" target="_blank" rel="noopener noreferrer">%s</a>`, stdhtml.EscapeString(safeURL(u)), stdhtml.EscapeString(string(v.Label(src))))
+			fmt.Fprintf(w, `<a href="%s" target="_blank" rel="noopener noreferrer">%s</a>`, stdhtml.EscapeString(SafeURL(u)), stdhtml.EscapeString(string(v.Label(src))))
 		}
 		return ast.WalkSkipChildren, nil
 	})
@@ -494,18 +494,27 @@ func (nodes) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
 	})
 }
 
-// safeURL keeps web, mail and in-app addresses and drops the rest.
-func safeURL(s string) string {
-	u, err := url.Parse(strings.TrimSpace(s))
+// SafeURL keeps web, mail, phone and in-app addresses and drops the rest.
+func SafeURL(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n\x00") {
+		return "#"
+	}
+	u, err := url.Parse(trimmed)
 	if err != nil {
 		return "#"
 	}
 	switch strings.ToLower(u.Scheme) {
-	case "http", "https", "mailto", "tel":
+	case "http", "https":
+		if u.Host == "" {
+			return "#"
+		}
+		return u.String()
+	case "mailto", "tel":
 		return u.String()
 	case "":
-		if strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "//") || strings.HasPrefix(s, "#") {
-			return s
+		if strings.HasPrefix(trimmed, "#") || (strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, "//") && !strings.HasPrefix(trimmed, "/\\")) {
+			return trimmed
 		}
 	}
 	return "#"

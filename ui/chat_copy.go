@@ -68,7 +68,7 @@ func copyHTML(v chat.Copied, base, live string) string {
 		if len(t.Sources) > 0 {
 			b.WriteString(`<ol data-sources>`)
 			for _, s := range t.Sources {
-				b.WriteString(`<li value="` + strconv.Itoa(s.N) + `"><a href="` + esc(s.URL) + `" rel="noopener noreferrer">` + esc(s.Title) + `</a> ` + esc(s.Site()) + `</li>`)
+				b.WriteString(`<li value="` + strconv.Itoa(s.N) + `"><a href="` + esc(chat.SafeURL(s.URL)) + `" target="_blank" rel="noopener noreferrer">` + esc(s.Title) + `</a> ` + esc(s.Site()) + `</li>`)
 			}
 			b.WriteString(`</ol>`)
 		}

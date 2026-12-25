@@ -23,7 +23,9 @@ import (
 // serveHook runs a task whose web address was called. Who calls it learns
 // only that it worked.
 func serveHook(w http.ResponseWriter, r *http.Request, token string) {
-	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Robots-Tag", "noindex")
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	say := func(status int, s string) { w.WriteHeader(status); _, _ = io.WriteString(w, s+"\n") }
@@ -280,6 +282,11 @@ code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.84em}figure{ma
 // scripts, out of search engines. Links made before canvases had their own
 // addresses can also hold a document or, at /share/<token>/page, a web page.
 func serveShare(w http.ResponseWriter, r *http.Request, token string) {
+	h := w.Header()
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Robots-Tag", "noindex, nofollow")
+	h.Set("Cache-Control", "private, no-store")
+	h.Set("Referrer-Policy", "no-referrer")
 	token, page, _ := strings.Cut(token, "/")
 	if chatBackend == nil || token == "" {
 		http.NotFound(w, r)
@@ -290,11 +297,6 @@ func serveShare(w http.ResponseWriter, r *http.Request, token string) {
 		http.NotFound(w, r)
 		return
 	}
-	h := w.Header()
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("X-Robots-Tag", "noindex, nofollow")
-	h.Set("Cache-Control", "private, no-store")
-	h.Set("Referrer-Policy", "no-referrer")
 	if s.Kind == "copy" {
 		serveCopy(w, r, s, page)
 		return

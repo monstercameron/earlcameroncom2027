@@ -26,12 +26,13 @@ func secret(name string, logger *slog.Logger) string {
 // openChat connects the private chat page to Earl's own model. It needs
 // GLIMMER_URL (the gateway, http://host:port) and the key, from
 // GLIMMER_KEY_FILE or GLIMMER_KEY; the key never leaves the server. With
-// BRAVE_API_KEY it can also search the web, and with SPEECH_URL and
-// SPEECH_KEY (or SPEECH_KEY_FILE) it speaks and listens itself. RAG_URL and
-// RAG_KEY (or RAG_KEY_FILE) are the store of documents it can search. Without
-// GLIMMER_URL the page says chat isn't set up and everything else works as before.
+// BRAVE_API_KEY (or BRAVE_API_KEY_FILE) it can also search the web, and with
+// SPEECH_URL and SPEECH_KEY (or SPEECH_KEY_FILE) it speaks and listens itself.
+// RAG_URL and RAG_KEY (or RAG_KEY_FILE) are the store of documents it can
+// search. Without GLIMMER_URL the page says chat isn't set up and everything
+// else works as before.
 func openChat(ctx context.Context, dir string, logger *slog.Logger) (func(), error) {
-	base, key := os.Getenv("GLIMMER_URL"), secret("GLIMMER_KEY", logger)
+	base, key := strings.TrimSpace(os.Getenv("GLIMMER_URL")), secret("GLIMMER_KEY", logger)
 	if base == "" || key == "" {
 		logger.Info("chat off: GLIMMER_URL and GLIMMER_KEY_FILE aren't set")
 		return func() {}, nil
@@ -40,15 +41,15 @@ func openChat(ctx context.Context, dir string, logger *slog.Logger) (func(), err
 	if err != nil {
 		return nil, err
 	}
-	c, err := chat.New(ctx, s, chat.NewGlimmer(base, key, env("GLIMMER_MODEL", "muse-glimmer-1.5")), chat.NewWeb(os.Getenv("BRAVE_API_KEY")), logger)
+	c, err := chat.New(ctx, s, chat.NewGlimmer(base, key, env("GLIMMER_MODEL", "muse-glimmer-1.5")), chat.NewWeb(secret("BRAVE_API_KEY", logger)), logger)
 	if err != nil {
 		s.Close()
 		return nil, err
 	}
-	if base, key := os.Getenv("SPEECH_URL"), secret("SPEECH_KEY", logger); base != "" && key != "" {
+	if base, key := strings.TrimSpace(os.Getenv("SPEECH_URL")), secret("SPEECH_KEY", logger); base != "" && key != "" {
 		c.UseSpeech(chat.NewSpeech(base, key, logger))
 	}
-	if base, key := os.Getenv("RAG_URL"), secret("RAG_KEY", logger); base != "" && key != "" {
+	if base, key := strings.TrimSpace(os.Getenv("RAG_URL")), secret("RAG_KEY", logger); base != "" && key != "" {
 		c.Library = chat.NewLibrary(base, key, logger)
 	}
 	if base := os.Getenv("GOOGLE_STANDIN"); base != "" { // for tests: never Google itself

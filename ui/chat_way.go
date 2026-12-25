@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -17,6 +18,34 @@ import (
 
 // How a message is to be answered, and what can be done about a reply while
 // it is being written.
+
+// safeLinkURL keeps http, https, mailto, tel and same-origin relative URLs,
+// rejecting dangerous schemes (javascript:, data:, vbscript:) and
+// protocol-relative or backslash-normalized redirects (//, /\).
+func safeLinkURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.ContainsAny(s, "\r\n\x00") {
+		return "#"
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return "#"
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+		if u.Host == "" {
+			return "#"
+		}
+		return u.String()
+	case "mailto", "tel":
+		return u.String()
+	case "":
+		if strings.HasPrefix(s, "#") || (strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "//") && !strings.HasPrefix(s, "/\\")) {
+			return s
+		}
+	}
+	return "#"
+}
 
 // way is what is set for the next message.
 func (c *chatState) way() ChatWay {

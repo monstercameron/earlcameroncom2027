@@ -29,10 +29,11 @@ import (
 // audio API. The key stays here; browsers send and get sound through this
 // server. Nothing that is said is logged or kept.
 type Speech struct {
-	Base string // http://host:port, without /v1
-	Key  string
-	Log  *slog.Logger
-	HTTP *http.Client
+	Base       string // http://host:port, without /v1
+	Key        string
+	Log        *slog.Logger
+	HTTP       *http.Client
+	RetryDelay time.Duration // backoff for transient transport retries; defaults to 400ms
 
 	mu     sync.Mutex
 	state  SpeechState
@@ -102,6 +103,13 @@ func (c *Chat) UseSpeech(s *Speech) {
 			}
 		}
 	}()
+}
+
+func (s *Speech) retryDelay() time.Duration {
+	if s.RetryDelay > 0 {
+		return s.RetryDelay
+	}
+	return 400 * time.Millisecond
 }
 
 func (s *Speech) request(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
@@ -297,14 +305,29 @@ func (s *Speech) Say(ctx context.Context, text, voice, style string) (io.ReadClo
 		in["instructions"] = clip(style, 900)
 	}
 	body, _ := json.Marshal(in)
+	baseDelay := s.retryDelay()
+	waits := [...]time.Duration{baseDelay, baseDelay * 3}
+	netTries := 0
 	for try := 0; ; try++ {
 		r, err := s.request(ctx, http.MethodPost, "speech", bytes.NewReader(body))
 		if err != nil {
-			return nil, 0, err
+			s.Log.Warn("speech server", "err", err)
+			return nil, 0, ErrNoSpeech
 		}
 		r.Header.Set("Content-Type", "application/json")
 		res, err := s.HTTP.Do(r)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, 0, ctx.Err()
+			}
+			if netTries < len(waits) {
+				s.HTTP.CloseIdleConnections()
+				if err := waitCtx(ctx, waits[netTries]); err != nil {
+					return nil, 0, err
+				}
+				netTries++
+				continue
+			}
 			s.down(err)
 			return nil, 0, ErrNoSpeech
 		}
@@ -336,7 +359,12 @@ func (s *Speech) voice() string {
 // again says whether a request that was refused is worth another try, and
 // when.
 func again(res *http.Response, try int) (time.Duration, bool) {
-	if res.StatusCode != http.StatusTooManyRequests && res.StatusCode != http.StatusServiceUnavailable || try > 2 {
+	switch res.StatusCode {
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+	default:
+		return 0, false
+	}
+	if try > 2 {
 		return 0, false
 	}
 	n, err := strconv.Atoi(res.Header.Get("Retry-After"))
@@ -379,14 +407,29 @@ func (s *Speech) Write(ctx context.Context, wav []byte) ([]Phrase, error) {
 	f, _ := m.CreateFormFile("file", "sound.wav")
 	_, _ = f.Write(wav)
 	_ = m.Close()
+	baseDelay := s.retryDelay()
+	waits := [...]time.Duration{baseDelay, baseDelay * 3}
+	netTries := 0
 	for try := 0; ; try++ {
 		r, err := s.request(ctx, http.MethodPost, "transcriptions", bytes.NewReader(b.Bytes()))
 		if err != nil {
-			return nil, err
+			s.Log.Warn("speech server", "err", err)
+			return nil, ErrNoSpeech
 		}
 		r.Header.Set("Content-Type", m.FormDataContentType())
 		res, err := s.HTTP.Do(r)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if netTries < len(waits) {
+				s.HTTP.CloseIdleConnections()
+				if err := waitCtx(ctx, waits[netTries]); err != nil {
+					return nil, err
+				}
+				netTries++
+				continue
+			}
 			s.down(err)
 			return nil, ErrNoSpeech
 		}
@@ -655,10 +698,16 @@ func (e *earing) run(ctx context.Context) {
 			if err == nil || errors.Is(err, errGoOn) {
 				err = ErrNoSpeech
 			}
+			if errors.Is(err, ErrNoSpeech) {
+				e.s.down(err)
+			}
 			e.change(func() { e.problem = strings.TrimPrefix(err.Error(), "chat: ") + "." })
 			return
 		}
 		e.change(e.keepNow) // what was being said when it closed
+		if err := waitCtx(ctx, e.s.retryDelay()*time.Duration(bad)); err != nil {
+			return
+		}
 	}
 }
 
@@ -680,10 +729,16 @@ func (e *earing) listen(ctx context.Context) (done bool, err error) {
 	if err != nil {
 		if res != nil && res.StatusCode >= 400 {
 			if _, ok := again(res, 0); ok {
-				time.Sleep(time.Second)
+				if err := waitCtx(ctx, time.Second); err != nil {
+					return false, err
+				}
 				return false, errGoOn
 			}
 			return false, e.s.problem(res)
+		}
+		if ctx.Err() == nil {
+			e.s.HTTP.CloseIdleConnections()
+			return false, errGoOn
 		}
 		e.s.down(err)
 		return false, ErrNoSpeech

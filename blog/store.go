@@ -131,6 +131,47 @@ func (s *Store) migrate(ctx context.Context) error {
 			return err
 		}
 	}
+	return s.ensureImageColumns(ctx)
+}
+
+// ensureImageColumns idempotently adds metadata columns to the images table
+// for databases created before image labeling and tagging existed.
+func (s *Store) ensureImageColumns(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(images)`)
+	if err != nil {
+		return err
+	}
+	var hasLabel, hasTags bool
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, ctype string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		switch name {
+		case "label":
+			hasLabel = true
+		case "tags":
+			hasTags = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if !hasLabel {
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE images ADD COLUMN label TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if !hasTags {
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE images ADD COLUMN tags TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

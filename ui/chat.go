@@ -89,6 +89,7 @@ type chatState struct {
 	temp        *rx.Signal[bool] // the chat isn't kept
 	hear        func(bool)       // follow events, or not
 	unwatch     func()           // lets go of the reply being followed
+	watchWake   chan struct{}    // nudges a reconnecting watch() when the browser comes online
 	timers      map[string]int
 	long        map[string]string    // pasted texts that became files, by file
 	drafting    *rx.Signal[drafting] // the canvas a reply is writing
@@ -186,7 +187,7 @@ func chatPage(ctx context.Context, rc *router.Context, mode *widgets.ModeToggle,
 		ctx: ctx, rc: rc, bell: rx.NewEqual([]ChatEvent{}, never), items: rx.NewEqual([]ChatItem{}, never), shelf: rx.NewEqual(ChatLibrary{}, never), query: rx.New(rc.PeekQuery("q")),
 		conv: "\x00", title: rx.New(""), turns: rx.NewEqual([]ChatTurn{}, never), live: rx.New(false), steps: rx.NewEqual([]ChatStep{}, never),
 		docs: rx.NewEqual([]ChatDocRef{}, never), editing: rx.New(""),
-		draft: rx.New(""), files: rx.NewEqual([]ChatFile{}, never), upload: rx.New(0), quote: rx.New(""), sideTick: rx.New(0), by: rx.New(ChatSide{}), picked: rx.New(""), queued: rx.NewEqual([]ChatWaiting{}, never), temp: rx.New(false), timers: map[string]int{}, hear: func(bool) {}, unwatch: func() {}, long: map[string]string{}, drafting: rx.New(drafting{}),
+		draft: rx.New(""), files: rx.NewEqual([]ChatFile{}, never), upload: rx.New(0), quote: rx.New(""), sideTick: rx.New(0), by: rx.New(ChatSide{}), picked: rx.New(""), queued: rx.NewEqual([]ChatWaiting{}, never), temp: rx.New(false), timers: map[string]int{}, hear: func(bool) {}, unwatch: func() {}, watchWake: make(chan struct{}, 1), long: map[string]string{}, drafting: rx.New(drafting{}),
 		research: rx.New(false), work: rx.New(false), sites: rx.New(""), hearing: rx.New(false), held: rx.New(false), reading: rx.New(""), loud: aloudReply{on: rx.New(false)}, effort: rx.New("medium"), style: rx.New(""), skill: rx.New(rc.PeekQuery("skill")),
 		off: rx.NewEqual([]string{}, never), problem: rx.New(""), notice: rx.New(""), unsaved: rx.New(0), drawer: rx.New(false), follow: true,
 		scroll: &h.ElRef{}, box: &h.ElRef{}, findBox: &h.ElRef{}, hideBtn: &h.ElRef{}, showBtn: &h.ElRef{},
@@ -805,19 +806,57 @@ func (c *chatState) watch() {
 		if ctx.Err() != nil || !here() {
 			return
 		}
-		app.Go(c.ctx, func(ctx context.Context) {
-			time.Sleep(time.Second)
-			th, err := ChatOpen.Call(ctx, conv)
-			if !here() {
+		const (
+			reconnFirst = time.Second
+			reconnMax   = 15 * time.Second
+			banner      = "Connection dropped — reconnecting…"
+		)
+		app.Go(ctx, func(ctx context.Context) {
+			wait, shown := reconnFirst, false
+			defer func() {
+				if shown && here() && c.ctx.Err() == nil && c.problem.Peek() == banner {
+					c.problem.Set("")
+				}
+			}()
+			for {
+				timer := time.NewTimer(wait)
+				select {
+				case <-timer.C:
+				case <-c.watchWake:
+					timer.Stop()
+					wait = reconnFirst
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				}
+				if finished || ctx.Err() != nil || !here() {
+					return
+				}
+				th, err := ChatOpen.Call(ctx, conv)
+				if finished || ctx.Err() != nil || !here() {
+					return
+				}
+				if err != nil {
+					if statusOf(err) == 401 {
+						c.fail(err)
+						return
+					}
+					if !shown {
+						c.problem.Set(banner)
+						shown = true
+					}
+					wait = min(wait*2, reconnMax)
+					continue
+				}
+				if c.problem.Peek() == banner {
+					c.problem.Set("")
+				}
+				shown = false
+				c.show(th)
+				if c.live.Peek() {
+					c.watch()
+				}
 				return
-			}
-			if err != nil {
-				c.problem.Set("The connection dropped. The reply is still being written; reload the page to see it.")
-				return
-			}
-			c.show(th)
-			if c.live.Peek() {
-				c.watch()
 			}
 		})
 	}))
