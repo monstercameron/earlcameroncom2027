@@ -101,4 +101,15 @@ func init() {
 		kf("glyph-search", "25%", "transform: translate(-1.5px, -1px)", "50%", "transform: translate(1px, -1.5px)", "75%", "transform: translate(1.5px, 1px)"),
 		play("search", `[data-p="lens"]`, "glyph-search", 1100, "var(--fw-ease-in-out)"),
 	)
+
+	register(def{name: "logout", cat: Navigation, mirror: true, special: "the arrow slides out through the doorway and settles", shapes: func() []h.Item {
+		return []h.Item{
+			p("M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4", part("door")),
+			g("arrow", p("M16 17l5-5-5-5"), p("M21 12H9")),
+		}
+	}})
+	addCSS(
+		kf("glyph-logout", "45%", "transform: translateX(3px)", "75%", "transform: translateX(-0.5px)"),
+		play("logout", `[data-p="arrow"]`, "glyph-logout", 600, "var(--fw-ease-out)"),
+	)
 }

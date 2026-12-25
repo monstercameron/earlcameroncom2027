@@ -74,4 +74,16 @@ func init() {
 		play("clock", `[data-p="minute"]`, "glyph-clock-min", 1200, "var(--fw-ease-in-out)"),
 		play("clock", `[data-p="hour"]`, "glyph-clock-hour", 1200, "var(--fw-ease-in-out)"),
 	)
+
+	register(def{name: "tag", cat: Files, special: "the tag swings slightly from its hole", shapes: func() []h.Item {
+		return []h.Item{g("tag",
+			p("M3.5 11.5V5a1.5 1.5 0 0 1 1.5-1.5h6.5L20.5 12.5l-8 8z"),
+			c(8, 8, 1.1, part("hole"), filled(), accent()),
+		)}
+	}})
+	addCSS(
+		origin("tag", `[data-p="tag"]`, 8, 8),
+		kf("glyph-tag", "30%", "transform: rotate(-10deg)", "65%", "transform: rotate(5deg)"),
+		play("tag", `[data-p="tag"]`, "glyph-tag", 680, "var(--fw-ease-in-out)"),
+	)
 }

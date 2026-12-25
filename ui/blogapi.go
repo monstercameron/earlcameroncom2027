@@ -89,6 +89,7 @@ type BlogTag struct {
 // BlogPost is one published post, rendered on the server.
 type BlogPost struct {
 	BlogCard
+	ID       int64         `json:"id,omitempty"`
 	Blocks   []BlogBlock   `json:"blocks"`
 	Updated  string        `json:"updated"`
 	Headings []BlogHeading `json:"headings,omitempty"`

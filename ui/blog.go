@@ -22,10 +22,11 @@ import (
 // blogRoutes registers the public pages in every language.
 func blogRoutes(mux *router.Mux) {
 	for _, l := range langs {
-		list := router.Loaded(loadList, func(ctx context.Context, rc *router.Context, d rx.Read[BlogList]) h.Node {
+		// detachLoad works around GoWebFrameWerks#273 on js/wasm.
+		list := router.Loaded(detachLoad(loadList), func(ctx context.Context, rc *router.Context, d rx.Read[BlogList]) h.Node {
 			return BlogListPage(withLang(ctx, l), rc, d)
 		})
-		post := router.Loaded(loadPost, func(ctx context.Context, rc *router.Context, d rx.Read[BlogPost]) h.Node {
+		post := router.Loaded(detachLoad(loadPost), func(ctx context.Context, rc *router.Context, d rx.Read[BlogPost]) h.Node {
 			return BlogPostPage(withLang(ctx, l), d)
 		})
 		// The list pages again on ?page=, without a remount.
@@ -102,11 +103,25 @@ func blogList(ctx context.Context, d BlogList) h.Node {
 		title = t(ctx, "blog.tagged", i18n.Str("tag", d.Tag))
 		claim = t(ctx, "blog.taggedN", i18n.Str("n", strconv.Itoa(d.Total)))
 	}
-	top := h.Header(heroWrap.Sheet(),
+	owner, onOwner := ownerRef()
+	top := h.Header(heroWrap.Sheet(), onOwner,
 		h.P(heroRole.Sheet(), enterRole.Sheet(), signature(ctx), h.Span(h.T(t(ctx, "blog.role")))),
 		h.H1(heroName.Sheet(), enterName.Sheet(), h.T(title)),
 		h.P(heroClaim.Sheet(), enterClaim.Sheet(), h.T(claim)),
-		h.P(meta.Sheet(), enterBody.Sheet(), h.A(feedLink.Sheet(), h.Href("/blog/feed.xml"), h.Attr("type", "application/atom+xml"), h.T(t(ctx, "blog.feed")))),
+		h.Div(blogMetaRow.Sheet(), enterBody.Sheet(),
+			h.Span(feedLinks.Sheet(),
+				h.Span(h.T(t(ctx, "blog.feed")+" ")),
+				h.A(feedLink.Sheet(), h.Href("/blog/feed.xml"), h.Attr("type", "application/atom+xml"), h.T("Atom")),
+				h.Span(h.Attr("aria-hidden", "true"), h.T("·")),
+				h.A(feedLink.Sheet(), h.Href("/blog/rss.xml"), h.Attr("type", "application/rss+xml"), h.T("RSS")),
+			),
+			h.WithContext(ctx, h.If(owner.Get, func(ctx context.Context) h.Node {
+				return h.Span(ownerBar.Sheet(), h.Attr("data-ec", "blog-edit"),
+					kit.Button(ctx, kit.ButtonOpts{Label: msg(ctx, "blog.newPost"), Href: "/admin/posts/new", Leading: cue("plus"), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeSm}}),
+					router.Link("/admin/posts", tagLink.Sheet(), h.T(t(ctx, "blog.manage"))),
+				)
+			})),
+		),
 	)
 	// With no tags yet there is no margin column.
 	body := []h.Item{blogWrap.Sheet(), enterBody.Sheet()}
@@ -204,10 +219,18 @@ func BlogPostPage(ctx context.Context, data rx.Read[BlogPost]) h.Node {
 }
 
 func postBody(ctx context.Context, p BlogPost) h.Node {
-	byline := []h.Item{postByline.Sheet(), timeEl(ctx, p.Date), h.Span(h.T(readingTime(ctx, p.Minutes)))}
+	owner, onOwner := ownerRef()
+	editHref := "/admin/posts"
+	if p.ID != 0 {
+		editHref = "/admin/posts/" + strconv.FormatInt(p.ID, 10)
+	}
+	byline := []h.Item{postByline.Sheet(), onOwner, timeEl(ctx, p.Date), h.Span(h.T(readingTime(ctx, p.Minutes)))}
 	if up := postDate(p.Updated); up.Sub(postDate(p.Date)) > 24*time.Hour {
 		byline = append(byline, h.Span(h.T(t(ctx, "blog.updated")+" "), timeEl(ctx, p.Updated)))
 	}
+	byline = append(byline, h.WithContext(ctx, h.If(owner.Get, func(ctx context.Context) h.Node {
+		return router.Link(editHref, editPostLink.Sheet(), h.Attr("data-ec", "post-edit"), h.T(t(ctx, "blog.editPost")))
+	})))
 	top := []h.Item{postHead.Sheet(),
 		h.P(heroRole.Sheet(), enterRole.Sheet(), signature(ctx), router.Link(href(ctx, "/blog"), backLink.Sheet(), h.T(t(ctx, "blog.role")))),
 		h.H1(postH1.Sheet(), enterName.Sheet(), h.ID("post-title"), h.Lang("en"), h.T(p.Title)),
@@ -311,16 +334,20 @@ func blogMeta(ctx context.Context, d BlogList) pageMeta {
 			"author":   obj{"@id": siteURL + "/#earl"},
 		},
 	}
-	m.Extra = append(m.Extra, feedMeta(ctx))
+	m.Extra = append(m.Extra, feedMeta(ctx)...)
 	if d.Tag != "" || d.Page > 1 {
 		m.Extra = append(m.Extra, head.Robots("noindex, follow"))
 	}
 	return m
 }
 
-// feedMeta lets a feed reader find the feed from any blog page.
-func feedMeta(ctx context.Context) h.Item {
-	return head.Link("alternate", "/blog/feed.xml", head.WithLinkType("application/atom+xml"), head.WithLinkTitle(t(ctx, "seo.blog.title")))
+// feedMeta lets a feed reader find the feeds from any blog page.
+func feedMeta(ctx context.Context) []h.Item {
+	title := t(ctx, "seo.blog.title")
+	return []h.Item{
+		head.Link("alternate", "/blog/feed.xml", head.WithLinkType("application/atom+xml"), head.WithLinkTitle(title+" (Atom)")),
+		head.Link("alternate", "/blog/rss.xml", head.WithLinkType("application/rss+xml"), head.WithLinkTitle(title+" (RSS)")),
+	}
 }
 
 func postMeta(ctx context.Context, p BlogPost) pageMeta {
@@ -350,7 +377,8 @@ func postMeta(ctx context.Context, p BlogPost) pageMeta {
 	if p.Cover != "" {
 		ld["image"] = siteURL + p.Cover
 	}
-	m.Extra = append(m.Extra, feedMeta(ctx),
+	m.Extra = append(m.Extra, feedMeta(ctx)...)
+	m.Extra = append(m.Extra,
 		head.Property("article:published_time", p.Date),
 		head.Property("article:modified_time", p.Updated))
 	for _, tag := range p.Tags {

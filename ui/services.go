@@ -36,7 +36,7 @@ func servicesHeader(ctx context.Context) h.Node {
 		h.P(heroBody.Sheet(), enterBody.Sheet(), h.T(t(ctx, "sv.body"))),
 		h.Div(enterActs.Sheet(), row(ctx,
 			func(ctx context.Context) h.Node {
-				return kit.Button(ctx, kit.ButtonOpts{Label: msg(ctx, "sv.start"), Href: href(ctx, "/services#brief"), Common: kit.Common{Size: kit.SizeLg, Attrs: []h.Item{ctaInk.Sheet()}}})
+				return kit.Button(ctx, kit.ButtonOpts{Label: msg(ctx, "sv.start"), Href: href(ctx, "/services#brief"), Leading: cue("edit"), Common: kit.Common{Size: kit.SizeLg, Attrs: []h.Item{ctaInk.Sheet()}}})
 			},
 			func(ctx context.Context) h.Node {
 				return kit.Button(ctx, kit.ButtonOpts{Label: msg(ctx, "cta.email"), Href: "mailto:" + email, Leading: cue("mail"), Variant: kit.Secondary, Size: kit.SizeLg})
@@ -61,7 +61,7 @@ func servicesWebsites(ctx context.Context) h.Node {
 			h.Section(sampleBox.Sheet(), h.Attr("aria-labelledby", "sample-title"),
 				h.H3(workName.Sheet(), h.ID("sample-title"), h.T(t(ctx, "sv.web.sample"))),
 				widgets.Descriptions(ctx, widgets.DescriptionsOpts{Items: facts, RowGap: &tight}),
-				kit.Link(ctx, kit.LinkOpts{Label: msg(ctx, "sv.web.code"), Href: repoURL, Target: sameTab(repoURL)}),
+				extTextLink(ctx, t(ctx, "sv.web.code"), repoURL, "link-ext-site-code"),
 			),
 		),
 	)
@@ -106,7 +106,9 @@ func proTool(ctx context.Context) h.Node {
 					func(ctx context.Context) h.Node {
 						return kit.Link(ctx, kit.LinkOpts{Label: msg(ctx, "enc.writeup"), Href: href(ctx, "/encores#"+repo)})
 					},
-					link(t(ctx, "onGitHub", i18n.Str("name", tool.Title())), tool.CodeURL()),
+					func(ctx context.Context) h.Node {
+						return extTextLink(ctx, t(ctx, "onGitHub", i18n.Str("name", tool.Title())), tool.CodeURL(), "link-ext-"+repo)
+					},
 				}})),
 		),
 	)
@@ -131,12 +133,19 @@ func servicesSoftware(ctx context.Context) h.Node {
 			// Its home-page picture is a wide strip; this one is cut for cards.
 			pic = []h.Item{h.Img(append([]h.Item{shot.Sheet(), frame.Sheet(), h.Alt(t(ctx, "shot.alt", i18n.Str("name", p.Name))), h.Attr("width", "1200"), h.Attr("height", "750"), h.Group(lazy()...)}, sized(p.Repo, cardSizes)...)...)}
 		}
+		desc := "shot-ext-" + strings.ToLower(p.Repo)
+		linkDesc := "link-ext-" + strings.ToLower(p.Repo)
+		shotItems := append([]h.Item{shotLink.Sheet(), shotExt.Sheet(), h.Attr("data-ec", "shot-ext"), h.Href(p.Href), h.Target("_blank"), h.Rel("noopener noreferrer"), h.Attr("aria-label", t(ctx, "open", i18n.Str("name", p.Name))), h.Aria("describedby", desc), skipTab}, pic...)
+		shotItems = append(shotItems,
+			h.Span(shotBadge.Sheet(), h.Attr("data-ec", "shot-badge"), h.Attr("aria-hidden", "true"), cue("external")(ctx)),
+			h.Span(ds.SrOnly, h.ID(desc), h.Attr("aria-hidden", "true"), h.T(t(ctx, "hero.shotExt"))),
+		)
 		cards = append(cards, h.Article(serviceCard.Sheet(), partVar[k.Colour].Sheet(),
 			h.H3(workName.Sheet(), h.T(t(ctx, k.Key))),
 			h.P(featureText.Sheet(), h.T(t(ctx, k.Key+".text"))),
-			h.A(append([]h.Item{shotLink.Sheet(), h.Href(p.Href), h.Attr("aria-label", t(ctx, "open", i18n.Str("name", p.Name))), skipTab}, pic...)...),
+			h.A(shotItems...),
 			h.P(meta.Sheet(), h.T(t(ctx, k.Key+".proof"))),
-			kit.Link(ctx, kit.LinkOpts{Label: kit.Lit(linkLabel(ctx, p)), Href: p.Href, Target: sameTab(p.Href)}),
+			extTextLink(ctx, linkLabel(ctx, p), p.Href, linkDesc),
 		))
 	}
 	return movement("software", "II", t(ctx, "sv.soft"), t(ctx, "sv.soft.note"), proTool(ctx), h.Div(cards...))

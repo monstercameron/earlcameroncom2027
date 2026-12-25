@@ -9,14 +9,37 @@ import (
 	"time"
 )
 
+// feedData loads the latest published posts, image sizes, and newest
+// modification timestamp for feed generation.
+func (s *Store) feedData(ctx context.Context, limit int) ([]Post, map[string][2]int, time.Time, error) {
+	posts, _, err := s.Posts(ctx, ListQuery{Limit: limit})
+	if err != nil {
+		return nil, nil, time.Time{}, err
+	}
+	sizes, err := s.ImageSizes(ctx)
+	if err != nil {
+		return nil, nil, time.Time{}, err
+	}
+	var updated time.Time
+	for _, p := range posts {
+		u := p.Updated
+		if p.Published.After(u) {
+			u = p.Published
+		}
+		if u.After(updated) {
+			updated = u
+		}
+	}
+	if updated.IsZero() {
+		updated = time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	}
+	return posts, sizes, updated, nil
+}
+
 // Atom builds the feed of the latest published posts (RFC 4287). Full
 // post HTML goes in content, so feed readers can show the whole post.
 func (s *Store) Atom(ctx context.Context, site, author string, limit int) ([]byte, time.Time, error) {
-	posts, _, err := s.Posts(ctx, ListQuery{Limit: limit})
-	if err != nil {
-		return nil, time.Time{}, err
-	}
-	sizes, err := s.ImageSizes(ctx)
+	posts, sizes, updated, err := s.feedData(ctx, limit)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -58,14 +81,10 @@ func (s *Store) Atom(ctx context.Context, site, author string, limit int) ([]byt
 	f := feed{Title: author + ": blog", Subtitle: "Notes on building software by directing coding agents.", ID: site + "/blog"}
 	f.Links = []link{{Href: site + "/blog/feed.xml", Rel: "self", Type: "application/atom+xml"}, {Href: site + "/blog", Rel: "alternate", Type: "text/html"}}
 	f.Author.Name, f.Author.URI = author, site
-	var updated time.Time
 	for _, p := range posts {
 		u := p.Updated
 		if p.Published.After(u) {
 			u = p.Published
-		}
-		if u.After(updated) {
-			updated = u
 		}
 		url := site + "/blog/" + p.Slug
 		e := entry{
@@ -81,10 +100,89 @@ func (s *Store) Atom(ctx context.Context, site, author string, limit int) ([]byt
 		}
 		f.Entries = append(f.Entries, e)
 	}
-	if updated.IsZero() {
-		updated = time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
-	}
 	f.Updated = updated.Format(time.RFC3339)
+	out, err := xml.MarshalIndent(f, "", "  ")
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	return append([]byte(xml.Header), out...), updated, nil
+}
+
+// RSS builds the RSS 2.0 feed of the latest published posts. Full post HTML
+// goes in content:encoded so feed readers can show the whole post.
+func (s *Store) RSS(ctx context.Context, site, author string, limit int) ([]byte, time.Time, error) {
+	posts, sizes, updated, err := s.feedData(ctx, limit)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	type atomLink struct {
+		Href string `xml:"href,attr"`
+		Rel  string `xml:"rel,attr"`
+		Type string `xml:"type,attr"`
+	}
+	type guid struct {
+		IsPermaLink bool   `xml:"isPermaLink,attr"`
+		Value       string `xml:",chardata"`
+	}
+	type cdata struct {
+		Body string `xml:",cdata"`
+	}
+	type item struct {
+		Title       string   `xml:"title"`
+		Link        string   `xml:"link"`
+		GUID        guid     `xml:"guid"`
+		PubDate     string   `xml:"pubDate"`
+		Description string   `xml:"description"`
+		Categories  []string `xml:"category,omitempty"`
+		Content     cdata    `xml:"content:encoded"`
+	}
+	type channel struct {
+		Title         string   `xml:"title"`
+		Link          string   `xml:"link"`
+		Description   string   `xml:"description"`
+		Language      string   `xml:"language"`
+		LastBuildDate string   `xml:"lastBuildDate"`
+		AtomLink      atomLink `xml:"atom:link"`
+		Items         []item   `xml:"item"`
+	}
+	type rss struct {
+		XMLName   xml.Name `xml:"rss"`
+		Version   string   `xml:"version,attr"`
+		AtomNS    string   `xml:"xmlns:atom,attr"`
+		ContentNS string   `xml:"xmlns:content,attr"`
+		Channel   channel  `xml:"channel"`
+	}
+	ch := channel{
+		Title:         author + ": blog",
+		Link:          site + "/blog",
+		Description:   "Notes on building software by directing coding agents.",
+		Language:      "en",
+		LastBuildDate: updated.UTC().Format(time.RFC1123Z),
+		AtomLink:      atomLink{Href: site + "/blog/rss.xml", Rel: "self", Type: "application/rss+xml"},
+	}
+	for _, p := range posts {
+		url := site + "/blog/" + p.Slug
+		desc := p.Summary
+		if desc == "" {
+			desc = Excerpt(p.Body, 220)
+		}
+		html := strings.ReplaceAll(absolutize(Markdown(p.Body, sizes).HTML, site), "]]>", "]]]]><![CDATA[>")
+		ch.Items = append(ch.Items, item{
+			Title:       p.Title,
+			Link:        url,
+			GUID:        guid{IsPermaLink: true, Value: url},
+			PubDate:     p.Published.UTC().Format(time.RFC1123Z),
+			Description: desc,
+			Categories:  p.Tags,
+			Content:     cdata{Body: html},
+		})
+	}
+	f := rss{
+		Version:   "2.0",
+		AtomNS:    "http://www.w3.org/2005/Atom",
+		ContentNS: "http://purl.org/rss/1.0/modules/content/",
+		Channel:   ch,
+	}
 	out, err := xml.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return nil, time.Time{}, err

@@ -47,10 +47,11 @@ func UseBlog(ctx context.Context, s *blog.Store, logger *slog.Logger) (setupToke
 type adminKey struct{}
 
 type adminSession struct {
-	token string
-	ok    bool
-	agent string // the browser
-	lost  bool   // the store didn't say whether it is live
+	token       string
+	ok          bool
+	agent       string // the browser
+	lost        bool   // the store didn't say whether it is live
+	devLoopback bool   // true only for direct loopback dev-mode requests
 }
 
 // liveSession looks a session up, twice if it must: an author whose session
@@ -85,7 +86,7 @@ func AdminSession(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		sess := adminSession{agent: r.UserAgent()}
+		sess := adminSession{agent: r.UserAgent(), devLoopback: isDevLoopbackRequest(r)}
 		if c, err := r.Cookie(AdminCookie); err == nil {
 			sess.token = c.Value
 			sess.ok, err = liveSession(r.Context(), s, c.Value)
@@ -132,9 +133,9 @@ func OwnerHint(next http.Handler) http.Handler {
 				if err != nil {
 					// Nobody knows; it stays as it is.
 				} else if ok && hint == nil {
-					http.SetCookie(w, ownerCookieFor(30*24*3600))
+					http.SetCookie(w, ownerCookieFor(r, 30*24*3600))
 				} else if !ok && hint != nil {
-					http.SetCookie(w, ownerCookieFor(-1))
+					http.SetCookie(w, ownerCookieFor(r, -1))
 				}
 			}
 		}
@@ -142,8 +143,9 @@ func OwnerHint(next http.Handler) http.Handler {
 	})
 }
 
-func ownerCookieFor(age int) *http.Cookie {
-	return &http.Cookie{Name: OwnerCookie, Value: "1", Path: "/", MaxAge: age, Secure: true, SameSite: http.SameSiteLaxMode}
+func ownerCookieFor(r *http.Request, age int) *http.Cookie {
+	secure := r != nil && (r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
+	return &http.Cookie{Name: OwnerCookie, Value: "1", Path: "/", MaxAge: age, Secure: secure, SameSite: http.SameSiteLaxMode}
 }
 
 func sessionOf(ctx context.Context) adminSession {
@@ -236,7 +238,7 @@ func init() {
 			return BlogPost{}, internal(ctx, "sizes", err)
 		}
 		r := blog.Markdown(p.Body, sizes)
-		out := BlogPost{BlogCard: toCard(p, sizes), Blocks: toBlocks(r.Blocks), Updated: p.Updated.Format(time.RFC3339)}
+		out := BlogPost{BlogCard: toCard(p, sizes), ID: p.ID, Blocks: toBlocks(r.Blocks), Updated: p.Updated.Format(time.RFC3339)}
 		for _, h := range r.Headings {
 			out.Headings = append(out.Headings, BlogHeading{Level: h.Level, ID: h.ID, Text: h.Text})
 		}

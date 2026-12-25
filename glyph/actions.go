@@ -97,4 +97,20 @@ func init() {
 		kf("glyph-refresh", "to", "transform: rotate(1turn)"),
 		play("refresh", `[data-p="ring"]`, "glyph-refresh", 800, "var(--fw-ease-spring)"),
 	)
+
+	register(def{name: "sliders", cat: Actions, special: "the knobs glide across their tracks", shapes: func() []h.Item {
+		return []h.Item{
+			p("M4 7h16M4 12h16M4 17h16", part("tracks")),
+			c(9, 7, 1.75, part("k1"), filled(), accent()),
+			c(15, 12, 1.75, part("k2"), filled()),
+			c(10, 17, 1.75, part("k3"), filled(), accent()),
+		}
+	}})
+	addCSS(
+		kf("glyph-sliders-a", "45%", "transform: translateX(4px)"),
+		kf("glyph-sliders-b", "45%", "transform: translateX(-4px)"),
+		play("sliders", `[data-p="k1"]`, "glyph-sliders-a", 620, "var(--fw-ease-in-out)"),
+		play("sliders", `[data-p="k2"]`, "glyph-sliders-b", 620, "var(--fw-ease-in-out)"),
+		play("sliders", `[data-p="k3"]`, "glyph-sliders-a", 620, "var(--fw-ease-in-out)"),
+	)
 }

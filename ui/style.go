@@ -45,8 +45,9 @@ var (
 )
 
 // The wordmark is larger than NavBar's brand. (Its weight is the token
-// --fw-weight-brand, in theme.go.)
-var brandWeight = css.Global(css.LayerBaseState, `header > div > a:first-child`, css.Decls("font-size: 1.75rem; letter-spacing: 0.01em"))
+// --fw-weight-brand, in theme.go.) Scoped to the site navbar so it cannot
+// leak into page <header> blocks inside <main>.
+var brandWeight = css.Global(css.LayerBaseState, `[data-theme] > div > header > div > a:first-child`, css.Decls("font-size: 1.75rem; letter-spacing: 0.01em"))
 
 // The role list's dates read as labels, not footnotes, beside a thin rule.
 var cvRule = css.Global(css.LayerBaseState, `[data-ec="cv"]`, css.Decls("padding-inline-start: var(--fw-space-lg); border-inline-start: var(--fw-border-width) solid var(--fw-border-strong)"))
@@ -59,9 +60,9 @@ var darkShots = css.Global(css.LayerBaseState, `[data-theme="dark"] main img`, c
 // The current page or section is marked with a hairline under the word itself,
 // in place of NavBar's bar across the whole padded link.
 var (
-	navLine    = css.Global(css.LayerBaseState, `header nav a:not([target])`, css.Decls("text-decoration-line: underline; text-decoration-color: transparent; text-decoration-thickness: var(--fw-border-width); text-underline-offset: 0.45em; transition: text-decoration-color var(--fw-duration-long) var(--fw-ease-out), color var(--fw-duration-long) var(--fw-ease-out)"))
-	navHover   = css.Global(css.LayerBaseState, `header nav a:not([target]):hover`, css.Decls("text-decoration-color: var(--fw-border-strong)"))
-	navCurrent = css.Global(css.LayerBaseState, `header nav a[aria-current="page"]`, css.Decls("--fw-shadow-current: none; text-decoration-color: currentColor"))
+	navLine    = css.Global(css.LayerBaseState, `[data-theme] > div > header nav a:not([target])`, css.Decls("text-decoration-line: underline; text-decoration-color: transparent; text-decoration-thickness: var(--fw-border-width); text-underline-offset: 0.45em; transition: text-decoration-color var(--fw-duration-long) var(--fw-ease-out), color var(--fw-duration-long) var(--fw-ease-out)"))
+	navHover   = css.Global(css.LayerBaseState, `[data-theme] > div > header nav a:not([target]):hover`, css.Decls("text-decoration-color: var(--fw-border-strong)"))
+	navCurrent = css.Global(css.LayerBaseState, `[data-theme] > div > header nav a[aria-current="page"]`, css.Decls("--fw-shadow-current: none; text-decoration-color: currentColor"))
 )
 
 // The NavBar folds its links into a Menu button below --fw-bp-split, which
@@ -74,7 +75,7 @@ var belowSplit = "(width < " + ds.Value("--fw-bp-split") + ")"
 var (
 	servicesBtn = css.Global(css.LayerBaseState, `[data-ec="services"] button[aria-expanded]`, css.Decls("font-weight: var(--fw-weight-medium); color: var(--fw-fg-soft); font-size: var(--fw-text-base)"))
 	servicesCue = css.Global(css.LayerBaseState, `[data-ec="services"] button[aria-expanded]::after`, css.Decls(`content: " ▾" / ""; font-size: 0.75em`))
-	newTabFirst = css.GlobalMedia(css.LayerBaseState, belowSplit, `header nav a:not([target]) + a[target="_blank"]`, css.Decls("margin-block-start: var(--fw-space-xs); border-block-start: var(--fw-border-width) solid var(--fw-border-strong); border-radius: 0"))
+	newTabFirst = css.GlobalMedia(css.LayerBaseState, belowSplit, `[data-theme] > div > header nav a:not([target]) + a[target="_blank"]`, css.Decls("margin-block-start: var(--fw-space-xs); border-block-start: var(--fw-border-width) solid var(--fw-border-strong); border-radius: 0"))
 )
 
 // Between the split and 72rem the seven links, the switch, the apps and the
@@ -82,16 +83,17 @@ var (
 // narrowest phones the name gives way so the bar stays one row. audit.mjs
 // fails when anything touches the name.
 var (
-	navSnug     = "(min-width: " + ds.Value("--fw-bp-split") + ") and (width < 72rem)"
-	navTight    = css.GlobalMedia(css.LayerBaseState, navSnug, `header nav a, [data-ec="services"] button[aria-expanded]`, css.Decls("font-size: 1rem; padding-inline: 0.4rem"))
-	brandTight  = css.GlobalMedia(css.LayerBaseState, navSnug, `header > div > a:first-child`, css.Decls("font-size: 1.4rem"))
-	brandSmall  = css.GlobalMedia(css.LayerBaseState, "(width < 22.5rem)", `header > div > a:first-child`, css.Decls("font-size: 1.1rem"))
-	barSmall    = css.GlobalMedia(css.LayerBaseState, "(width < 22.5rem)", `header > div:has(> a:first-child)`, css.Decls("column-gap: var(--fw-space-xs)"))
-	navTightest = css.GlobalMedia(css.LayerBaseState, "(min-width: "+ds.Value("--fw-bp-split")+") and (width < 60rem)", `header nav a, [data-ec="services"] button[aria-expanded]`, css.Decls("padding-inline: 0.25rem"))
-	navOwner    = css.GlobalMedia(css.LayerBaseState, "(min-width: "+ds.Value("--fw-bp-split")+") and (width < 60rem)", `[data-owner="yes"] header nav a, [data-owner="yes"] [data-ec="services"] button[aria-expanded]`, css.Decls("font-size: 0.9375rem; padding-inline: 0.1rem"))
+	navSnug      = "(min-width: " + ds.Value("--fw-bp-split") + ") and (width < 72rem)"
+	navTight     = css.GlobalMedia(css.LayerBaseState, navSnug, `[data-theme] > div > header nav a, [data-ec="services"] button[aria-expanded]`, css.Decls("font-size: 1rem; padding-inline: 0.4rem"))
+	brandTight   = css.GlobalMedia(css.LayerBaseState, navSnug, `[data-theme] > div > header > div > a:first-child`, css.Decls("font-size: 1.4rem"))
+	brandSmall   = css.GlobalMedia(css.LayerBaseState, "(width < 22.5rem)", `[data-theme] > div > header > div > a:first-child`, css.Decls("font-size: 1.1rem"))
+	barSmall     = css.GlobalMedia(css.LayerBaseState, "(width < 22.5rem)", `[data-theme] > div > header > div:has(> a:first-child)`, css.Decls("column-gap: var(--fw-space-xs)"))
+	navTightest  = css.GlobalMedia(css.LayerBaseState, "(min-width: "+ds.Value("--fw-bp-split")+") and (width < 60rem)", `[data-theme] > div > header nav a, [data-ec="services"] button[aria-expanded]`, css.Decls("padding-inline: 0.25rem"))
+	navOwnerSnug = css.GlobalMedia(css.LayerBaseState, navSnug, `[data-owner="yes"] header nav a, [data-owner="yes"] [data-ec="services"] button[aria-expanded]`, css.Decls("font-size: 0.9375rem; padding-inline: 0.28rem; white-space: nowrap"))
+	navOwner     = css.GlobalMedia(css.LayerBaseState, "(min-width: "+ds.Value("--fw-bp-split")+") and (width < 60rem)", `[data-owner="yes"] header nav a, [data-owner="yes"] [data-ec="services"] button[aria-expanded]`, css.Decls("font-size: 0.875rem; padding-inline: 0.12rem; white-space: nowrap"))
 )
 
-var brandNarrow = css.GlobalMedia(css.LayerBaseState, ds.BelowMD, `header > div > a:first-child`, css.Decls("font-size: 1.3rem; letter-spacing: 0"))
+var brandNarrow = css.GlobalMedia(css.LayerBaseState, ds.BelowMD, `[data-theme] > div > header > div > a:first-child`, css.Decls("font-size: 1.3rem; letter-spacing: 0"))
 
 // A screenshot with a light and a dark capture shows the one for the theme.
 var (
@@ -253,7 +255,7 @@ var notePlay = css.Keyframes("ec-note-play",
 )
 
 var (
-	shellStyle = sheet("min-height: 100vh; background: var(--fw-bg); color: var(--fw-fg); color-scheme: var(--fw-color-scheme); font-family: var(--fw-font-body); line-height: var(--fw-leading-normal); transition: background-color var(--fw-duration-long) var(--fw-ease-out), color var(--fw-duration-long) var(--fw-ease-out)")
+	shellStyle = sheet("min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; background: var(--fw-bg); color: var(--fw-fg); color-scheme: var(--fw-color-scheme); font-family: var(--fw-font-body); line-height: var(--fw-leading-normal); transition: background-color var(--fw-duration-long) var(--fw-ease-out), color var(--fw-duration-long) var(--fw-ease-out)")
 
 	// The signature: a red square, a blue lamp and a yellow pill.
 	sigRow       = sheet("display: inline-flex; align-items: center; gap: 0.3rem")
@@ -286,7 +288,7 @@ var (
 			css.Focus(css.Decls("top: var(--fw-space-sm)")), ds.FocusRing)
 	}}
 	// Main takes focus only from the skip link, so it draws no ring.
-	mainFocus = sheet("outline: none")
+	mainFocus = sheet("outline: none; flex: 1 0 auto")
 	nowImg    = sheet("inline-size: 100%")
 	sigLamp   = sheet("display: block; inline-size: 0.6rem; block-size: 0.6rem; background: var(--part); border-radius: var(--fw-radius-full)")
 	sigPill   = sheet("display: block; inline-size: 1.3rem; block-size: 0.6rem; background: var(--part); border-radius: var(--fw-radius-full)")
@@ -430,7 +432,12 @@ var (
 	thumb      = sheet("display: grid; gap: var(--fw-space-xs); padding-block-start: var(--fw-space-sm); border-block-start: var(--fw-border-width-accent) solid var(--part); color: inherit; text-decoration: none; font-weight: 600; font-size: var(--fw-text-md); line-height: 1.2")
 	thumbImg   = sheet("display: block; inline-size: 100%; aspect-ratio: 16 / 10; object-fit: cover; object-position: top center; background: var(--fw-surface-alt); border-radius: var(--fw-radius-md); border: var(--fw-border-width) solid var(--fw-border-strong)")
 
-	footer = sheet("display: flex; flex-wrap: wrap; gap: var(--fw-space-sm) var(--fw-space-lg); justify-content: space-between; padding-block: var(--fw-space-xl) var(--fw-space-lg); margin-block-start: var(--fw-space-xl); border-block-start: var(--fw-border-width) solid var(--fw-border); color: var(--fw-fg-soft); font-size: var(--fw-text-sm)")
+	footer     = sheet("display: flex; flex-wrap: wrap; align-items: center; gap: var(--fw-space-sm) var(--fw-space-lg); justify-content: space-between; padding-block: var(--fw-space-xl) var(--fw-space-lg); margin-block-start: var(--fw-space-xl); border-block-start: var(--fw-border-width) solid var(--fw-border); color: var(--fw-fg-soft); font-size: var(--fw-text-sm)")
+	footerMeta = sheet("display: flex; flex-wrap: wrap; align-items: center; gap: var(--fw-space-sm) var(--fw-space-md)")
+	footerLink = &ds.Lazy{Build: func() css.Sheet {
+		return css.Style(css.Decls("display: inline-flex; align-items: center; color: var(--fw-fg-soft); font-size: var(--fw-text-sm); text-decoration-line: underline; text-decoration-color: var(--fw-border); text-decoration-thickness: var(--fw-border-width); text-underline-offset: 0.35em; border-radius: var(--fw-radius-sm)"),
+			css.Hover(css.Decls("color: var(--fw-fg); text-decoration-color: var(--fw-border-strong)")), ds.Touch(), ds.FocusRing)
+	}}
 
 	// The score: names, staves, totals and months.
 	scoreWrap  = sheet("display: grid; gap: var(--fw-space-xs); margin: 0")

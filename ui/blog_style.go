@@ -14,7 +14,10 @@ import (
 const splashRule = "background: linear-gradient(var(--part, var(--fw-fg)), var(--part, var(--fw-fg))) no-repeat left top / var(--ec-splash) var(--fw-border-width-accent), linear-gradient(var(--fw-border-strong), var(--fw-border-strong)) no-repeat left top / 100% var(--fw-border-width)"
 
 var (
-	blogWrap = sheet("display: grid; gap: var(--fw-space-xl)")
+	blogWrap    = sheet("display: grid; gap: var(--fw-space-xl)")
+	blogMetaRow = sheet("margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--fw-space-sm) var(--fw-space-lg); font-size: var(--fw-text-sm); color: var(--fw-fg-soft); font-style: italic")
+	feedLinks   = sheet("display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--fw-space-xs)")
+	ownerBar    = sheet("display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--fw-space-sm) var(--fw-space-md); font-style: normal")
 	// The tag index sits in the margin beside the posts on wide screens.
 	blogBody = sheet("display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: var(--fw-space-xl); align-items: start", "grid-template-columns: minmax(0, 1fr); gap: var(--fw-space-lg)")
 	postsCol = sheet("display: grid; gap: var(--fw-space-xl); max-inline-size: 52rem")
@@ -48,7 +51,11 @@ var (
 	postHead    = sheet("display: grid; gap: var(--fw-space-md); padding-block-start: var(--fw-space-lg); max-inline-size: 56rem")
 	postH1      = sheet("margin: 0; font-family: var(--fw-font-display); font-weight: 400; font-size: clamp(2.6rem, 6vw, 5rem); line-height: 0.98; letter-spacing: -0.015em; text-wrap: balance", "font-size: 2.5rem; line-height: 1.02")
 	postDek     = sheet("margin: 0; font-style: italic; font-size: var(--fw-text-xl); line-height: 1.4; color: var(--fw-fg-soft); max-inline-size: 44ch; text-wrap: pretty", "font-size: var(--fw-text-lg)")
-	postByline  = sheet("margin: 0; display: flex; flex-wrap: wrap; gap: var(--fw-space-xs) var(--fw-space-lg); padding-block-start: var(--fw-space-sm); border-block-start: var(--fw-border-width) solid var(--fw-border-strong); font-size: var(--fw-text-md); color: var(--fw-fg-soft); font-style: italic")
+	postByline   = sheet("margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--fw-space-xs) var(--fw-space-lg); padding-block-start: var(--fw-space-sm); border-block-start: var(--fw-border-width) solid var(--fw-border-strong); font-size: var(--fw-text-md); color: var(--fw-fg-soft); font-style: italic")
+	editPostLink = &ds.Lazy{Build: func() css.Sheet {
+		return css.Style(css.Decls("display: inline-flex; align-items: center; min-block-size: 1.5rem; min-inline-size: 1.5rem; font-style: normal; color: var(--fw-fg); text-decoration-line: underline; text-decoration-color: var(--fw-border-strong); text-decoration-thickness: var(--fw-border-width); text-underline-offset: 0.3em; border-radius: var(--fw-radius-sm)"),
+			css.Hover(css.Decls("text-decoration-color: currentColor")), ds.FocusRing)
+	}}
 	postCover   = sheet("display: block; inline-size: 100%; block-size: auto; border-radius: var(--fw-radius-md); border: var(--fw-border-width) solid var(--fw-border-strong)")
 	coverLink   = sheet("inline-size: 100%; max-inline-size: 64rem")
 	// The text keeps a serif measure; the contents sit in the margin.
@@ -106,6 +113,59 @@ var blogGlobals = []css.GlobalRule{
 	proseRule("mark", "background: color-mix(in srgb, "+yellow+" 40%, transparent); color: inherit"),
 	// Pictures dim a little in the dark theme, like the project screenshots.
 	css.Global(css.LayerBaseState, `[data-theme="dark"] [data-ec="prose"] img`, css.Decls("filter: brightness(0.88)")),
+	// Work around GoWebFrameWidgets kit.Button omitting btnSlot on its Leading
+	// wrapper span: keep leading glyphs flex-centered so buttons with icons
+	// match the height of text-only siblings at the same kit.Size.
+	css.Global(css.LayerBaseState, `:is(a, button)[data-size] > span[aria-hidden="true"]:has(> svg[data-glyph])`, css.Decls("display: inline-flex; flex: none; align-items: center; justify-content: center; line-height: 0")),
+	css.Global(css.LayerBaseState, `:is(a, button)[data-size] > span[aria-hidden="true"] > svg[data-glyph][data-inline]`, css.Decls("inline-size: 1.05em; block-size: 1.05em; vertical-align: 0")),
+	// Work around GoWebFrameWidgets kit.TextField rendering its own Clearable
+	// button alongside Chromium/WebKit's native search cancel button (× ×).
+	css.Global(css.LayerBaseState, `input[type="search"]::-webkit-search-decoration, input[type="search"]::-webkit-search-cancel-button`, css.Decls("-webkit-appearance: none; appearance: none; display: none")),
+
+	// Admin back-of-house color accents using the site's 4-part palette
+	// (emerald, cobalt, amber, red). Works in both dark and light modes.
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] > header`, css.Decls("padding-block-start: var(--fw-space-md)"), css.Background(adminSplashBar)),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-ec="act-view"]:hover`, css.BorderColor("var(--ec-cobalt)"), css.Color("var(--ec-cobalt)"), css.Bg("color-mix(in srgb, var(--ec-cobalt) 10%, var(--fw-surface-elev))")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-ec="act-signout"]:hover`, css.Color("var(--ec-red)"), css.Bg("color-mix(in srgb, var(--ec-red) 12%, transparent)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-ec="act-clear"]:hover`, css.Color("var(--ec-red)"), css.Bg("color-mix(in srgb, var(--ec-red) 10%, transparent)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [role="group"] > button[data-status]`, css.DisplayInlineFlex(), css.ItemsCenter(), css.JustifyCenter(), css.LineHeight("var(--fw-leading-tight)"), css.CustomProp("--st", "var(--ec-cobalt)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [role="group"] > button[data-status] > span`, css.DisplayInlineFlex(), css.ItemsCenter(), css.Gap(css.Length("var(--fw-space-xs)"))),
+	// Work around GoWebFrameWidgets#325: kit.Segmented optionContent wraps
+	// Leading in an inline span, shifting glyphs upward off the vertical center.
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [role="group"] > button[data-status] span[aria-hidden="true"]`, css.DisplayInlineFlex(), css.ItemsCenter(), css.JustifyCenter(), css.LineHeight("0"), css.Color("var(--st)"), css.Decls("flex: none")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [role="group"] > button[data-status] svg[data-glyph][data-inline]`, css.Decls("inline-size: 1em; block-size: 1em; vertical-align: 0")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [role="group"] > button[data-status="all"]`, css.CustomProp("--st", "var(--ec-cobalt)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [role="group"] > button[data-status="published"]`, css.CustomProp("--st", "var(--fw-emerald)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [role="group"] > button[data-status="draft"]`, css.CustomProp("--st", "var(--ec-cobalt)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [role="group"] > button[data-status="scheduled"]`, css.CustomProp("--st", "var(--fw-amber)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [role="group"] > button[data-status][aria-pressed="true"]`, css.Bg("color-mix(in srgb, var(--st) 22%, var(--fw-surface-elev))"), css.Color("var(--fw-fg)"), css.Shadow("inset 0 calc(-1 * var(--fw-border-width-strong)) 0 var(--st)"), css.FontSemibold()),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-ec="admin-scroll"]`, css.Position("relative"), css.Overflow("auto"), css.Border("var(--fw-border-width) solid color-mix(in srgb, var(--ec-cobalt) 24%, var(--fw-border))"), css.Radius(css.Length("var(--fw-radius-md)")), css.Background(adminSplashBar), css.Decls("max-inline-size: 100%; overflow-y: hidden; padding-block-start: var(--fw-border-width-accent)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] thead th`, css.Bg("color-mix(in srgb, var(--ec-cobalt) 8%, var(--fw-surface-alt))")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] thead th[aria-sort] > button`, css.Color("var(--ec-cobalt)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] thead th[aria-sort] > button svg[data-glyph]`, css.Color("var(--ec-cobalt)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] thead th[aria-sort="descending"] [data-ec="sort-mark"]`, css.Transform("rotate(180deg)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] tbody tr[data-stripe="true"]`, css.Bg("var(--fw-surface)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] tbody tr:hover`, css.Bg("color-mix(in srgb, var(--ec-cobalt) 7%, transparent)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] thead th svg[data-glyph][data-inline]`, css.Color("var(--th-tone, var(--fw-fg-soft))"), css.Decls("inline-size: 0.95em; block-size: 0.95em; vertical-align: 0")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-th-tone="cobalt"]`, css.CustomProp("--th-tone", "var(--ec-cobalt)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-th-tone="emerald"]`, css.CustomProp("--th-tone", "var(--fw-emerald)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-th-tone="amber"]`, css.CustomProp("--th-tone", "var(--fw-amber)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-th-tone="red"]`, css.CustomProp("--th-tone", "var(--ec-red)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-th-tone="soft"]`, css.CustomProp("--th-tone", "var(--fw-fg-soft)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-ec="row-edit"]:hover`, css.BorderColor("var(--ec-cobalt)"), css.Color("var(--ec-cobalt)"), css.Bg("color-mix(in srgb, var(--ec-cobalt) 10%, var(--fw-surface-elev))")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-ec="row-view"]:hover`, css.Color("var(--fw-emerald)"), css.Bg("color-mix(in srgb, var(--fw-emerald) 12%, transparent)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] nav[aria-label="Posts pagination"] button[aria-current="page"]`, css.Bg("var(--ec-cobalt)"), css.Color("var(--fw-bg)"), css.BorderColor("var(--ec-cobalt)"), css.FontSemibold()),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-tag-tone="0"]`, css.CustomProp("--part", "var(--fw-emerald)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-tag-tone="1"]`, css.CustomProp("--part", "var(--ec-cobalt)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-tag-tone="2"]`, css.CustomProp("--part", "var(--fw-amber)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-tag-tone="3"]`, css.CustomProp("--part", "var(--ec-red)")),
+}
+
+// adminSplashBar is the site's 4-part concert accent rule for admin surfaces.
+const adminSplashBar = "linear-gradient(90deg, var(--fw-emerald) 0 25%, var(--ec-cobalt) 25% 50%, var(--fw-amber) 50% 75%, var(--ec-red) 75% 100%) no-repeat left top / 100% var(--fw-border-width-accent)"
+
+func typedSheet(rules ...css.Rule) *ds.Lazy {
+	return &ds.Lazy{Build: func() css.Sheet { return css.Style(rules...) }}
 }
 
 // The editor.
@@ -115,16 +175,40 @@ var (
 	adminTop      = sheet("display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: var(--fw-space-md)")
 	adminTitle    = sheet("margin: 0; font-family: var(--fw-font-display); font-weight: 400; font-size: clamp(2.4rem, 5vw, 3.5rem); line-height: 1")
 	adminForm     = sheet("display: grid; gap: var(--fw-space-lg)")
+	devLoginBox   = sheet("display: grid; gap: var(--fw-space-sm); padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width) solid var(--fw-border)")
 	adminSet      = sheet("display: grid; gap: var(--fw-space-md); margin: 0; padding: var(--fw-space-md) 0 0; border: 0; border-block-start: var(--fw-border-width) solid var(--fw-border-strong)")
 	adminLegend   = sheet("padding: 0; font-weight: 600; font-size: var(--fw-text-lg)")
 	qrRow         = sheet("display: flex; flex-wrap: wrap; gap: var(--fw-space-lg); align-items: center")
 	qrBox         = sheet("display: block; inline-size: 11rem; block-size: 11rem; border-radius: var(--fw-radius-sm)")
 	keyText       = sheet(`margin: 0; font-family: ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace; font-size: var(--fw-text-lg); letter-spacing: 0.04em; overflow-wrap: anywhere; user-select: all`)
-	adminList     = sheet("display: grid; gap: var(--fw-space-lg); margin: 0; padding: 0; list-style: none; max-inline-size: 52rem")
-	adminRow      = sheet("display: grid; padding-block-start: var(--fw-space-sm); " + splashRule)
-	adminRowTitle = sheet("margin: 0; font-family: var(--fw-font-display); font-weight: 400; font-size: var(--fw-text-2xl); line-height: 1.1")
-	stateMark     = sheet("font-style: normal; font-weight: 600; color: var(--fw-fg)")
-	saveState     = sheet("font-style: italic; color: var(--fw-fg-soft); font-size: var(--fw-text-sm); margin-inline-end: var(--fw-space-sm)")
+	adminTableWrap = typedSheet(css.DisplayGrid(), css.Gap(css.Length("var(--fw-space-md)")), css.Decls("min-inline-size: 0"))
+	adminTableEl   = typedSheet(css.WidthFull(), css.FontSize(css.Length("var(--fw-text-sm)")), css.Color("var(--fw-fg)"), css.Decls("border-collapse: collapse"))
+	adminTh        = typedSheet(css.PaddingX(css.Length("var(--fw-space-sm)")), css.PaddingY(css.Length("var(--fw-space-xs)")), css.TextAlign("start"), css.FontSemibold(), css.WhiteSpace("nowrap"), css.Decls("border-block-end: var(--fw-border-width) solid var(--fw-border-strong)"))
+	adminThEnd     = typedSheet(css.TextAlign("end"))
+	adminThLabel   = typedSheet(css.DisplayInlineFlex(), css.ItemsCenter(), css.Gap(css.Length("var(--fw-space-xs)")), css.LineHeight("var(--fw-leading-tight)"))
+	adminSortBtn   = typedSheet(css.DisplayInlineFlex(), css.ItemsCenter(), css.Gap(css.Length("var(--fw-space-xs)")), css.Padding(css.Length("0")), css.Border("0"), css.Bg("transparent"), css.Color("inherit"), css.FontSemibold(), css.CursorPointer(), css.Radius(css.Length("var(--fw-radius-sm)")), css.Decls("font: inherit; font-weight: var(--fw-weight-semibold)"), css.Hover(css.Color("var(--ec-cobalt)")), ds.FocusRing)
+	adminGlyphSlot = typedSheet(css.DisplayInlineFlex(), css.ItemsCenter(), css.JustifyCenter(), css.LineHeight("0"), css.Decls("flex: none"))
+	adminSortMark  = typedSheet(css.Opacity(0.7), css.TextAlign("center"), css.Transition("transform var(--fw-duration-fast) var(--fw-ease-out)"), css.Decls("display: inline-block; inline-size: 0.9em"))
+	adminTd        = typedSheet(css.PaddingX(css.Length("var(--fw-space-sm)")), css.PaddingY(css.Length("var(--fw-space-xs)")), css.TextAlign("start"), css.Decls("vertical-align: middle; border-block-end: var(--fw-border-width) solid var(--fw-border)"))
+	adminTdEnd     = typedSheet(css.TextAlign("end"))
+	adminTdEmpty   = typedSheet(css.Padding(css.Length("var(--fw-space-lg)")), css.TextAlign("center"), css.Color("var(--fw-fg-soft)"))
+	adminToolbar   = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.ItemsEnd(), css.Gap(css.Length("var(--fw-space-sm) var(--fw-space-md)")), css.Decls("min-inline-size: 0"))
+	adminSearchBox = typedSheet(css.Decls("flex: 1 1 var(--fw-size-col-form); min-inline-size: var(--fw-size-col-card)"))
+	adminSizeBox   = typedSheet(css.Decls("flex: 0 0 var(--fw-size-col-cell)"))
+	adminMetaBar   = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.ItemsCenter(), css.JustifyBetween(), css.Gap(css.Length("var(--fw-space-xs) var(--fw-space-md)")), css.Decls("min-inline-size: 0"))
+	adminCount     = typedSheet(css.Margin(css.Length("0")), css.FontSize(css.Length("var(--fw-text-sm)")), css.Color("var(--fw-fg-soft)"), css.Decls("font-variant-numeric: tabular-nums"))
+	adminPostTitle = typedSheet(css.Decls("min-inline-size: var(--fw-size-col-card); max-inline-size: calc(var(--fw-size-col-name) * 2)"))
+	adminDateCell  = typedSheet(css.DisplayInlineFlex(), css.FlexWrap(), css.JustifyEnd(), css.Gap(css.Length("0 var(--fw-space-xs)")), css.WhiteSpace("nowrap"), css.Decls("align-items: baseline; font-variant-numeric: tabular-nums"))
+	adminDateKind  = typedSheet(css.FontSize(css.Length("var(--fw-text-xs)")), css.Color("var(--fw-fg-soft)"))
+	adminSlugCell  = typedSheet(css.FontFamily("var(--fw-font-code)"), css.FontSize(css.Length("var(--fw-text-xs)")), css.Color("color-mix(in srgb, var(--ec-cobalt) 72%, var(--fw-fg-soft))"), css.WhiteSpace("nowrap"))
+	adminTagList   = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.Gap(css.Length("var(--fw-space-2xs)")), css.Decls("min-inline-size: var(--fw-size-col-name-min)"))
+	adminTagChip   = typedSheet(css.DisplayInlineFlex(), css.ItemsCenter(), css.PaddingX(css.Length("var(--fw-space-xs)")), css.PaddingY(css.Length("calc(var(--fw-space-2xs) * 0.5)")), css.Border("var(--fw-border-width) solid color-mix(in srgb, var(--part, var(--ec-cobalt)) 38%, var(--fw-border))"), css.Radius(css.Length("var(--fw-radius-sm)")), css.Bg("color-mix(in srgb, var(--part, var(--ec-cobalt)) 14%, transparent)"), css.FontSize(css.Length("var(--fw-text-xs)")), css.LineHeight("var(--fw-leading-tight)"), css.Color("color-mix(in srgb, var(--part, var(--ec-cobalt)) 78%, var(--fw-fg))"), css.WhiteSpace("nowrap"))
+	adminPostLink  = typedSheet(css.Color("inherit"), css.FontMedium(), css.Radius(css.Length("var(--fw-radius-sm)")), css.Transition("color var(--fw-duration-fast) var(--fw-ease-out), text-decoration-color var(--fw-duration-fast) var(--fw-ease-out)"), css.Decls("text-decoration-line: underline; text-decoration-color: transparent; text-decoration-thickness: var(--fw-border-width); text-underline-offset: 0.18em"), css.Hover(css.Color("var(--ec-cobalt)"), css.Decls("text-decoration-color: var(--ec-cobalt)")), ds.FocusRing)
+	adminMutedDash = typedSheet(css.Color("var(--fw-fg-soft)"))
+	adminActRow    = typedSheet(css.DisplayInlineFlex(), css.ItemsCenter(), css.JustifyEnd(), css.Gap(css.Length("var(--fw-space-2xs)")), css.WhiteSpace("nowrap"), css.Decls("flex-wrap: nowrap"))
+	adminPagerBar  = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.ItemsCenter(), css.JustifyBetween(), css.Gap(css.Length("var(--fw-space-sm) var(--fw-space-md)")), css.Decls("padding-block-start: var(--fw-space-xs)"))
+	adminPageInfo  = typedSheet(css.Margin(css.Length("0")), css.FontSize(css.Length("var(--fw-text-sm)")), css.Color("var(--fw-fg-soft)"), css.Decls("font-variant-numeric: tabular-nums"))
+	saveState      = sheet("font-style: italic; color: var(--fw-fg-soft); font-size: var(--fw-text-sm); margin-inline-end: var(--fw-space-sm)")
 
 	editorWrap   = sheet("display: grid; gap: var(--fw-space-lg); padding-block: var(--fw-space-lg)")
 	editorMeta   = sheet("display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--fw-space-md) var(--fw-space-lg); align-items: start", "grid-template-columns: minmax(0, 1fr)")

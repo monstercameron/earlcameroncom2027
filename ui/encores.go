@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/monstercameron/GoWebFrameWerks/h"
@@ -39,7 +40,8 @@ func EncoresPage(ctx context.Context, _ any) h.Node {
 	items = append(items, func(ctx context.Context) h.Node {
 		return h.Section(movementBox.Sheet(), h.Attr("data-move", ""), h.Attr("aria-labelledby", "more-title"),
 			h.Div(h.H2(movementName.Sheet(), h.ID("more-title"), h.T(t(ctx, "encp.more"))), h.P(movementNote.Sheet(), h.T(t(ctx, "encp.moreN")))),
-			h.Div(rest...), v.Node(ctx))
+			h.Div(rest...), v.Node(ctx),
+			h.Span(ds.SrOnly, h.ID("enc-ext"), h.Attr("aria-hidden", "true"), h.T(t(ctx, "hero.shotExt"))))
 	})
 	return page(ctx, encoresMeta(ctx), items...)
 }
@@ -68,11 +70,25 @@ func piece(f content.Favorite, i int, full bool, v *widgets.Lightbox, at int) sl
 		buttons := []slot{}
 		if f.DemoURL != "" {
 			buttons = append(buttons, func(ctx context.Context) h.Node {
-				return kit.Button(ctx, kit.ButtonOpts{Label: msg(ctx, "encp.live"), Href: f.DemoURL, Trailing: cue("arrow-right"), Common: kit.Common{Attrs: []h.Item{ctaInk.Sheet()}}})
+				return kit.Button(ctx, kit.ButtonOpts{
+					Label:    msg(ctx, "encp.live"),
+					Href:     f.DemoURL,
+					Target:   "_blank",
+					Trailing: cue("external"),
+					Common:   kit.Common{Attrs: []h.Item{ctaInk.Sheet(), h.Aria("describedby", "enc-ext")}},
+				})
 			})
 		}
 		buttons = append(buttons, func(ctx context.Context) h.Node {
-			return kit.Button(ctx, kit.ButtonOpts{Label: msg(ctx, "encp.code"), Href: f.CodeURL(), Leading: cue("code"), Variant: kit.Secondary})
+			return kit.Button(ctx, kit.ButtonOpts{
+				Label:    msg(ctx, "encp.code"),
+				Href:     f.CodeURL(),
+				Target:   "_blank",
+				Leading:  cue("code"),
+				Trailing: cue("external"),
+				Variant:  kit.Secondary,
+				Common:   kit.Common{Attrs: []h.Item{h.Aria("describedby", "enc-ext")}},
+			})
 		})
 		title := h.H2(movementName.Sheet(), h.T(f.Title()))
 		if !full {
@@ -104,11 +120,18 @@ func piece(f content.Favorite, i int, full bool, v *widgets.Lightbox, at int) sl
 		actions := row(ctx, buttons...)
 		if !full {
 			// In the pairs the links are text, so the names stay the loudest thing.
+			base := "link-ext-" + strings.ToLower(f.Repo)
 			links := []slot{}
 			if f.DemoURL != "" {
-				links = append(links, link(t(ctx, "encp.live"), f.DemoURL))
+				demoURL, descID := f.DemoURL, base+"-live"
+				links = append(links, func(ctx context.Context) h.Node {
+					return extTextLink(ctx, t(ctx, "encp.live"), demoURL, descID)
+				})
 			}
-			links = append(links, link(t(ctx, "encp.code"), f.CodeURL()))
+			codeURL, descID := f.CodeURL(), base+"-code"
+			links = append(links, func(ctx context.Context) h.Node {
+				return extTextLink(ctx, t(ctx, "encp.code"), codeURL, descID)
+			})
 			actions = widgets.Stack(ctx, widgets.StackOpts{Row: true, Wrap: true, Gap: widgets.GapLG, Items: links})
 		}
 		factRows := widgets.Descriptions(ctx, widgets.DescriptionsOpts{Items: factList(ctx, f), RowGap: &factGap})

@@ -214,6 +214,35 @@ func TestAtom(t *testing.T) {
 	}
 }
 
+func TestRSS(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	s.SavePost(ctx, Post{Slug: "a", Title: "A & B", Body: "Hi ![x](/blog/img/0123456789abcdef01234567.webp)", Tags: []string{"go"}, Published: now.Add(-time.Hour)})
+	s.SavePost(ctx, Post{Slug: "draft", Title: "Draft"})
+	out, updated, err := s.RSS(ctx, "https://www.earlcameron.com", "Earl Cameron", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := string(out)
+	for _, want := range []string{
+		`<rss version="2.0"`,
+		`href="https://www.earlcameron.com/blog/rss.xml"`,
+		`<title>A &amp; B</title>`,
+		`<guid isPermaLink="true">https://www.earlcameron.com/blog/a</guid>`,
+		`src="https://www.earlcameron.com/blog/img/`,
+		`<category>go</category>`,
+	} {
+		if !strings.Contains(x, want) {
+			t.Errorf("missing %q in\n%s", want, x)
+		}
+	}
+	if strings.Contains(x, "Draft") || !updated.Equal(now) {
+		t.Errorf("draft in feed, or updated %v", updated)
+	}
+}
+
 func TestSetupTokenExpires(t *testing.T) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	tok := &SetupToken{now: func() time.Time { return now }}

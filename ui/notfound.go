@@ -47,23 +47,34 @@ func ErrorPage(ctx context.Context, rc *router.Context, err error) h.Node {
 	ctx = withLang(ctx, l)
 	signedOut := statusOf(err) == 401 && strings.HasPrefix(rest, "/admin")
 	m := pageMeta{Path: "/", Title: t(ctx, "err.title"), Desc: t(ctx, "err.body")}
+	role := t(ctx, "err.role")
+	if signedOut {
+		role = "Editor"
+		m.Title = "Signed out, Earl Cameron"
+		m.Desc = messageOf(err)
+	}
 	return page(ctx, m, func(ctx context.Context) h.Node {
 		body := []h.Item{heroWrap.Sheet(), h.Attr("aria-labelledby", "err-title"), head.Robots("noindex"),
-			h.P(heroRole.Sheet(), signature(ctx), h.Span(h.T(t(ctx, "err.role")))),
+			h.P(heroRole.Sheet(), enterRole.Sheet(), signature(ctx), h.Span(h.T(role))),
 		}
 		if signedOut {
 			return h.Section(append(body,
-				h.H1(heroName.Sheet(), h.ID("err-title"), h.T("Signed out")),
-				h.P(heroBody.Sheet(), h.T(messageOf(err))),
-				h.Div(row(ctx, func(ctx context.Context) h.Node {
+				h.H1(heroName.Sheet(), enterName.Sheet(), h.ID("err-title"), h.T("Signed out")),
+				h.P(heroBody.Sheet(), enterBody.Sheet(), h.T(messageOf(err))),
+				h.Div(enterActs.Sheet(), row(ctx, func(ctx context.Context) h.Node {
 					return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Sign in"), Href: "/admin/login?next=" + url.QueryEscape(rest), Common: kit.Common{Attrs: []h.Item{ctaInk.Sheet()}}})
 				})))...)
 		}
 		return h.Section(append(body,
-			h.H1(heroName.Sheet(), h.ID("err-title"), h.T(t(ctx, "err.head"))),
-			h.P(heroBody.Sheet(), h.T(t(ctx, "err.body"))),
-			h.Div(row(ctx, func(ctx context.Context) h.Node {
-				return kit.Button(ctx, kit.ButtonOpts{Label: msg(ctx, "nf.home"), Href: href(ctx, "/"), Leading: cue("home"), Common: kit.Common{Attrs: []h.Item{ctaInk.Sheet()}}})
-			})))...)
+			h.H1(heroName.Sheet(), enterName.Sheet(), h.ID("err-title"), h.T(t(ctx, "err.head"))),
+			h.P(heroBody.Sheet(), enterBody.Sheet(), h.T(t(ctx, "err.body"))),
+			h.Div(enterActs.Sheet(), row(ctx,
+				func(ctx context.Context) h.Node {
+					return kit.Button(ctx, kit.ButtonOpts{Label: msg(ctx, "nf.home"), Href: href(ctx, "/"), Leading: cue("home"), Common: kit.Common{Attrs: []h.Item{ctaInk.Sheet()}}})
+				},
+				func(ctx context.Context) h.Node {
+					return kit.Button(ctx, kit.ButtonOpts{Label: msg(ctx, "enc.all"), Href: href(ctx, "/encores"), Trailing: cue("arrow-right"), Variant: kit.Secondary})
+				},
+			)))...)
 	})
 }

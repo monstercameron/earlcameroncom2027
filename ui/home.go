@@ -90,22 +90,31 @@ func servicesMenu(ctx context.Context) h.Node {
 	}))
 }
 
-// siteNav is the menu. Where the owner is signed in it also has a link to
-// the private chat; everyone else's page has no trace of it. The pages are
-// rendered ahead of time, so the link is added once the page is live.
-func siteNav(ctx context.Context, mode *widgets.ModeToggle, path string) h.Node {
+// ownerRef returns a reactive signal tracking whether the owner is signed in
+// on this browser. Pages may be prerendered, so it starts from ownerSeen
+// (always false on the server) and refreshes from OwnerCookie on mount.
+func ownerRef() (*rx.Signal[bool], h.Item) {
 	owner := rx.New(ownerSeen)
+	return owner, h.OnMount(func(context.Context, *h.ElRef) {
+		ownerSeen = ownerCookie()
+		owner.Set(ownerSeen)
+	})
+}
+
+// siteNav is the menu. Where the owner is signed in it also has links to
+// the blog editor and private chat; everyone else's page has no trace of them.
+// The pages are rendered ahead of time, so the links are added once the page
+// is live.
+func siteNav(ctx context.Context, mode *widgets.ModeToggle, path string) h.Node {
+	owner, onOwner := ownerRef()
 	return h.Div(proseChunk.Sheet(),
 		h.BindAttr("data-owner", func(t *rx.Track) string {
 			if owner.Get(t) {
-				return "yes" // the extra link needs the bar tighter (navOwner)
+				return "yes" // the extra links need the bar tighter (navOwner)
 			}
 			return ""
 		}),
-		h.OnMount(func(context.Context, *h.ElRef) {
-			ownerSeen = ownerCookie()
-			owner.Set(ownerSeen)
-		}),
+		onOwner,
 		h.WithContext(ctx, h.Key(owner.Get, func(ctx context.Context, owner bool) h.Node { return navBar(ctx, mode, path, owner) })))
 }
 
@@ -139,7 +148,10 @@ func navBar(ctx context.Context, mode *widgets.ModeToggle, path string, owner bo
 
 func ownerLinks(ctx context.Context, owner bool, links []widgets.NavLink) []widgets.NavLink {
 	if owner {
-		links = append(links, widgets.NavLink{ID: "nav-chat", Label: msg(ctx, "nav.chat"), Href: "/chat"})
+		links = append(links,
+			widgets.NavLink{ID: "nav-editor", Label: msg(ctx, "nav.editor"), Href: "/admin/posts", Current: onAdmin(ctx)},
+			widgets.NavLink{ID: "nav-chat", Label: msg(ctx, "nav.chat"), Href: "/chat"},
+		)
 	}
 	return links
 }
@@ -463,11 +475,17 @@ func engagements(ctx context.Context) h.Node {
 }
 
 func siteFooter(ctx context.Context, path string) h.Node {
-	return h.Div(footer.Sheet(),
+	owner, onOwner := ownerRef()
+	adminLink := h.WithContext(ctx, h.IfElse(owner.Get, func(ctx context.Context) h.Node {
+		return router.Link("/admin/posts", footerLink.Sheet(), h.T(t(ctx, "foot.editor")))
+	}, func(ctx context.Context) h.Node {
+		return router.Link("/admin/login", footerLink.Sheet(), h.T(t(ctx, "foot.login")))
+	}))
+	return h.Div(footer.Sheet(), onOwner,
 		h.Span(h.T(t(ctx, "foot.built")), kit.Link(ctx, kit.LinkOpts{Label: kit.Lit("GoWebFrameWerks"), Href: "https://github.com/monstercameron/GoWebFrameWerks", External: true, Inherit: true}),
 			h.T(t(ctx, "foot.and")), kit.Link(ctx, kit.LinkOpts{Label: kit.Lit("Widgets"), Href: "https://github.com/monstercameron/GoWebFrameWidgets", External: true, Inherit: true}), h.T(".")),
 		h.Span(h.T("© 2026 Earl Cameron")),
-		langSwitch(ctx, path),
+		h.Div(footerMeta.Sheet(), langSwitch(ctx, path), adminLink),
 	)
 }
 
@@ -492,12 +510,6 @@ func button(label, href string, icon glyph.Name, descID string) slot {
 	}
 }
 
-func link(label, href string) slot {
-	return func(ctx context.Context) h.Node {
-		return kit.Link(ctx, kit.LinkOpts{Label: kit.Lit(label), Href: href, Target: sameTab(href)})
-	}
-}
-
 // otherLangLink is the language switch inside the phone menu, always the
 // menu's last link (on wide screens langSwitch sits beside the toggle).
 func otherLangLink(ctx context.Context, path string) widgets.NavLink {
@@ -518,13 +530,4 @@ func otherLang(ctx context.Context) string {
 func langSwitch(ctx context.Context, path string) h.Node {
 	other := otherLang(ctx)
 	return router.Link(localPath(other, path), langLink.Sheet(), h.Lang(other), h.Attr("hreflang", other), h.T(messages[other]["lang.name"]))
-}
-
-// sameTab says outright that a project's demo or code opens in this tab,
-// like the buttons beside it; only the services menu opens new tabs.
-func sameTab(href string) kit.LinkTarget {
-	if strings.Contains(href, "://") {
-		return kit.LinkSelf
-	}
-	return ""
 }

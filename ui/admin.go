@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/monstercameron/GoWebFrameWidgets/kit"
 	"github.com/monstercameron/GoWebFrameWidgets/widgets"
+	"github.com/monstercameron/earlcameroncom2027/glyph"
 )
 
 // The editor: sign-in, first-run setup, the list of posts and the editor
@@ -26,10 +28,11 @@ import (
 // page (AdminSession); every procedure checks the session again.
 
 func adminRoutes(mux *router.Mux) {
+	// detachLoad works around GoWebFrameWerks#273 on js/wasm.
 	mux.Handle("/admin/login", AdminLoginPage)
-	mux.Handle("/admin/setup", router.Loaded(loadSetup, AdminSetupPage))
-	mux.Handle("/admin/posts", router.Loaded(loadAdminPosts, AdminPostsPage))
-	mux.Handle("/admin/posts/{id}", router.Loaded(loadEditor, AdminEditorPage))
+	mux.Handle("/admin/setup", router.Loaded(detachLoad(loadSetup), AdminSetupPage))
+	mux.Handle("/admin/posts", router.Loaded(detachLoad(loadAdminPosts), AdminPostsPage))
+	mux.Handle("/admin/posts/{id}", router.Loaded(detachLoad(loadEditor), AdminEditorPage))
 }
 
 // adminPage is the site's shell around an editor page, out of the index.
@@ -98,6 +101,7 @@ func AdminLoginPage(ctx context.Context, rc *router.Context) h.Node {
 				problem(failed),
 				kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Sign in"), Type: kit.TypeSubmit, Busy: busy.Get, BusyLabel: kit.Lit("Signing in…"), Common: kit.Common{Attrs: []h.Item{ctaInk.Sheet()}}}),
 			),
+			devLoginSection(ctx, rc, busy, failed),
 		)
 	})
 }
@@ -218,7 +222,7 @@ func postState(p AdminPost) string {
 func signOut(ctx context.Context) slot {
 	return func(ctx context.Context) h.Node {
 		rc := router.From(ctx)
-		return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Sign out"), Variant: kit.Ghost, OnClick: func() {
+		return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Sign out"), Leading: cue("logout"), Variant: kit.Ghost, Common: kit.Common{Size: kit.SizeMd, Attrs: []h.Item{h.Data("ec", "act-signout")}}, OnClick: func() {
 			app.Go(ctx, func(ctx context.Context) {
 				_, _ = AdminSignOut.Call(ctx, struct{}{})
 				forgetOwner()
@@ -232,41 +236,596 @@ func signOut(ctx context.Context) slot {
 	}
 }
 
-// AdminPostsPage lists every post, drafts included, newest first.
-func AdminPostsPage(ctx context.Context, _ *router.Context, data rx.Read[[]AdminPost]) h.Node {
-	posts := data.Peek()
-	return adminPage(ctx, "Posts", func(ctx context.Context) h.Node {
-		list := []h.Item{adminList.Sheet()}
-		for i, p := range posts {
-			state := postState(p)
-			when := p.Updated
-			label := "Edited "
-			if !p.Draft() {
-				when, label = p.Published, map[bool]string{true: "Goes live ", false: "Published "}[state == "Scheduled"]
-			}
-			list = append(list, h.Li(adminRow.Sheet(), partVar[cycle[i%len(cycle)]].Sheet(),
-				h.Div(postText.Sheet(),
-					h.H2(adminRowTitle.Sheet(), router.Link("/admin/posts/"+strconv.FormatInt(p.ID, 10), postLink.Sheet(), h.T(p.Title))),
-					h.P(tagRow.Sheet(), h.Span(stateMark.Sheet(), h.Attr("data-state", strings.ToLower(state)), h.T(state)),
-						h.Span(h.T(label), timeEl(ctx, when)), h.Span(h.T("/blog/"+p.Slug))),
-				),
-			))
+// postSortTime returns the RFC 3339 timestamp shown and sorted in the table.
+func postSortTime(p AdminPost) string {
+	if !p.Draft() {
+		return p.Published
+	}
+	return p.Updated
+}
+
+func postMatchesQuery(p AdminPost, q string) bool {
+	if q == "" {
+		return true
+	}
+	if strings.Contains(strings.ToLower(p.Title), q) ||
+		strings.Contains(strings.ToLower(p.Slug), q) ||
+		strings.Contains("/blog/"+strings.ToLower(p.Slug), q) {
+		return true
+	}
+	for _, tag := range p.Tags {
+		if strings.Contains(strings.ToLower(tag), q) {
+			return true
 		}
+	}
+	return false
+}
+
+func comparePostTitle(a, b AdminPost) int {
+	return strings.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title))
+}
+
+func comparePostStatus(a, b AdminPost) int {
+	return strings.Compare(postState(a), postState(b))
+}
+
+func comparePostSlug(a, b AdminPost) int {
+	return strings.Compare(strings.ToLower(a.Slug), strings.ToLower(b.Slug))
+}
+
+func comparePostDate(a, b AdminPost) int {
+	return postDate(postSortTime(a)).Compare(postDate(postSortTime(b)))
+}
+
+func sortAdminPosts(rows []AdminPost, st widgets.TableSortState) []AdminPost {
+	if st.Column == "" {
+		return rows
+	}
+	var cmp func(a, b AdminPost) int
+	switch st.Column {
+	case "title":
+		cmp = comparePostTitle
+	case "status":
+		cmp = comparePostStatus
+	case "slug":
+		cmp = comparePostSlug
+	case "date":
+		cmp = comparePostDate
+	default:
+		return rows
+	}
+	out := slices.Clone(rows)
+	slices.SortStableFunc(out, func(a, b AdminPost) int {
+		n := cmp(a, b)
+		if st.Descending {
+			return -n
+		}
+		return n
+	})
+	return out
+}
+
+func adminPostCountLabel(shownStart, shownEnd, matched, total int, filtered bool) string {
+	unit := "posts"
+	if matched == 1 {
+		unit = "post"
+	}
+	if matched == 0 {
+		if filtered {
+			return "Showing 0 matching posts (" + strconv.Itoa(total) + " total)"
+		}
+		return "Showing 0 posts"
+	}
+	label := "Showing " + strconv.Itoa(shownStart) + "–" + strconv.Itoa(shownEnd) + " of " + strconv.Itoa(matched) + " " + unit
+	if filtered && matched != total {
+		label += " (" + strconv.Itoa(total) + " total)"
+	}
+	return label
+}
+
+func tagTone(tag string) string {
+	var sum uint32
+	for i := 0; i < len(tag); i++ {
+		sum = sum*31 + uint32(tag[i])
+	}
+	return strconv.Itoa(int(sum % 4))
+}
+
+func postStateTone(state string) widgets.Tone {
+	switch state {
+	case "Published":
+		return widgets.ToneSuccess
+	case "Scheduled":
+		return widgets.ToneWarning
+	default:
+		return widgets.ToneNeutral
+	}
+}
+
+type adminPostsState struct {
+	query    string
+	status   string
+	pageSize int
+	page     int
+	sort     widgets.TableSortState
+}
+
+func parseAdminPostsQuery(rc *router.Context) adminPostsState {
+	st := adminPostsState{
+		status:   "all",
+		pageSize: 10,
+		page:     1,
+		sort:     widgets.TableSortState{Column: "date", Descending: true},
+	}
+	if rc == nil {
+		return st
+	}
+	st.query = rc.PeekQuery("q")
+	switch strings.ToLower(strings.TrimSpace(rc.PeekQuery("status"))) {
+	case "published", "draft", "scheduled":
+		st.status = strings.ToLower(strings.TrimSpace(rc.PeekQuery("status")))
+	}
+	switch rc.PeekQuery("size") {
+	case "5", "10", "25", "50":
+		if n, err := strconv.Atoi(rc.PeekQuery("size")); err == nil {
+			st.pageSize = n
+		}
+	}
+	if n, err := strconv.Atoi(rc.PeekQuery("page")); err == nil && n >= 1 {
+		st.page = n
+	}
+	switch col := strings.ToLower(strings.TrimSpace(rc.PeekQuery("sort"))); col {
+	case "title", "status", "slug", "date":
+		st.sort.Column = col
+		dir := strings.ToLower(strings.TrimSpace(rc.PeekQuery("dir")))
+		if dir == "asc" {
+			st.sort.Descending = false
+		} else if dir == "desc" {
+			st.sort.Descending = true
+		} else {
+			st.sort.Descending = col == "date"
+		}
+	}
+	return st
+}
+
+func sameURLValues(a, b url.Values) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, av := range a {
+		if !slices.Equal(av, b[k]) {
+			return false
+		}
+	}
+	return true
+}
+
+func applyAdminPostsQuery(raw string, st adminPostsState) (next string, changed bool) {
+	cur, err := url.ParseQuery(raw)
+	if err != nil {
+		cur = url.Values{}
+	}
+	vals, _ := url.ParseQuery(raw)
+	if vals == nil {
+		vals = url.Values{}
+	}
+	if q := strings.TrimSpace(st.query); q != "" {
+		vals.Set("q", q)
+	} else {
+		vals.Del("q")
+	}
+	if st.status != "" && st.status != "all" {
+		vals.Set("status", st.status)
+	} else {
+		vals.Del("status")
+	}
+	if st.pageSize != 10 && (st.pageSize == 5 || st.pageSize == 25 || st.pageSize == 50) {
+		vals.Set("size", strconv.Itoa(st.pageSize))
+	} else {
+		vals.Del("size")
+	}
+	if st.page > 1 {
+		vals.Set("page", strconv.Itoa(st.page))
+	} else {
+		vals.Del("page")
+	}
+	if st.sort.Column != "" && !(st.sort.Column == "date" && st.sort.Descending) {
+		vals.Set("sort", st.sort.Column)
+		if st.sort.Descending {
+			vals.Set("dir", "desc")
+		} else {
+			vals.Set("dir", "asc")
+		}
+	} else {
+		vals.Del("sort")
+		vals.Del("dir")
+	}
+	if sameURLValues(cur, vals) {
+		return raw, false
+	}
+	return vals.Encode(), true
+}
+
+func filterAdminPosts(posts []AdminPost, q, status string) []AdminPost {
+	q = strings.ToLower(strings.TrimSpace(q))
+	var out []AdminPost
+	for _, p := range posts {
+		if status != "all" && strings.ToLower(postState(p)) != status {
+			continue
+		}
+		if !postMatchesQuery(p, q) {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// AdminPostsPage lists every post, drafts included, in a paginated admin table.
+func AdminPostsPage(ctx context.Context, rc *router.Context, data rx.Read[[]AdminPost]) h.Node {
+	posts := data.Peek()
+	initState := parseAdminPostsQuery(rc)
+	return adminPage(ctx, "Posts", func(ctx context.Context) h.Node {
 		var body h.Node
 		if len(posts) == 0 {
-			body = h.P(featureText.Sheet(), h.T("No posts yet. Start one with New post."))
+			body = widgets.EmptyState(ctx, widgets.EmptyOpts{
+				Bordered:     true,
+				Compact:      true,
+				HeadingLevel: 2,
+				Title:        kit.Lit("No posts yet"),
+				Text:         kit.Lit("Start your first post with New post."),
+			})
 		} else {
-			body = h.Ul(list...)
+			searchInput := rx.New(initState.query)
+			query := rx.New(initState.query)
+			status := rx.New(initState.status)
+			pageSizeStr := rx.New(strconv.Itoa(initState.pageSize))
+			initMatched := sortAdminPosts(filterAdminPosts(posts, initState.query, initState.status), initState.sort)
+			initPages := 1
+			if len(initMatched) > 0 {
+				initPages = (len(initMatched) + initState.pageSize - 1) / initState.pageSize
+			}
+			initPage := min(max(initState.page, 1), initPages)
+			page := rx.New(initPage)
+			sortState := rx.New(initState.sort)
+
+			isFiltered := func(t *rx.Track) bool {
+				return strings.TrimSpace(query.Get(t)) != "" || status.Get(t) != "all"
+			}
+			pageSize := rx.NewMemo(ctx, func(t *rx.Track) int {
+				n, err := strconv.Atoi(pageSizeStr.Get(t))
+				if err != nil || n < 1 {
+					return 10
+				}
+				return n
+			})
+			matched := rx.NewMemoEqual(ctx, func(a, b []AdminPost) bool { return false }, func(t *rx.Track) []AdminPost {
+				return sortAdminPosts(filterAdminPosts(posts, query.Get(t), status.Get(t)), sortState.Get(t))
+			})
+			totalPages := rx.NewMemo(ctx, func(t *rx.Track) int {
+				n := len(matched.Get(t))
+				ps := pageSize.Get(t)
+				if n == 0 {
+					return 1
+				}
+				return (n + ps - 1) / ps
+			})
+			sliceFor := func(all []AdminPost, cur, ps int) []AdminPost {
+				if len(all) == 0 {
+					return nil
+				}
+				pages := max(1, (len(all)+ps-1)/ps)
+				cur = min(max(cur, 1), pages)
+				start := (cur - 1) * ps
+				end := min(start+ps, len(all))
+				return slices.Clone(all[start:end])
+			}
+			// Bind table rows directly to a pure memo (no WatchSync mirror signal).
+			pageRows := rx.NewMemoEqual(ctx, func(a, b []AdminPost) bool { return false }, func(t *rx.Track) []AdminPost {
+				all := matched.Get(t)
+				ps := pageSize.Get(t)
+				pages := totalPages.Get(t)
+				clamped := min(max(page.Get(t), 1), pages)
+				return sliceFor(all, clamped, ps)
+			})
+			// Sync table state to URL query params only after mount so SSR never
+			// navigates and the first client render cannot loop (see ui/mode.go).
+			syncURLMount := h.OnMount(func(mountCtx context.Context, _ *h.ElRef) {
+				if rc == nil {
+					return
+				}
+				rx.Effect(mountCtx, func(_ context.Context, t *rx.Track) {
+					pages := totalPages.Get(t)
+					curPage := min(max(page.Get(t), 1), pages)
+					st := adminPostsState{
+						query:    query.Get(t),
+						status:   status.Get(t),
+						pageSize: pageSize.Get(t),
+						page:     curPage,
+						sort:     sortState.Get(t),
+					}
+					loc := rc.Location(rx.Untracked())
+					nextQuery, changed := applyAdminPostsQuery(loc.RawQuery, st)
+					if !changed {
+						return
+					}
+					target := loc.Path
+					if nextQuery != "" {
+						target += "?" + nextQuery
+					}
+					if loc.Hash != "" {
+						target += "#" + loc.Hash
+					}
+					rc.Navigate(target, router.WithReplace(), router.WithScroll(false))
+				})
+			})
+
+			resetPage := func() { page.Set(1) }
+			applySearch := func(v string) {
+				if query.Peek() == v {
+					return
+				}
+				rx.Batch(ctx, func() {
+					query.Set(v)
+					page.Set(1)
+				})
+			}
+			searchDebounce := rx.NewDebouncer(ctx, 250*time.Millisecond, func() {
+				applySearch(searchInput.Peek())
+			})
+			clearFilters := func() {
+				searchDebounce.Cancel()
+				rx.Batch(ctx, func() {
+					searchInput.Set("")
+					query.Set("")
+					status.Set("all")
+					page.Set(1)
+				})
+			}
+
+			toggleSort := func(col string) {
+				cur := sortState.Peek()
+				var next widgets.TableSortState
+				switch {
+				case cur.Column != col:
+					next = widgets.TableSortState{Column: col, Descending: false}
+				case !cur.Descending:
+					next = widgets.TableSortState{Column: col, Descending: true}
+				default:
+					next = widgets.TableSortState{}
+				}
+				rx.Batch(ctx, func() {
+					sortState.Set(next)
+					page.Set(1)
+				})
+			}
+
+			thLabel := func(ctx context.Context, icon glyph.Name, text, tone string) h.Node {
+				return h.Span(adminThLabel.Sheet(), h.Data("th-tone", tone),
+					h.Span(adminGlyphSlot.Sheet(), h.Aria("hidden", "true"), cue(icon)(ctx)),
+					h.Span(h.T(text)))
+			}
+			sortHeader := func(ctx context.Context, id, text string, icon glyph.Name, tone string, end bool) h.Node {
+				thItems := []h.Item{adminTh.Sheet(), h.Attr("scope", "col"), h.BindAttr("aria-sort", func(t *rx.Track) string {
+					st := sortState.Get(t)
+					if st.Column != id {
+						return ""
+					}
+					if st.Descending {
+						return "descending"
+					}
+					return "ascending"
+				})}
+				if end {
+					thItems = append(thItems, adminThEnd.Sheet())
+				}
+				btn := h.Button(adminSortBtn.Sheet(), h.Type("button"), h.Click(func() { toggleSort(id) }),
+					h.Span(adminGlyphSlot.Sheet(), h.Data("th-tone", tone), h.Aria("hidden", "true"), cue(icon)(ctx)),
+					h.Span(h.T(text)),
+					h.Span(adminSortMark.Sheet(), h.Data("ec", "sort-mark"), h.Aria("hidden", "true"), h.Text(func(t *rx.Track) string {
+						if sortState.Get(t).Column != id {
+							return "\u2195"
+						}
+						return "\u2191"
+					})))
+				return h.Th(append(thItems, btn)...)
+			}
+			staticHeader := func(ctx context.Context, text string, icon glyph.Name, tone string, end bool) h.Node {
+				thItems := []h.Item{adminTh.Sheet(), h.Attr("scope", "col")}
+				if end {
+					thItems = append(thItems, adminThEnd.Sheet())
+				}
+				return h.Th(append(thItems, thLabel(ctx, icon, text, tone))...)
+			}
+
+			toolbar := h.Div(adminToolbar.Sheet(),
+				h.Div(adminSearchBox.Sheet(),
+					kit.TextField(ctx, kit.TextFieldOpts{
+						Label:       kit.Lit("Search"),
+						Kind:        kit.KindSearch,
+						Placeholder: kit.Lit("Title, slug, or tag…"),
+						Clearable:   true,
+						Value:       searchInput,
+						OnInput: func(v string) {
+							if strings.TrimSpace(v) == "" {
+								searchDebounce.Cancel()
+								applySearch("")
+								return
+							}
+							searchDebounce.Trigger()
+						},
+						OnChange: func(v string) {
+							searchDebounce.Cancel()
+							applySearch(v)
+						},
+						Common: kit.Common{Size: kit.SizeSm},
+					})),
+				kit.Segmented(ctx, kit.SegmentedOpts{
+					Label: kit.Lit("Filter by status"),
+					Value: status,
+					Wrap:  true, Joined: true,
+					Options: []kit.Option{
+						{Value: "all", Label: kit.Lit("All"), Leading: cue("file"), Attrs: []h.Item{h.Data("status", "all")}},
+						{Value: "published", Label: kit.Lit("Published"), Leading: cue("check-circle"), Attrs: []h.Item{h.Data("status", "published")}},
+						{Value: "draft", Label: kit.Lit("Draft"), Leading: cue("edit"), Attrs: []h.Item{h.Data("status", "draft")}},
+						{Value: "scheduled", Label: kit.Lit("Scheduled"), Leading: cue("clock"), Attrs: []h.Item{h.Data("status", "scheduled")}},
+					},
+					OnChange: func(string) { resetPage() },
+					Common:   kit.Common{Size: kit.SizeSm, Motion: kit.Motion{Preset: kit.MotionNone}},
+				}),
+				h.Div(adminSizeBox.Sheet(),
+					kit.Select(ctx, kit.SelectOpts{
+						Label: kit.Lit("Rows per page"),
+						Value: pageSizeStr,
+						Options: []kit.Option{
+							{Value: "5", Label: kit.Lit("5")},
+							{Value: "10", Label: kit.Lit("10")},
+							{Value: "25", Label: kit.Lit("25")},
+							{Value: "50", Label: kit.Lit("50")},
+						},
+						OnChange: func(string) { resetPage() },
+						Common:   kit.Common{Size: kit.SizeSm},
+					})),
+			)
+
+			metaBar := h.Div(adminMetaBar.Sheet(),
+				h.P(adminCount.Sheet(), h.Role("status"), h.Attr("aria-live", "polite"), h.Text(func(t *rx.Track) string {
+					n := len(matched.Get(t))
+					if n == 0 {
+						return adminPostCountLabel(0, 0, 0, len(posts), isFiltered(t))
+					}
+					ps := pageSize.Get(t)
+					cur := min(max(page.Get(t), 1), totalPages.Get(t))
+					start := (cur-1)*ps + 1
+					end := min(start+ps-1, n)
+					return adminPostCountLabel(start, end, n, len(posts), isFiltered(t))
+				})),
+				h.If(isFiltered, func(ctx context.Context) h.Node {
+					return kit.Button(ctx, kit.ButtonOpts{
+						Label:   kit.Lit("Clear filters"),
+						Leading: cue("close"),
+						Variant: kit.Ghost,
+						OnClick: clearFilters,
+						Common:  kit.Common{Size: kit.SizeSm, Attrs: []h.Item{h.Data("ec", "act-clear")}},
+					})
+				}),
+			)
+
+			table := h.Div(h.Role("region"), h.TabIndex(0), h.Attr("aria-label", "Blog posts"), h.Data("ec", "admin-scroll"),
+				h.Table(adminTableEl.Sheet(),
+					h.Thead(h.Tr(
+						sortHeader(ctx, "title", "Title", "file", "cobalt", false),
+						sortHeader(ctx, "status", "Status", "live", "emerald", false),
+						sortHeader(ctx, "slug", "Slug", "link", "cobalt", false),
+						staticHeader(ctx, "Tags", "tag", "amber", false),
+						sortHeader(ctx, "date", "Date", "calendar", "red", true),
+						staticHeader(ctx, "Actions", "sliders", "soft", true),
+					)),
+					h.Tbody(
+						h.If(func(t *rx.Track) bool { return len(matched.Get(t)) == 0 }, func(context.Context) h.Node {
+							return h.Tr(h.Td(adminTdEmpty.Sheet(), h.Attr("colspan", "6"), h.Role("status"),
+								h.T("No matching posts. Clear your search or status filter to see all posts.")))
+						}),
+						h.ForSlice(pageRows.Get, func(p AdminPost) string { return strconv.FormatInt(p.ID, 10) }, func(a, b AdminPost) bool {
+							return a.ID == b.ID && a.Title == b.Title && a.Slug == b.Slug && a.Published == b.Published && a.Updated == b.Updated && slices.Equal(a.Tags, b.Tags)
+						}, func(ctx context.Context, item rx.Read[AdminPost], at rx.Read[int]) h.Node {
+							p := item.Peek()
+							state := postState(p)
+							kind := "Edited"
+							when := p.Updated
+							if !p.Draft() {
+								when = p.Published
+								if state == "Scheduled" {
+									kind = "Goes live"
+								} else {
+									kind = "Published"
+								}
+							}
+							var tagsNode h.Node
+							if len(p.Tags) == 0 {
+								tagsNode = h.Span(adminMutedDash.Sheet(), h.Attr("aria-label", "No tags"), h.T("—"))
+							} else {
+								chips := []h.Item{adminTagList.Sheet()}
+								for _, tag := range p.Tags {
+									chips = append(chips, h.Span(adminTagChip.Sheet(), h.Data("tag-tone", tagTone(tag)), h.T(tag)))
+								}
+								tagsNode = h.Div(chips...)
+							}
+							editPath := "/admin/posts/" + strconv.FormatInt(p.ID, 10)
+							acts := []h.Item{adminActRow.Sheet(),
+								kit.Button(ctx, kit.ButtonOpts{
+									Label:   kit.Lit("Edit"),
+									Href:    editPath,
+									Leading: cue("edit"),
+									Variant: kit.Secondary,
+									Common:  kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Edit " + p.Title), Attrs: []h.Item{h.Data("ec", "row-edit")}},
+								}),
+							}
+							if state == "Published" {
+								acts = append(acts, kit.Button(ctx, kit.ButtonOpts{
+									Label:   kit.Lit("View"),
+									Href:    "/blog/" + p.Slug,
+									Leading: cue("eye"),
+									Variant: kit.Ghost,
+									Common:  kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("View " + p.Title), Attrs: []h.Item{h.Data("ec", "row-view")}},
+								}))
+							}
+							return h.Tr(h.BindAttr("data-stripe", func(t *rx.Track) string {
+								if at.Get(t)%2 == 1 {
+									return "true"
+								}
+								return ""
+							}),
+								h.Th(adminTd.Sheet(), h.Attr("scope", "row"), h.Div(adminPostTitle.Sheet(),
+									router.Link(editPath, adminPostLink.Sheet(), h.T(p.Title)))),
+								h.Td(adminTd.Sheet(), widgets.Badge(ctx, widgets.BadgeOpts{
+									Label:  kit.Lit(state),
+									Tone:   postStateTone(state),
+									Dot:    true,
+									Square: true,
+									Common: kit.Common{Size: kit.SizeSm},
+								})),
+								h.Td(adminTd.Sheet(), h.Code(adminSlugCell.Sheet(), h.T("/blog/"+p.Slug))),
+								h.Td(adminTd.Sheet(), tagsNode),
+								h.Td(adminTd.Sheet(), adminTdEnd.Sheet(), h.Span(adminDateCell.Sheet(),
+									h.Span(adminDateKind.Sheet(), h.T(kind)),
+									timeEl(ctx, when))),
+								h.Td(adminTd.Sheet(), adminTdEnd.Sheet(), h.Div(acts...)),
+							)
+						}),
+					),
+				),
+			)
+
+			pager := h.If(func(t *rx.Track) bool { return len(matched.Get(t)) > 0 }, func(ctx context.Context) h.Node {
+				return h.Div(adminPagerBar.Sheet(),
+					h.P(adminPageInfo.Sheet(), h.Text(func(t *rx.Track) string {
+						pages := totalPages.Get(t)
+						cur := min(max(page.Get(t), 1), pages)
+						return "Page " + strconv.Itoa(cur) + " of " + strconv.Itoa(pages)
+					})),
+					widgets.Pagination(ctx, widgets.PaginationOpts{
+						Common:     kit.Common{Size: kit.SizeSm},
+						Label:      kit.Lit("Posts pagination"),
+						Page:       page,
+						PagesFn:    totalPages.Get,
+						SyncBounds: true,
+					}),
+				)
+			})
+
+			body = h.Div(adminTableWrap.Sheet(), syncURLMount, toolbar, metaBar, table, pager)
 		}
-		return h.Section(adminWide.Sheet(), h.Attr("aria-labelledby", "posts-title"),
+		return h.Section(adminWide.Sheet(), h.Data("ec", "admin-posts"), h.Attr("aria-labelledby", "posts-title"),
 			h.Header(adminTop.Sheet(),
 				h.Div(h.P(heroRole.Sheet(), signature(ctx), h.Span(h.T("Editor"))), h.H1(adminTitle.Sheet(), h.ID("posts-title"), h.T("Posts"))),
 				row(ctx,
 					func(ctx context.Context) h.Node {
-						return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("New post"), Href: "/admin/posts/new", Leading: cue("plus"), Common: kit.Common{Attrs: []h.Item{ctaInk.Sheet()}}})
+						return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("New post"), Href: "/admin/posts/new", Leading: cue("plus"), Common: kit.Common{Size: kit.SizeMd, Attrs: []h.Item{cta.Sheet()}}})
 					},
 					func(ctx context.Context) h.Node {
-						return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("View the blog"), Href: "/blog", Variant: kit.Secondary})
+						return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("View the blog"), Href: "/blog", Leading: cue("eye"), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeMd, Attrs: []h.Item{h.Data("ec", "act-view")}}})
 					},
 					signOut(ctx),
 				)),
@@ -642,15 +1201,17 @@ func AdminEditorPage(ctx context.Context, rc *router.Context, data rx.Read[edito
 						return "Save draft"
 					}
 					return "Save"
-				}), Shortcut: "Control+S", Variant: kit.Secondary, Busy: e.busy.Get,
+				}), Leading: cue("check"), Shortcut: "Control+S", Variant: kit.Secondary, Busy: e.busy.Get,
+					Common:  kit.Common{Size: kit.SizeMd},
 					OnClick: func() { e.save(ctx, e.saved.Peek().Published, "Saved") }})
 			},
 			func(ctx context.Context) h.Node {
 				return h.IfElse(isDraft, func(ctx context.Context) h.Node {
-					return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Publish"), Busy: e.busy.Get, Common: kit.Common{Attrs: []h.Item{ctaInk.Sheet()}},
+					return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Publish"), Leading: cue("send"), Busy: e.busy.Get, Common: kit.Common{Size: kit.SizeMd, Attrs: []h.Item{cta.Sheet()}},
 						OnClick: func() { e.save(ctx, time.Now().UTC().Format(time.RFC3339), "Published") }})
 				}, func(ctx context.Context) h.Node {
-					return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Unpublish"), Variant: kit.Secondary, Busy: e.busy.Get,
+					return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Unpublish"), Leading: cue("arrow-left"), Variant: kit.Secondary, Busy: e.busy.Get,
+						Common:       kit.Common{Size: kit.SizeMd},
 						ConfirmLabel: kit.Lit("Press again to unpublish"),
 						OnClick:      func() { e.save(ctx, "", "Moved back to drafts") }})
 				})

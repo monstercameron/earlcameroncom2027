@@ -55,9 +55,9 @@ func openBlog(ctx context.Context, dir string, logger *slog.Logger) (*blog.Store
 	return s, nil
 }
 
-// blogFiles serves what the blog has outside the app: the Atom feed, the
-// uploaded pictures and videos, YouTube stills for embeds, and a sitemap that lists the posts. Everything else
-// goes on to next.
+// blogFiles serves what the blog has outside the app: the Atom and RSS feeds,
+// the uploaded pictures and videos, YouTube stills for embeds, and a sitemap
+// that lists the posts. Everything else goes on to next.
 func blogFiles(s *blog.Store, public fs.FS, logger *slog.Logger, next http.Handler) http.Handler {
 	images := os.DirFS(s.ImageDir())
 	videos := os.DirFS(s.VideoDir())
@@ -70,6 +70,8 @@ func blogFiles(s *blog.Store, public fs.FS, logger *slog.Logger, next http.Handl
 		switch p := r.URL.Path; {
 		case p == "/blog/feed.xml":
 			feed(s, logger, w, r)
+		case p == "/blog/rss.xml":
+			rssFeed(s, logger, w, r)
 		case strings.HasPrefix(p, "/blog/img/"):
 			picture(images, strings.TrimPrefix(p, "/blog/img/"), w, r)
 		case strings.HasPrefix(p, blog.VideoPrefix):
@@ -94,6 +96,18 @@ func feed(s *blog.Store, logger *slog.Logger, w http.ResponseWriter, r *http.Req
 	w.Header().Set("Content-Type", "application/atom+xml; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=900")
 	http.ServeContent(w, r, "feed.xml", updated, bytes.NewReader(body))
+}
+
+func rssFeed(s *blog.Store, logger *slog.Logger, w http.ResponseWriter, r *http.Request) {
+	body, updated, err := s.RSS(r.Context(), siteURL, "Earl Cameron", 20)
+	if err != nil {
+		logger.ErrorContext(r.Context(), "blog rss feed", "err", err)
+		http.Error(w, "The feed isn't available right now.", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=900")
+	http.ServeContent(w, r, "rss.xml", updated, bytes.NewReader(body))
 }
 
 // picture serves an uploaded picture. Names are content hashes, so a name
