@@ -19,4 +19,4 @@ func cue(n glyph.Name) func(context.Context) h.Node {
 
 // usedGlyphs are the glyphs the site draws; only their special animations
 // ship in the global CSS.
-var usedGlyphs = []glyph.Name{"arrow-right", "arrow-left", "close", "expand", "copy", "play", "chart", "mail", "send", "code", "home", "live", "plus", "menu"}
+var usedGlyphs = []glyph.Name{"arrow-right", "arrow-left", "close", "expand", "external", "copy", "play", "chart", "mail", "send", "code", "home", "live", "plus", "menu", "github", "linkedin"}

@@ -23,9 +23,9 @@ import (
 type part struct{ colour, href string }
 
 var parts = map[string]part{
-	"CashFlux":        {"emerald", "#repertoire"},
+	"CashFlux":        {"emerald", "https://github.com/monstercameron/CashFlux"},
 	"GoWebFrameWerks": {"yellow", "https://github.com/monstercameron/GoWebFrameWerks"},
-	"ArticleFlux":     {"cobalt", "https://feed.earlcameron.com/home"},
+	"ArticleFlux":     {"cobalt", "https://github.com/monstercameron/ArticleFlux"},
 	"CodeFlux":        {"red", "https://github.com/monstercameron/CodeFlux"},
 }
 
@@ -124,13 +124,22 @@ func staff(ctx context.Context, name string, weeks []int, starts []string) h.Nod
 	}
 	// The link's name is exactly the words on screen ("GoWebFrameWerks
 	// 1,527 commits"), so speech and voice control match it (WCAG 2.5.3); the
-	// activity, which only screen readers hear, is its description.
+	// activity and new-tab destination, which only screen readers hear, are its
+	// description. The hover hint stays aria-hidden so it never alters the name
+	// or announces the decorative icon.
 	act := "score-act-" + strings.ToLower(name)
-	return h.A(scoreRow.Sheet(), partVar[p.colour].Sheet(), h.Href(p.href), h.Aria("describedby", act),
+	return h.A(scoreRow.Sheet(), partVar[p.colour].Sheet(), h.Attr("data-ec", "score-row"), h.Href(p.href), h.Target("_blank"), h.Rel("noopener noreferrer"), h.Aria("describedby", act),
 		nameLabel(ctx, name),
-		h.Span(scoreStaff.Sheet(), drawStaff(ctx, wideGeom, wideOnly, weeks, starts), drawStaff(ctx, narrowGeom, narrowOnly, weeks, starts)),
-		h.Span(scoreCount.Sheet(), h.T(commitsText(ctx, total))),
-		h.Span(ds.SrOnly, h.ID(act), h.Attr("aria-hidden", "true"), h.T(staffActivity(ctx, weeks))),
+		h.Span(scoreStaff.Sheet(),
+			drawStaff(ctx, wideGeom, wideOnly, weeks, starts),
+			drawStaff(ctx, narrowGeom, narrowOnly, weeks, starts),
+			h.Span(scoreHint.Sheet(), h.Attr("data-ec", "score-hint"), h.Attr("aria-hidden", "true"),
+				h.T(t(ctx, "score.repo")),
+				cue("external")(ctx),
+			),
+		),
+		h.Span(scoreCount.Sheet(), h.Attr("data-ec", "score-count"), h.T(commitsText(ctx, total))),
+		h.Span(ds.SrOnly, h.ID(act), h.Attr("aria-hidden", "true"), h.T(staffActivity(ctx, weeks)+", "+t(ctx, "score.newTab"))),
 	)
 }
 

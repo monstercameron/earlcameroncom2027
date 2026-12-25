@@ -2,7 +2,7 @@ package glyph
 
 import "github.com/monstercameron/GoWebFrameWerks/h"
 
-// Code: code, terminal, branch, commit, package, bug, sparkle.
+// Code: code, terminal, branch, commit, package, bug, sparkle, github.
 func init() {
 	register(def{name: "code", cat: Code, special: "the brackets open out and the slash draws between them", shapes: func() []h.Item {
 		return []h.Item{
@@ -105,5 +105,17 @@ func init() {
 		play("sparkle", `[data-p="star"]`, "glyph-sparkle", 800, "var(--fw-ease-in-out)"),
 		play("sparkle", `[data-p="s1"]`, "glyph-twinkle", 800, "var(--fw-ease-in-out)", after(200)),
 		play("sparkle", `[data-p="s2"]`, "glyph-twinkle", 800, "var(--fw-ease-in-out)", after(400)),
+	)
+
+	register(def{name: "github", cat: Code, special: "the tail wags once", shapes: func() []h.Item {
+		return []h.Item{
+			p("M15 20.5v-3.1c0-1-.35-1.9-.95-2.6 3.1-.35 5.95-1.5 5.95-6.1a4.7 4.7 0 0 0-1.25-3.2 4.3 4.3 0 0 0-.1-3.1s-1-.3-3.35 1.25a11.5 11.5 0 0 0-6.6 0C6.3 2.1 5.3 2.4 5.3 2.4a4.3 4.3 0 0 0-.1 3.1A4.7 4.7 0 0 0 4 8.7c0 4.6 2.85 5.75 5.95 6.1-.6.7-.95 1.6-.95 2.6v3.1", part("cat")),
+			p("M9 18c-3.8 1.2-3.9-2-5.5-2.1", part("tail")),
+		}
+	}})
+	addCSS(
+		origin("github", `[data-p="tail"]`, 9, 18),
+		kf("glyph-github-tail", "25%", "transform: rotate(16deg)", "55%", "transform: rotate(-10deg)", "80%", "transform: rotate(4deg)"),
+		play("github", `[data-p="tail"]`, "glyph-github-tail", 680, "var(--fw-ease-in-out)"),
 	)
 }

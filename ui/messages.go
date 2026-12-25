@@ -33,6 +33,7 @@ var messages = map[string]map[string]string{
 		"stat.weeks":     "weeks shipped",
 		"of":             "of",
 		"hero.shotLabel": "CashFlux, live with sample data: one of its 50 screens",
+		"hero.shotExt":   "External link, opens in a new tab",
 		"hero.shotAlt":   "CashFlux on a phone, December 2026: income $5,900.00, spending $2,931.25, net +$2,968.75, savings rate 50%",
 
 		"rep.title":    "Repertoire",
@@ -93,6 +94,8 @@ var messages = map[string]map[string]string{
 		"score.table":  "Read the score as a table",
 		"score.active": "active in {n} of {total} weeks",
 		"score.live":   "live",
+		"score.repo":   "See repo",
+		"score.newTab": "opens repository on GitHub in a new tab",
 		"score.week":   "Week of {date}: {commits}",
 		"commits.one":  "1 commit",
 		"commits":      "{count} commits",
@@ -293,6 +296,7 @@ var messages = map[string]map[string]string{
 		"stat.weeks":     "semanas con entregas",
 		"of":             "de",
 		"hero.shotLabel": "CashFlux en vivo con datos de ejemplo: una de sus 50 pantallas",
+		"hero.shotExt":   "Enlace externo, se abre en una pestaña nueva",
 		"hero.shotAlt":   "CashFlux en un teléfono, diciembre de 2026: ingresos $5,900.00, gastos $2,931.25, neto +$2,968.75, tasa de ahorro del 50 %",
 
 		"rep.title":    "Repertorio",
@@ -353,6 +357,8 @@ var messages = map[string]map[string]string{
 		"score.table":  "Ver la partitura como tabla",
 		"score.active": "con actividad en {n} de {total} semanas",
 		"score.live":   "en vivo",
+		"score.repo":   "Ver repositorio",
+		"score.newTab": "abre el repositorio en GitHub en una pestaña nueva",
 		"score.week":   "Semana del {date}: {commits}",
 		"commits.one":  "1 commit",
 		"commits":      "{count} commits",

@@ -2,7 +2,7 @@ package glyph
 
 import "github.com/monstercameron/GoWebFrameWerks/h"
 
-// Communication: mail, chat, send, link, bell.
+// Communication: mail, chat, send, link, bell, linkedin.
 func init() {
 	register(def{name: "mail", cat: Communication, special: "the flap opens and closes", shapes: func() []h.Item {
 		return []h.Item{r(3, 5, 18, 14, 2, part("env")), p("M3.5 7l8.5 6 8.5-6", part("flap"))}
@@ -64,5 +64,19 @@ func init() {
 		play("bell", `[data-p="bell"]`, "glyph-bell", 900, "var(--fw-ease-out)"),
 		play("bell", `[data-p="clapper"]`, "glyph-bell", 900, "var(--fw-ease-out)", after(70)),
 		play("bell", `[data-p="dot"]`, "glyph-bell-dot", 420, "var(--fw-ease-spring)", after(500), "both"),
+	)
+
+	register(def{name: "linkedin", cat: Communication, special: "the dot hops inside the mark", shapes: func() []h.Item {
+		return []h.Item{
+			r(3.5, 3.5, 17, 17, 3, part("frame")),
+			c(7.5, 7.6, 0.9, part("dot"), filled()),
+			p("M7.5 10.7v5.8", part("i")),
+			g("n", p("M11 16.5v-6"), p("M11 13a2.75 2.75 0 0 1 5.5 0v3.5")),
+		}
+	}})
+	addCSS(
+		origin("linkedin", `[data-p="dot"]`, 7.5, 7.6),
+		kf("glyph-linkedin-dot", "35%", "transform: translateY(-1.5px) scale(1.15)", "70%", "transform: translateY(0.4px) scale(0.95)"),
+		play("linkedin", `[data-p="dot"]`, "glyph-linkedin-dot", 560, "var(--fw-ease-out)"),
 	)
 }

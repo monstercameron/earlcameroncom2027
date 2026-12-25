@@ -16,6 +16,7 @@ import (
 	"github.com/monstercameron/GoWebFrameWidgets/widgets"
 
 	"github.com/monstercameron/earlcameroncom2027/content"
+	"github.com/monstercameron/earlcameroncom2027/glyph"
 )
 
 type slot = func(context.Context) h.Node
@@ -187,9 +188,13 @@ func hero(ctx context.Context) h.Node {
 					statItem(ctx, "cobalt", []h.Item{h.T(num(ctx, n))}, t(ctx, "stat.commits")),
 					statItem(ctx, "red", []h.Item{h.T(strconv.Itoa(weeks) + " "), h.Span(statOf.Sheet(), h.T(t(ctx, "of"))), h.T(" " + strconv.Itoa(total))}, t(ctx, "stat.weeks")),
 				),
-				h.A(nowShot.Sheet(), enterShot.Sheet(), h.Href(demo),
+				h.A(nowShot.Sheet(), enterShot.Sheet(), partVar["emerald"].Sheet(), h.Attr("data-ec", "shot-ext"), h.Href(demo), h.Target("_blank"), h.Rel("noopener noreferrer"), h.Aria("describedby", "shot-ext-hero"),
 					h.Span(statLabel.Sheet(), h.T(t(ctx, "hero.shotLabel"))),
-					h.Img(shot.Sheet(), nowImg.Sheet(), h.Src("/img/work/CashFlux-hero.webp"), h.Alt(t(ctx, "hero.shotAlt")), h.Attr("width", "746"), h.Attr("height", "336"), h.Group(lazy()...)),
+					h.Span(shotLink.Sheet(), shotExt.Sheet(),
+						h.Img(shot.Sheet(), nowImg.Sheet(), h.Src("/img/work/CashFlux-hero.webp"), h.Alt(t(ctx, "hero.shotAlt")), h.Attr("width", "746"), h.Attr("height", "336"), h.Group(lazy()...)),
+						h.Span(shotBadge.Sheet(), h.Attr("data-ec", "shot-badge"), h.Attr("aria-hidden", "true"), cue("external")(ctx)),
+					),
+					h.Span(ds.SrOnly, h.ID("shot-ext-hero"), h.Attr("aria-hidden", "true"), h.T(t(ctx, "hero.shotExt"))),
 				),
 			),
 		),
@@ -244,12 +249,19 @@ func repertoire(ctx context.Context) h.Node {
 		if p.Note != "" {
 			text += " " + p.Note
 		}
+		desc := "shot-ext-" + strings.ToLower(p.Repo)
+		linkDesc := "link-ext-" + strings.ToLower(p.Repo)
+		shotItems := append([]h.Item{shotLink.Sheet(), shotExt.Sheet(), h.Attr("data-ec", "shot-ext"), h.Href(p.Href), h.Target("_blank"), h.Rel("noopener noreferrer"), h.Attr("aria-label", t(ctx, "open", i18n.Str("name", p.Name))), h.Aria("describedby", desc), skipTab}, shots(ctx, p.Repo, p.Name)...)
+		shotItems = append(shotItems,
+			h.Span(shotBadge.Sheet(), h.Attr("data-ec", "shot-badge"), h.Attr("aria-hidden", "true"), cue("external")(ctx)),
+			h.Span(ds.SrOnly, h.ID(desc), h.Attr("aria-hidden", "true"), h.T(t(ctx, "hero.shotExt"))),
+		)
 		support = append(support, h.Article(card.Sheet(), partVar[pt.colour].Sheet(),
-			h.A(append([]h.Item{shotLink.Sheet(), h.Href(p.Href), h.Attr("aria-label", t(ctx, "open", i18n.Str("name", p.Name))), skipTab}, shots(ctx, p.Repo, p.Name)...)...),
+			h.A(shotItems...),
 			h.H3(workName.Sheet(), h.T(p.Name)),
 			h.P(meta.Sheet(), h.T(status(p))),
 			h.P(featureText.Sheet(), h.T(text)),
-			kit.Link(ctx, kit.LinkOpts{Label: kit.Lit(linkLabel(ctx, p)), Href: p.Href, Target: sameTab(p.Href)}),
+			extTextLink(ctx, linkLabel(ctx, p), p.Href, linkDesc),
 		))
 	}
 	return movement("repertoire", "I", t(ctx, "rep.title"), t(ctx, "rep.note"),
@@ -268,9 +280,12 @@ func repertoire(ctx context.Context) h.Node {
 					},
 				),
 			),
-			h.A(shotLink.Sheet(), orderFirst.Sheet(), h.Href(hp.Href), h.Attr("aria-label", t(ctx, "rep.demo")),
+			h.A(shotLink.Sheet(), orderFirst.Sheet(), shotExt.Sheet(), h.Attr("data-ec", "shot-ext"), h.Href(hp.Href), h.Target("_blank"), h.Rel("noopener noreferrer"), h.Attr("aria-label", t(ctx, "rep.demo")), h.Aria("describedby", "shot-ext-rep"),
 				h.Img(shot.Sheet(), narrowOnly.Sheet(), h.Src("/img/work/CashFlux-phone.webp"), h.Alt(t(ctx, "rep.altPhone")), h.Attr("width", "800"), h.Attr("height", "570"), h.Group(lazy()...)),
-				h.Img(shot.Sheet(), wideOnly.Sheet(), h.Src("/img/work/CashFlux.webp"), h.Alt(t(ctx, "rep.altWide")), h.Attr("width", "990"), h.Attr("height", "374"), h.Group(lazy()...))),
+				h.Img(shot.Sheet(), wideOnly.Sheet(), h.Src("/img/work/CashFlux.webp"), h.Alt(t(ctx, "rep.altWide")), h.Attr("width", "990"), h.Attr("height", "374"), h.Group(lazy()...)),
+				h.Span(shotBadge.Sheet(), h.Attr("data-ec", "shot-badge"), h.Attr("aria-hidden", "true"), cue("external")(ctx)),
+				h.Span(ds.SrOnly, h.ID("shot-ext-rep"), h.Attr("aria-hidden", "true"), h.T(t(ctx, "hero.shotExt"))),
+			),
 		),
 		h.Div(support...),
 	)
@@ -300,6 +315,16 @@ func linkLabel(ctx context.Context, p content.Project) string {
 		return t(ctx, "open", i18n.Str("name", p.Name))
 	}
 	return t(ctx, "onGitHub", i18n.Str("name", p.Name))
+}
+
+// extTextLink renders a text link that opens in a new tab with the site's
+// box-with-arrow external glyph instead of kit.Link's bare diagonal arrow.
+func extTextLink(ctx context.Context, label, href, descID string) h.Node {
+	return h.A(extLink.Sheet(), h.Attr("data-ec", "ext-text"), h.Href(href), h.Target("_blank"), h.Rel("noopener noreferrer"), h.Aria("describedby", descID),
+		h.Span(extLinkText.Sheet(), h.Attr("data-ec", "ext-label"), h.T(label)),
+		cue("external")(ctx),
+		h.Span(ds.SrOnly, h.ID(descID), h.Attr("aria-hidden", "true"), h.T(t(ctx, "hero.shotExt"))),
+	)
 }
 
 func status(p content.Project) string {
@@ -334,7 +359,14 @@ func rehearsal(ctx context.Context) h.Node {
 		h.Figure(excerpt.Sheet(),
 			h.Figcaption(featureText.Sheet(), h.T(t(ctx, "reh.caption"))),
 			// The quotation stays in English; lang tells screen readers so (WCAG 3.1.2).
-			h.Blockquote(append([]h.Item{excerptBody.Sheet(), h.Lang("en"), h.Cite("https://github.com/monstercameron/GoWebFrameWerks/blob/main/AGENTS.md"), h.P(excerptFile.Sheet(), h.T("GoWebFrameWerks/AGENTS.md"))}, excerptLines()...)...),
+			h.Blockquote(append([]h.Item{excerptBody.Sheet(), h.Lang("en"), h.Cite(agentsURL),
+				h.P(excerptFile.Sheet(),
+					h.A(excerptFileLink.Sheet(), h.Attr("data-ec", "ext-text"), h.Href(agentsURL), h.Target("_blank"), h.Rel("noopener noreferrer"), h.Aria("describedby", "link-ext-agents"),
+						h.Span(extLinkText.Sheet(), h.Attr("data-ec", "ext-label"), h.T("GoWebFrameWerks/AGENTS.md")),
+						cue("external")(ctx),
+						h.Span(ds.SrOnly, h.ID("link-ext-agents"), h.Attr("aria-hidden", "true"), h.T(t(ctx, "hero.shotExt"))),
+					),
+				)}, excerptLines()...)...),
 		))
 }
 
@@ -345,6 +377,9 @@ func excerptLines() []h.Item {
 	}
 	return out
 }
+
+// agentsURL points to AGENTS.md in the GoWebFrameWerks repository.
+const agentsURL = "https://github.com/monstercameron/GoWebFrameWerks/blob/main/AGENTS.md"
 
 // agentsExcerpt is quoted from AGENTS.md in the GoWebFrameWerks repository.
 const agentsExcerpt = `Every human and AI agent contributing to GoWebFrameWerks MUST follow this guide together with spec.md and the Google Go Style Guide.
@@ -420,9 +455,10 @@ func engagements(ctx context.Context) h.Node {
 		h.P(h.A(mailLink.Sheet(), h.Href("mailto:"+email), h.T(email))),
 		h.Div(engageRow.Sheet(), h.Attr("data-ec", "engage"),
 			kit.Button(ctx, kit.ButtonOpts{Label: msg(ctx, "cta.email"), Href: "mailto:" + email, Leading: cue("send"), Common: kit.Common{Size: kit.SizeLg, Attrs: []h.Item{ctaInk.Sheet()}}}),
-			button("GitHub", "https://github.com/monstercameron")(ctx),
-			button("LinkedIn", "https://www.linkedin.com/in/earl-cameron/")(ctx),
+			button("GitHub", "https://github.com/monstercameron", "github", "eng-ext")(ctx),
+			button("LinkedIn", "https://www.linkedin.com/in/earl-cameron/", "linkedin", "eng-ext")(ctx),
 		),
+		h.Span(ds.SrOnly, h.ID("eng-ext"), h.Attr("aria-hidden", "true"), h.T(t(ctx, "hero.shotExt"))),
 	)
 }
 
@@ -442,9 +478,17 @@ func row(ctx context.Context, items ...slot) h.Node {
 // tight is the row gap of the role list.
 var tight = widgets.GapSM
 
-func button(label, href string) slot {
+func button(label, href string, icon glyph.Name, descID string) slot {
 	return func(ctx context.Context) h.Node {
-		return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit(label), Href: href, Variant: kit.Secondary, Size: kit.SizeLg})
+		return kit.Button(ctx, kit.ButtonOpts{
+			Label:    kit.Lit(label),
+			Href:     href,
+			Target:   "_blank",
+			Leading:  cue(icon),
+			Trailing: cue("external"),
+			Variant:  kit.Secondary,
+			Common:   kit.Common{Size: kit.SizeLg, Attrs: []h.Item{h.Aria("describedby", descID)}},
+		})
 	}
 }
 

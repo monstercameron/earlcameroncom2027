@@ -292,12 +292,18 @@ var (
 	sigPill   = sheet("display: block; inline-size: 1.3rem; block-size: 0.6rem; background: var(--part); border-radius: var(--fw-radius-full)")
 
 	// Hero.
-	heroWrap  = sheet("display: grid; gap: var(--fw-space-lg); padding-block: var(--fw-space-lg) 0")
-	heroTop   = sheet("display: grid; grid-template-columns: minmax(0, 8fr) minmax(0, 4fr); gap: var(--fw-space-xl); align-items: start", "grid-template-columns: minmax(0, 1fr); gap: var(--fw-space-lg)")
-	heroCopy  = sheet("display: grid; gap: var(--fw-space-md); align-content: start")
-	stats     = sheet("display: grid; gap: var(--fw-space-md); margin: 3.4rem 0 0", "margin: 0")
-	statList  = sheet("display: grid; gap: var(--fw-space-md); margin: 0", "grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--fw-space-sm)")
-	nowShot   = sheet("display: grid; gap: var(--fw-space-sm); color: inherit; text-decoration: none; margin-block-start: var(--fw-space-sm); padding-block-start: var(--fw-space-sm); border-block-start: var(--fw-border-width) solid var(--fw-border-strong)", "display: none")
+	heroWrap = sheet("display: grid; gap: var(--fw-space-lg); padding-block: var(--fw-space-lg) 0")
+	heroTop  = sheet("display: grid; grid-template-columns: minmax(0, 8fr) minmax(0, 4fr); gap: var(--fw-space-xl); align-items: start", "grid-template-columns: minmax(0, 1fr); gap: var(--fw-space-lg)")
+	heroCopy = sheet("display: grid; gap: var(--fw-space-md); align-content: start")
+	stats    = sheet("display: grid; gap: var(--fw-space-md); margin: 3.4rem 0 0", "margin: 0")
+	statList = sheet("display: grid; gap: var(--fw-space-md); margin: 0", "grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--fw-space-sm)")
+	nowShot  = &ds.Lazy{Build: func() css.Sheet {
+		return css.Style(
+			css.Decls("display: grid; gap: var(--fw-space-sm); color: inherit; text-decoration: none; margin-block-start: var(--fw-space-sm); padding-block-start: var(--fw-space-sm); border-block-start: var(--fw-border-width) solid var(--fw-border-strong); border-radius: var(--fw-radius-sm)"),
+			css.Media(ds.BelowMD, css.Decls("display: none")),
+			ds.FocusRing,
+		)
+	}}
 	stat      = sheet("display: grid; gap: 0.15rem; padding-block-start: var(--fw-space-sm); border-block-start: var(--fw-border-width-accent) solid var(--part)")
 	statNum   = sheet("font-family: var(--fw-font-display); font-size: clamp(2.25rem, 4.6vw, 3.75rem); line-height: 1; font-variant-numeric: lining-nums", "font-size: 1.85rem")
 	statLabel = sheet("margin: 0; font-size: var(--fw-text-md); color: var(--fw-fg-soft); line-height: 1.3", "font-size: var(--fw-text-xs)")
@@ -336,34 +342,41 @@ var (
 	compact = sheet("grid-row: span 8; grid-template-rows: subgrid")
 	// Services: a sample beside its text, cards that put the offer before
 	// the proof, and the brief with its letter.
-	sampleBox    = sheet("display: grid; gap: var(--fw-space-md); align-content: start; padding-inline-start: var(--fw-space-lg); border-inline-start: var(--fw-border-width) solid var(--fw-border-strong)", "padding-inline-start: 0; border-inline-start: 0; padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width) solid var(--fw-border-strong)")
-	serviceCard  = sheet("display: grid; grid-template-rows: subgrid; grid-row: span 5; gap: var(--fw-space-sm); padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width-accent) solid var(--part)")
-	proName      = sheet("font-size: clamp(2.25rem, 3.4vw, 3rem); line-height: 1.02; text-wrap: balance", "font-size: 2.25rem")
-	proBox       = sheet("display: grid; gap: var(--fw-space-lg); padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width-accent) solid var(--part)", "display: grid; gap: var(--fw-space-md); padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width-accent) solid var(--part)")
-	proFigure    = sheet("margin: 0; display: grid; gap: var(--fw-space-sm)")
-	proCaption   = sheet("display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: var(--fw-space-sm) var(--fw-space-lg)")
-	servicePair  = sheet("display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--fw-space-sm) var(--fw-space-lg); padding-block-start: var(--fw-space-lg)", "grid-template-columns: minmax(0, 1fr); row-gap: var(--fw-space-sm); padding-block-start: var(--fw-space-sm)")
-	answers      = sheet("display: grid; max-inline-size: 48rem")
-	briefSplit   = sheet("display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--fw-space-xl); align-items: start", "grid-template-columns: minmax(0, 1fr); gap: var(--fw-space-lg)")
-	briefForm    = sheet("display: grid; gap: var(--fw-space-lg)")
-	letterBox    = sheet("position: sticky; top: 6rem; display: grid; gap: var(--fw-space-md); padding: var(--fw-space-lg); background: var(--fw-surface); border: var(--fw-border-width) solid var(--fw-border-strong); border-block-start: var(--fw-border-width-accent) solid var(--part); border-radius: var(--fw-radius-sm); box-shadow: var(--fw-shadow-md)", "position: static; padding: var(--fw-space-md)")
-	letterTitle  = sheet("margin: 0; font-family: var(--fw-font-display); font-weight: 400; font-size: var(--fw-text-2xl); line-height: 1.05")
-	letterRows   = sheet("display: grid; gap: var(--fw-space-md); margin: 0")
-	letterHead   = sheet("font-style: italic; color: var(--fw-fg-soft); font-size: var(--fw-text-md)")
-	letterText   = sheet("margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fw-text-lg); line-height: 1.45; min-block-size: 1.45em; border-block-end: var(--fw-border-width) solid var(--fw-border)")
-	excerpt      = sheet("margin: 0; display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: var(--fw-space-xl); align-items: start", "grid-template-columns: minmax(0, 1fr); gap: var(--fw-space-sm)")
-	featureRule  = sheet("display: grid", "display: grid; border-block-start: var(--fw-border-width-accent) solid var(--part); padding-block-start: var(--fw-space-md)")
-	featureText2 = sheet("display: grid; gap: var(--fw-space-sm); align-content: start; padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width-accent) solid var(--part)", "padding-block-start: 0; border-block-start: 0")
-	excerptBody  = sheet("margin: 0; display: grid; gap: var(--fw-space-sm); padding: var(--fw-space-md) var(--fw-space-lg); background: var(--fw-surface); border: var(--fw-border-width) solid var(--fw-border); border-inline-start: var(--fw-border-width-accent) solid var(--fw-fg); border-radius: var(--fw-radius-sm); font-family: ui-monospace, \"JetBrains Mono\", \"SFMono-Regular\", Menlo, Consolas, monospace; font-size: 0.9375rem; line-height: 1.6")
-	excerptFile  = sheet("margin: 0; font-size: var(--fw-text-xs); color: var(--fw-fg-soft); padding-block-end: var(--fw-space-xs); border-block-end: var(--fw-border-width) solid var(--fw-border)")
-	excerptLine  = sheet("margin: 0")
-	availRow     = sheet("margin: 0; padding-block-start: var(--fw-space-md); font-size: var(--fw-text-lg)")
-	orderFirst   = sheet("display: block", "order: -1")
-	compactBox   = sheet("display: grid; align-content: start; gap: var(--fw-space-md); grid-row: span 7; grid-template-rows: subgrid; scroll-margin-top: var(--fw-space-md)")
-	factsBox     = sheet("position: sticky; top: 6rem; grid-column: 2; grid-row: 1 / span 5", "position: static; grid-column: 1; grid-row: 3")
-	fullBody     = sheet("display: grid; grid-template-columns: minmax(0, 42rem) minmax(0, 1fr); gap: var(--fw-space-lg) var(--fw-space-xl); align-items: start; align-content: start", "grid-template-columns: minmax(0, 1fr)")
-	workEntry    = sheet("display: grid; gap: var(--fw-space-sm); align-content: start; padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width-accent) solid var(--part)")
-	stepEntry    = sheet("display: grid; gap: var(--fw-space-sm); align-content: start; padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width-accent) solid var(--fw-fg)",
+	sampleBox       = sheet("display: grid; gap: var(--fw-space-md); align-content: start; padding-inline-start: var(--fw-space-lg); border-inline-start: var(--fw-border-width) solid var(--fw-border-strong)", "padding-inline-start: 0; border-inline-start: 0; padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width) solid var(--fw-border-strong)")
+	serviceCard     = sheet("display: grid; grid-template-rows: subgrid; grid-row: span 5; gap: var(--fw-space-sm); padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width-accent) solid var(--part)")
+	proName         = sheet("font-size: clamp(2.25rem, 3.4vw, 3rem); line-height: 1.02; text-wrap: balance", "font-size: 2.25rem")
+	proBox          = sheet("display: grid; gap: var(--fw-space-lg); padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width-accent) solid var(--part)", "display: grid; gap: var(--fw-space-md); padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width-accent) solid var(--part)")
+	proFigure       = sheet("margin: 0; display: grid; gap: var(--fw-space-sm)")
+	proCaption      = sheet("display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: var(--fw-space-sm) var(--fw-space-lg)")
+	servicePair     = sheet("display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--fw-space-sm) var(--fw-space-lg); padding-block-start: var(--fw-space-lg)", "grid-template-columns: minmax(0, 1fr); row-gap: var(--fw-space-sm); padding-block-start: var(--fw-space-sm)")
+	answers         = sheet("display: grid; max-inline-size: 48rem")
+	briefSplit      = sheet("display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--fw-space-xl); align-items: start", "grid-template-columns: minmax(0, 1fr); gap: var(--fw-space-lg)")
+	briefForm       = sheet("display: grid; gap: var(--fw-space-lg)")
+	letterBox       = sheet("position: sticky; top: 6rem; display: grid; gap: var(--fw-space-md); padding: var(--fw-space-lg); background: var(--fw-surface); border: var(--fw-border-width) solid var(--fw-border-strong); border-block-start: var(--fw-border-width-accent) solid var(--part); border-radius: var(--fw-radius-sm); box-shadow: var(--fw-shadow-md)", "position: static; padding: var(--fw-space-md)")
+	letterTitle     = sheet("margin: 0; font-family: var(--fw-font-display); font-weight: 400; font-size: var(--fw-text-2xl); line-height: 1.05")
+	letterRows      = sheet("display: grid; gap: var(--fw-space-md); margin: 0")
+	letterHead      = sheet("font-style: italic; color: var(--fw-fg-soft); font-size: var(--fw-text-md)")
+	letterText      = sheet("margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fw-text-lg); line-height: 1.45; min-block-size: 1.45em; border-block-end: var(--fw-border-width) solid var(--fw-border)")
+	excerpt         = sheet("margin: 0; display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: var(--fw-space-xl); align-items: start", "grid-template-columns: minmax(0, 1fr); gap: var(--fw-space-sm)")
+	featureRule     = sheet("display: grid", "display: grid; border-block-start: var(--fw-border-width-accent) solid var(--part); padding-block-start: var(--fw-space-md)")
+	featureText2    = sheet("display: grid; gap: var(--fw-space-sm); align-content: start; padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width-accent) solid var(--part)", "padding-block-start: 0; border-block-start: 0")
+	excerptBody     = sheet("margin: 0; display: grid; gap: var(--fw-space-sm); padding: var(--fw-space-md) var(--fw-space-lg); background: var(--fw-surface); border: var(--fw-border-width) solid var(--fw-border); border-inline-start: var(--fw-border-width-accent) solid var(--fw-fg); border-radius: var(--fw-radius-sm); font-family: ui-monospace, \"JetBrains Mono\", \"SFMono-Regular\", Menlo, Consolas, monospace; font-size: 0.9375rem; line-height: 1.6")
+	excerptFile     = sheet("margin: 0; font-size: var(--fw-text-xs); color: var(--fw-fg-soft); padding-block-end: var(--fw-space-xs); border-block-end: var(--fw-border-width) solid var(--fw-border)")
+	excerptFileLink = &ds.Lazy{Build: func() css.Sheet {
+		return css.Style(
+			css.Decls("display: inline-flex; align-items: center; gap: 0.35rem; min-width: 0; font: inherit; color: inherit; text-decoration: none; border-radius: var(--fw-radius-sm); cursor: pointer"),
+			css.Media(motionOK, css.Decls("transition: var(--fw-transition-color)")),
+			ds.Touch(), ds.FocusRing,
+		)
+	}}
+	excerptLine = sheet("margin: 0")
+	availRow    = sheet("margin: 0; padding-block-start: var(--fw-space-md); font-size: var(--fw-text-lg)")
+	orderFirst  = sheet("display: block", "order: -1")
+	compactBox  = sheet("display: grid; align-content: start; gap: var(--fw-space-md); grid-row: span 7; grid-template-rows: subgrid; scroll-margin-top: var(--fw-space-md)")
+	factsBox    = sheet("position: sticky; top: 6rem; grid-column: 2; grid-row: 1 / span 5", "position: static; grid-column: 1; grid-row: 3")
+	fullBody    = sheet("display: grid; grid-template-columns: minmax(0, 42rem) minmax(0, 1fr); gap: var(--fw-space-lg) var(--fw-space-xl); align-items: start; align-content: start", "grid-template-columns: minmax(0, 1fr)")
+	workEntry   = sheet("display: grid; gap: var(--fw-space-sm); align-content: start; padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width-accent) solid var(--part)")
+	stepEntry   = sheet("display: grid; gap: var(--fw-space-sm); align-content: start; padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width-accent) solid var(--fw-fg)",
 		"grid-template-columns: 2.25rem minmax(0, 1fr); gap: 0.2rem var(--fw-space-sm); padding-block-start: var(--fw-space-sm); border-block-start: var(--fw-border-width) solid var(--fw-border-strong)")
 	stepNum  = sheet("font-family: var(--fw-font-body); color: var(--fw-fg-soft); font-size: var(--fw-text-2xl); line-height: 1", "grid-row: span 2; font-size: var(--fw-text-xl)")
 	stepName = sheet("margin: 0; font-weight: 600; font-size: var(--fw-text-lg)")
@@ -371,8 +384,32 @@ var (
 	// Images: a framed screenshot that links to the project.
 	shot = sheet("display: block; inline-size: 100%; block-size: auto; border-radius: var(--fw-radius-md); border: var(--fw-border-width) solid var(--fw-border-strong); box-shadow: var(--fw-shadow-md)")
 	// frame gives every card image the same 16:10 box, so titles line up.
-	frame    = sheet("aspect-ratio: 16 / 10; object-fit: cover; object-position: top center")
-	shotLink = sheet("display: block; border-radius: var(--fw-radius-md)")
+	frame     = sheet("aspect-ratio: 16 / 10; object-fit: cover; object-position: top center")
+	shotLink  = sheet("display: block; border-radius: var(--fw-radius-md)")
+	shotExt   = sheet("position: relative")
+	shotBadge = &ds.Lazy{Build: func() css.Sheet {
+		return css.Style(
+			css.Decls("position: absolute; inset-block-start: var(--fw-space-xs); inset-inline-end: var(--fw-space-xs); display: inline-flex; align-items: center; justify-content: center; inline-size: 1.85rem; block-size: 1.85rem; background: var(--fw-bg); color: var(--fw-fg); border: var(--fw-border-width) solid var(--fw-border-strong); border-radius: var(--fw-radius-full); box-shadow: var(--fw-shadow-sm); font-size: var(--fw-text-sm); line-height: 1; pointer-events: none; z-index: 1"),
+			css.Media(motionOK, css.Decls("transition: var(--fw-transition-transform), border-color var(--fw-duration-long) var(--fw-ease-out), box-shadow var(--fw-duration-long) var(--fw-ease-out)")),
+		)
+	}}
+	shotBadgeHover = css.GlobalMedia(css.LayerBaseState, "(hover: hover)", `[data-ec="shot-ext"]:is(:hover, :focus-visible) [data-ec="shot-badge"]`, css.Decls("border-color: var(--part); box-shadow: var(--fw-shadow-md)"))
+	shotBadgeLift  = css.GlobalMedia(css.LayerBaseState, "(hover: hover) and "+motionOK, `[data-ec="shot-ext"]:is(:hover, :focus-visible) [data-ec="shot-badge"]`, css.Decls("transform: translateY(var(--fw-motion-lift))"))
+	extLink        = &ds.Lazy{Build: func() css.Sheet {
+		return css.Style(
+			css.Decls("display: inline-flex; align-items: center; gap: 0.35rem; justify-self: start; min-width: 0; font-size: var(--fw-text-base); color: var(--fw-fg); text-decoration: none; border-radius: var(--fw-radius-sm); cursor: pointer"),
+			css.Media(motionOK, css.Decls("transition: var(--fw-transition-color)")),
+			ds.Touch(), ds.FocusRing,
+		)
+	}}
+	extLinkText = &ds.Lazy{Build: func() css.Sheet {
+		return css.Style(
+			css.Decls("text-decoration-line: underline; text-decoration-color: var(--fw-steel); text-decoration-thickness: var(--fw-border-width); text-underline-offset: var(--fw-size-underline-offset)"),
+			css.Media(motionOK, css.Decls("transition: text-decoration-color var(--fw-duration-fast) var(--fw-ease)")),
+		)
+	}}
+	extLinkHover = css.GlobalMedia(css.LayerBaseState, "(hover: hover)", `[data-ec="ext-text"]:hover`, css.Decls("color: var(--fw-blue)"))
+	extLinkLine  = css.GlobalMedia(css.LayerBaseState, "(hover: hover)", `[data-ec="ext-text"]:hover [data-ec="ext-label"]`, css.Decls("text-decoration-color: var(--fw-blue)"))
 	// wholeLink and fullLink hold a picture that opens the viewer. They have a width
 	// of their own, so the space is there before a lazy picture loads.
 	wholeLink = sheet("inline-size: min(100%, 56rem); justify-self: start")
@@ -403,16 +440,29 @@ var (
 	scoreTitle = sheet("margin: 0 0 var(--fw-space-sm); display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--fw-space-xs) var(--fw-space-md); align-items: baseline")
 	scoreHead  = sheet("font-family: var(--fw-font-display); font-size: var(--fw-text-xl)", "font-size: var(--fw-text-lg)")
 	scoreSub   = sheet("font-style: italic; color: var(--fw-fg-soft)")
-	scoreRow   = sheet("display: grid; grid-template-columns: 12.5rem minmax(0, 1fr) 6.5rem; align-items: center; column-gap: var(--fw-space-md); color: inherit; text-decoration: none; border-radius: var(--fw-radius-sm)",
-		"grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--fw-space-sm)")
+	scoreRow   = &ds.Lazy{Build: func() css.Sheet {
+		return css.Style(
+			css.Decls("display: grid; grid-template-columns: 12.5rem minmax(0, 1fr) 6.5rem; align-items: center; column-gap: var(--fw-space-md); color: inherit; text-decoration: none; border-radius: var(--fw-radius-sm)"),
+			css.Media(ds.BelowMD, css.Decls("grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--fw-space-sm)")),
+			ds.FocusRing,
+		)
+	}}
 	scoreName  = sheet("font-weight: 600; font-size: var(--fw-text-md); line-height: 1.15")
 	scoreCount = sheet("font-size: var(--fw-text-sm); color: var(--fw-fg-soft); text-align: end; font-variant-numeric: tabular-nums")
-	scoreStaff = sheet("min-inline-size: 0", "grid-column: 1 / -1; grid-row: 2")
-	scoreSvg   = sheet("display: block; inline-size: 100%; block-size: auto; overflow: visible")
-	scoreMonth = sheet("display: grid; grid-template-columns: 12.5rem minmax(0, 1fr) 6.5rem; column-gap: var(--fw-space-md); font-size: var(--fw-text-sm); font-style: italic; color: var(--fw-fg-soft)", "grid-template-columns: minmax(0, 1fr)")
-	monthGrid  = sheet("grid-column: 2; display: grid; grid-template-columns: repeat(var(--weeks), minmax(0, 1fr))", "grid-column: 1")
-	staffLine  = sheet("stroke: var(--fw-border-strong); stroke-width: 1; opacity: 0.55")
-	barLine    = sheet("stroke: var(--fw-border-strong); stroke-width: 1")
+	scoreStaff = sheet("position: relative; min-inline-size: 0", "grid-column: 1 / -1; grid-row: 2")
+	scoreHint  = &ds.Lazy{Build: func() css.Sheet {
+		return css.Style(
+			css.Decls("position: absolute; inset-block-start: 50%; inset-inline-start: 50%; transform: translate(-50%, -50%); display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.2rem 0.65rem; background: var(--fw-bg); color: var(--fw-fg); border: var(--fw-border-width) solid var(--part); border-radius: var(--fw-radius-full); box-shadow: var(--fw-shadow-sm); font-size: var(--fw-text-sm); font-weight: 500; line-height: 1.25; white-space: nowrap; opacity: 0; pointer-events: none; z-index: 1"),
+			css.Media(motionOK, css.Decls("transform: translate(-50%, calc(-50% + 2px)); transition: opacity var(--fw-duration-moderate) var(--fw-ease-out), transform var(--fw-duration-moderate) var(--fw-ease-out)")),
+		)
+	}}
+	scoreRowHover = css.Global(css.LayerBaseState, `[data-ec="score-row"]:is(:hover, :focus-visible) [data-ec="score-hint"]`, css.Decls("opacity: 1; transform: translate(-50%, -50%)"))
+	scoreRowCount = css.Global(css.LayerBaseState, `[data-ec="score-row"]:is(:hover, :focus-visible) [data-ec="score-count"]`, css.Decls("color: var(--fw-fg)"))
+	scoreSvg      = sheet("display: block; inline-size: 100%; block-size: auto; overflow: visible")
+	scoreMonth    = sheet("display: grid; grid-template-columns: 12.5rem minmax(0, 1fr) 6.5rem; column-gap: var(--fw-space-md); font-size: var(--fw-text-sm); font-style: italic; color: var(--fw-fg-soft)", "grid-template-columns: minmax(0, 1fr)")
+	monthGrid     = sheet("grid-column: 2; display: grid; grid-template-columns: repeat(var(--weeks), minmax(0, 1fr))", "grid-column: 1")
+	staffLine     = sheet("stroke: var(--fw-border-strong); stroke-width: 1; opacity: 0.55")
+	barLine       = sheet("stroke: var(--fw-border-strong); stroke-width: 1")
 
 	// Playhead: a hairline in the staff's colour that crosses the score once
 	// as its notes enter. Hidden unless motion is welcome.
