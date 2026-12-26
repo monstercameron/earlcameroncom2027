@@ -294,7 +294,7 @@ func (s *Store) QueryJobs(ctx context.Context, fq FilterQuery) (QueryResult, err
 				continue
 			}
 		case "week":
-			if j.FollowUpState != "overdue" && j.FollowUpState != "soon" {
+			if j.FollowUpState != "soon" {
 				continue
 			}
 		}

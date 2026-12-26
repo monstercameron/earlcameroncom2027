@@ -67,3 +67,36 @@ func TestMergeReqKinds(t *testing.T) {
 		t.Errorf("got %+v", got)
 	}
 }
+
+func TestFollowUpWeekFilterMatchesDueThisWeekKPI(t *testing.T) {
+	ctx := context.Background()
+	s := openTempStore(t)
+	overdueID, err := s.CreateJob(ctx, CreateJobIn{Company: "Overdue Co", Title: "SWE", URL: "https://example.com/od", Status: "Applied"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	weekID, err := s.CreateJob(ctx, CreateJobIn{Company: "Soon Co", Title: "SWE", URL: "https://example.com/soon", Status: "Applied"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	yesterday := s.now().AddDate(0, 0, -2).Format("2006-01-02")
+	inThreeDays := s.now().AddDate(0, 0, 3).Format("2006-01-02")
+	if err := s.UpdateApplication(ctx, UpdateAppIn{JobID: overdueID, FollowUpDate: &yesterday}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateApplication(ctx, UpdateAppIn{JobID: weekID, FollowUpDate: &inThreeDays}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.HubStats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	od, err := s.QueryJobs(ctx, FilterQuery{FollowUp: "overdue"})
+	if err != nil || od.Total != st.OverdueFollowUps || od.Total != 1 {
+		t.Fatalf("overdue filter = %d, HubStats.OverdueFollowUps = %d (err=%v)", od.Total, st.OverdueFollowUps, err)
+	}
+	wk, err := s.QueryJobs(ctx, FilterQuery{FollowUp: "week"})
+	if err != nil || wk.Total != st.DueThisWeek || wk.Total != 1 || wk.Jobs[0].ID != weekID {
+		t.Fatalf("week filter = %d, HubStats.DueThisWeek = %d (err=%v)", wk.Total, st.DueThisWeek, err)
+	}
+}

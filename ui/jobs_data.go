@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/monstercameron/GoWebFrameWerks/app"
 	"github.com/monstercameron/GoWebFrameWerks/h"
@@ -44,7 +45,7 @@ func jobsBytes(n int64) string {
 func JobsDataPage(ctx context.Context, _ *router.Context, data rx.Read[JobDataSummaryOut]) h.Node {
 	summary := rx.NewEqual(data.Peek(), func(a, b JobDataSummaryOut) bool { return false })
 	audit := jobsRows(data.Peek().MCPAudit)
-	rev, sampling, sending := rx.New(0), rx.New(false), rx.New(false)
+	rev, sampling, sending, hasFile := rx.New(0), rx.New(false), rx.New(false), rx.New(false)
 	importOK, importMsg := rx.New(false), rx.New("")
 	toaster := widgets.NewToaster(ctx, widgets.ToasterOpts{Position: widgets.ToastBottomEnd})
 
@@ -129,8 +130,9 @@ func JobsDataPage(ctx context.Context, _ *router.Context, data rx.Read[JobDataSu
 					h.P(jobsProse.Sheet(), h.T("A .sqlite3 file replaces everything here, after it has been checked. A .zip of résumés is added to what is here. Download a copy first.")),
 					h.Label(jobsNote.Sheet(), h.Attr("for", "jobs-import-file"), h.T("Database or archive")),
 					h.Div(jobsInlineRow.Sheet(),
-						h.Input(jobsUploadInput.Sheet(), h.ID("jobs-import-file"), h.Data("jobs-file", "true"), h.Type("file"), h.Attr("accept", ".sqlite3,.sqlite,.db,.zip")),
-						kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Import"), ConfirmLabel: kit.Lit("Import this file?"), Leading: cue("upload"), Variant: kit.Secondary, Busy: sending.Get, BusyLabel: kit.Lit("Checking the file…"), OnClick: send}),
+						h.Input(jobsUploadInput.Sheet(), h.ID("jobs-import-file"), h.Data("jobs-file", "true"), h.Type("file"), h.Attr("accept", ".sqlite3,.sqlite,.db,.zip"),
+							h.OnChange(func(e h.Event) { hasFile.Set(strings.TrimSpace(e.Value()) != "") })),
+						kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Import"), ConfirmLabel: kit.Lit("Import this file?"), Leading: cue("upload"), Variant: kit.Secondary, Busy: sending.Get, BusyLabel: kit.Lit("Checking the file…"), Common: kit.Common{Disabled: func(t *rx.Track) bool { return !hasFile.Get(t) }}, OnClick: send}),
 					),
 					h.Key(func(t *rx.Track) string { return importMsg.Get(t) }, func(ctx context.Context, msg string) h.Node {
 						if msg == "" {
