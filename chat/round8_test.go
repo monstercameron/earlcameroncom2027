@@ -161,15 +161,27 @@ func TestSidesGoOn(t *testing.T) {
 		}
 		return
 	}
+	running3 := func(id string) bool {
+		r, w := sides(id)
+		if len(r) != 3 || len(w) != 1 {
+			return false
+		}
+		for _, s := range r {
+			if c.Running(s.Conv) == nil {
+				return false
+			}
+		}
+		return true
+	}
 	cv, _ = put(t, c, Conv{}, big)
-	until(func() bool { r, w := sides(cv.ID); return len(r) == 3 && len(w) == 1 })
+	until(func() bool { return running3(cv.ID) })
 	r, w := sides(cv.ID)
 	if err := c.Delete(ctx, cv.ID, KeepCanvases); err != nil {
 		t.Fatal(err)
 	}
 	until(func() bool {
 		for _, s := range r { // it is put away a moment after it has stopped
-			if a, _ := c.Store.Conv(ctx, s.Conv); c.Running(s.Conv) != nil || !a.Archived {
+			if a, err := c.Store.Conv(ctx, s.Conv); err != nil || c.Running(s.Conv) != nil || !a.Archived {
 				return false
 			}
 		}
@@ -180,7 +192,7 @@ func TestSidesGoOn(t *testing.T) {
 	}
 
 	cv, _ = put(t, c, Conv{}, big)
-	until(func() bool { r, w := sides(cv.ID); return len(r) == 3 && len(w) == 1 })
+	until(func() bool { return running3(cv.ID) })
 	if _, m := put(t, c, cv, `start_chats {"chats":[{"goes_on_with":"D","task":"part two"}]}`); !strings.Contains(m.Plain(), "no other called D") && !strings.Contains(m.Plain(), "at work already") {
 		t.Error("one that waits was given more", m.Plain())
 	}
