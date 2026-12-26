@@ -50,6 +50,32 @@ docker compose -f "$COMPOSE_FILE" pull
 log "recreating container..."
 docker compose -f "$COMPOSE_FILE" up -d --remove-orphans
 
+prune_old_images() {
+    keep_cur=$(docker image inspect -f '{{.Id}}' "${IMAGE_REPO}:${TAG}" 2>/dev/null || true)
+    keep_prev=""
+    if [ -f "$APP_DIR/.previous-tag" ]; then
+        prev_tag=$(tr -d '\r\n' < "$APP_DIR/.previous-tag")
+        if [ -n "$prev_tag" ]; then
+            keep_prev=$(docker image inspect -f '{{.Id}}' "${IMAGE_REPO}:${prev_tag}" 2>/dev/null || true)
+        fi
+    fi
+
+    # Keep only the active release and the single previous backup image recorded
+    # in .previous-tag; remove older tags/digests of this repo to prevent disk spam.
+    docker images --no-trunc --format '{{.ID}} {{.Repository}}:{{.Tag}}' "$IMAGE_REPO" 2>/dev/null | while read -r img_id ref; do
+        [ -n "$img_id" ] || continue
+        if [ "$img_id" = "$keep_cur" ] || { [ -n "$keep_prev" ] && [ "$img_id" = "$keep_prev" ]; }; then
+            continue
+        fi
+        case "$ref" in
+            *":<none>") target="$img_id" ;;
+            *)          target="$ref" ;;
+        esac
+        log "pruning old image: $target"
+        docker rmi "$target" >/dev/null 2>&1 || true
+    done
+}
+
 # SQLite has one writer, so compose's stop-then-start recreate gap is intentional.
 log "waiting for healthy (up to $((HEALTH_RETRIES * HEALTH_INTERVAL))s)..."
 i=0
@@ -58,6 +84,7 @@ while [ "$i" -lt "$HEALTH_RETRIES" ]; do
     case "$status" in
         healthy)
             log "healthy after $((i * HEALTH_INTERVAL))s"
+            prune_old_images
             log "deploy of $TAG complete"
             exit 0
             ;;
