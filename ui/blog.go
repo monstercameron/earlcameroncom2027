@@ -22,11 +22,10 @@ import (
 // blogRoutes registers the public pages in every language.
 func blogRoutes(mux *router.Mux) {
 	for _, l := range langs {
-		// detachLoad works around GoWebFrameWerks#273 on js/wasm.
-		list := router.Loaded(detachLoad(loadList), func(ctx context.Context, rc *router.Context, d rx.Read[BlogList]) h.Node {
+		list := router.Loaded(loadList, func(ctx context.Context, rc *router.Context, d rx.Read[BlogList]) h.Node {
 			return BlogListPage(withLang(ctx, l), rc, d)
 		})
-		post := router.Loaded(detachLoad(loadPost), func(ctx context.Context, rc *router.Context, d rx.Read[BlogPost]) h.Node {
+		post := router.Loaded(loadPost, func(ctx context.Context, rc *router.Context, d rx.Read[BlogPost]) h.Node {
 			return BlogPostPage(withLang(ctx, l), d)
 		})
 		// The list pages again on ?page=, without a remount.

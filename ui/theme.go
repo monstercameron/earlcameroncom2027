@@ -67,7 +67,7 @@ func globalCSS(private bool) []css.GlobalRule {
 		extra = slices.Concat(chatGlobals, cutGlobals, seekGlobals, mapGlobals, hueRules)
 	}
 	return append(append([]css.GlobalRule{
-		pageReset, rootDark, rootLight, partLight, partDark, brandWeight, brandNarrow, brandSmall, barSmall, brandTight, navTight, navTightest, navOwnerSnug, navOwner, navLine, navHover, navCurrent, shotBadgeHover, shotBadgeLift, extLinkHover, extLinkLine, scoreRowHover, scoreRowCount, revealHide, revealHead, revealBody, revealLine, revealRise, revealFade, liftReady, liftHover, newTabFirst, servicesBtn, servicesCue, cvRule, cvDates, darkShots,
+		pageReset, rootDark, rootLight, partLight, partDark, brandWeight, brandNarrow, brandSmall, barSmall, brandTight, navTight, navTightest, navOwnerSnug, navOwner, navLine, navHover, navCurrent, shotBadgeHover, shotBadgeLift, scoreRowHover, scoreRowCount, revealHide, revealHead, revealBody, revealLine, revealRise, revealFade, liftReady, liftHover, newTabFirst, servicesBtn, servicesCue, cvRule, cvDates, darkShots,
 		darkOnly, darkOnlyOn, lightOnlyOff, moreBox, moreSummary, moreMarker, moreBody, engageFill, moreList, moreItem,
 		notePlay, playheadMove, bootGrow, bootGiveUp, bootDone, bootDoneFill, pageOut, pageIn, pageOld, pageNew, pageHeader, pageHold, pageStill, splashLen, ecRise, ecSettle,
 		fontFace("Italiana", "italiana-latin-400-normal.woff2", "400", "normal"),

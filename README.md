@@ -68,7 +68,7 @@ Everything is optional. [.env.example](.env.example) lists all of it.
 Go 1.28rc1 is pinned in [mise.toml](mise.toml).
 
 ```bash
-go install github.com/monstercameron/GoWebFrameWerks/cmd/fw@v1.21.0
+go install github.com/monstercameron/GoWebFrameWerks/cmd/fw@v1.27.1
 fw dev            # hot reload on http://127.0.0.1:3000
 go vet ./... && go test ./...
 ```

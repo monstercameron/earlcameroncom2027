@@ -95,7 +95,6 @@ func AdminSession(next http.Handler) http.Handler {
 		r = r.WithContext(context.WithValue(r.Context(), adminKey{}, sess))
 		// The chat page is private in the same way.
 		if p := r.URL.Path; p == "/admin" || strings.HasPrefix(p, "/admin/") || p == "/chat" || strings.HasPrefix(p, "/chat/") {
-			noStore := p == "/admin" || strings.HasPrefix(p, "/admin/") || p == "/chat"
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 			w.Header().Set("Referrer-Policy", "no-referrer")
@@ -112,26 +111,22 @@ func AdminSession(next http.Handler) http.Handler {
 				http.Redirect(w, r, "/admin/posts", http.StatusSeeOther)
 				return
 			}
-			w = lockPrivateHeaders{ResponseWriter: w, noStore: noStore}
+			w = lockPrivateHeaders{ResponseWriter: w}
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
 // lockPrivateHeaders keeps GoWebFrameWerks from overwriting Referrer-Policy
-// (server_handler_native.go:446) and Cache-Control (line 307) on /admin and
-// /chat SSR pages.
+// (applyContentPolicyHeaders in server_handler_native.go:452; Werks #289) on
+// /admin and /chat SSR pages. Cache-Control: no-store is preserved natively
+// since Werks v1.27.1 (#279).
 type lockPrivateHeaders struct {
 	http.ResponseWriter
-	noStore bool
 }
 
 func (w lockPrivateHeaders) apply() {
-	h := w.Header()
-	h.Set("Referrer-Policy", "no-referrer")
-	if w.noStore {
-		h.Set("Cache-Control", "no-store")
-	}
+	w.Header().Set("Referrer-Policy", "no-referrer")
 }
 
 func (w lockPrivateHeaders) WriteHeader(code int) {

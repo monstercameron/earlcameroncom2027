@@ -6,8 +6,8 @@ Instructions for coding agents (Claude Code, Codex and others) working in this r
 
 Earl Cameron's personal site, and a showcase of shipping software by directing coding agents. It is built with Earl's own Go and WebAssembly stack:
 
-- **GoWebFrameWerks** (Werks) v1.21.0: the framework (`app`, `h`, `css`, `rx`, `router`, `i18n`, `head`).
-- **GoWebFrameWidgets** (Widgets) v0.21.0: components and design tokens (`kit`, `widgets`, `ds`, `charts`).
+- **GoWebFrameWerks** (Werks) v1.27.1: the framework (`app`, `h`, `css`, `rx`, `router`, `i18n`, `head`).
+- **GoWebFrameWidgets** (Widgets) v0.22.1-0.20261225174722-cb3decb1708c (commit `cb3decb170`): components and design tokens (`kit`, `widgets`, `ds`, `charts`).
 - **GoWebFrameWire** (Wire) v0.5.0: the server layer (admission, drain, health, `compresshttp`).
 
 The audience is recruiters (a 30-second skim on a phone), hiring managers and engineers.

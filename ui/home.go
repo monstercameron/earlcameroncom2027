@@ -262,7 +262,6 @@ func repertoire(ctx context.Context) h.Node {
 			text += " " + p.Note
 		}
 		desc := "shot-ext-" + strings.ToLower(p.Repo)
-		linkDesc := "link-ext-" + strings.ToLower(p.Repo)
 		shotItems := append([]h.Item{shotLink.Sheet(), shotExt.Sheet(), h.Attr("data-ec", "shot-ext"), h.Href(p.Href), h.Target("_blank"), h.Rel("noopener noreferrer"), h.Attr("aria-label", t(ctx, "open", i18n.Str("name", p.Name))), h.Aria("describedby", desc), skipTab}, shots(ctx, p.Repo, p.Name)...)
 		shotItems = append(shotItems,
 			h.Span(shotBadge.Sheet(), h.Attr("data-ec", "shot-badge"), h.Attr("aria-hidden", "true"), cue("external")(ctx)),
@@ -273,7 +272,7 @@ func repertoire(ctx context.Context) h.Node {
 			h.H3(workName.Sheet(), h.T(p.Name)),
 			h.P(meta.Sheet(), h.T(status(p))),
 			h.P(featureText.Sheet(), h.T(text)),
-			extTextLink(ctx, linkLabel(ctx, p), p.Href, linkDesc),
+			extTextLink(ctx, linkLabel(ctx, p), p.Href),
 		))
 	}
 	return movement("repertoire", "I", t(ctx, "rep.title"), t(ctx, "rep.note"),
@@ -330,13 +329,16 @@ func linkLabel(ctx context.Context, p content.Project) string {
 }
 
 // extTextLink renders a text link that opens in a new tab with the site's
-// box-with-arrow external glyph instead of kit.Link's bare diagonal arrow.
-func extTextLink(ctx context.Context, label, href, descID string) h.Node {
-	return h.A(extLink.Sheet(), h.Attr("data-ec", "ext-text"), h.Href(href), h.Target("_blank"), h.Rel("noopener noreferrer"), h.Aria("describedby", descID),
-		h.Span(extLinkText.Sheet(), h.Attr("data-ec", "ext-label"), h.T(label)),
-		cue("external")(ctx),
-		h.Span(ds.SrOnly, h.ID(descID), h.Attr("aria-hidden", "true"), h.T(t(ctx, "hero.shotExt"))),
-	)
+// box-with-arrow external glyph via kit.Link's Trailing/NoMark slots.
+func extTextLink(ctx context.Context, label, href string) h.Node {
+	return kit.Link(ctx, kit.LinkOpts{
+		Label:      kit.Lit(label),
+		Href:       href,
+		External:   true,
+		NoMark:     true,
+		Standalone: true,
+		Trailing:   cue("external"),
+	})
 }
 
 func status(p content.Project) string {
@@ -373,11 +375,15 @@ func rehearsal(ctx context.Context) h.Node {
 			// The quotation stays in English; lang tells screen readers so (WCAG 3.1.2).
 			h.Blockquote(append([]h.Item{excerptBody.Sheet(), h.Lang("en"), h.Cite(agentsURL),
 				h.P(excerptFile.Sheet(),
-					h.A(excerptFileLink.Sheet(), h.Attr("data-ec", "ext-text"), h.Href(agentsURL), h.Target("_blank"), h.Rel("noopener noreferrer"), h.Aria("describedby", "link-ext-agents"),
-						h.Span(extLinkText.Sheet(), h.Attr("data-ec", "ext-label"), h.T("GoWebFrameWerks/AGENTS.md")),
-						cue("external")(ctx),
-						h.Span(ds.SrOnly, h.ID("link-ext-agents"), h.Attr("aria-hidden", "true"), h.T(t(ctx, "hero.shotExt"))),
-					),
+					kit.Link(ctx, kit.LinkOpts{
+						Label:    kit.Lit("GoWebFrameWerks/AGENTS.md"),
+						Href:     agentsURL,
+						External: true,
+						NoMark:   true,
+						Inherit:  true,
+						Quiet:    true,
+						Trailing: cue("external"),
+					}),
 				)}, excerptLines()...)...),
 		))
 }
@@ -467,10 +473,9 @@ func engagements(ctx context.Context) h.Node {
 		h.P(h.A(mailLink.Sheet(), h.Href("mailto:"+email), h.T(email))),
 		h.Div(engageRow.Sheet(), h.Attr("data-ec", "engage"),
 			kit.Button(ctx, kit.ButtonOpts{Label: msg(ctx, "cta.email"), Href: "mailto:" + email, Leading: cue("send"), Common: kit.Common{Size: kit.SizeLg, Attrs: []h.Item{ctaInk.Sheet()}}}),
-			button("GitHub", "https://github.com/monstercameron", "github", "eng-ext")(ctx),
-			button("LinkedIn", "https://www.linkedin.com/in/earl-cameron/", "linkedin", "eng-ext")(ctx),
+			button("GitHub", "https://github.com/monstercameron", "github")(ctx),
+			button("LinkedIn", "https://www.linkedin.com/in/earl-cameron/", "linkedin")(ctx),
 		),
-		h.Span(ds.SrOnly, h.ID("eng-ext"), h.Attr("aria-hidden", "true"), h.T(t(ctx, "hero.shotExt"))),
 	)
 }
 
@@ -496,16 +501,16 @@ func row(ctx context.Context, items ...slot) h.Node {
 // tight is the row gap of the role list.
 var tight = widgets.GapSM
 
-func button(label, href string, icon glyph.Name, descID string) slot {
+func button(label, href string, icon glyph.Name) slot {
 	return func(ctx context.Context) h.Node {
 		return kit.Button(ctx, kit.ButtonOpts{
 			Label:    kit.Lit(label),
 			Href:     href,
-			Target:   "_blank",
+			External: true,
 			Leading:  cue(icon),
 			Trailing: cue("external"),
 			Variant:  kit.Secondary,
-			Common:   kit.Common{Size: kit.SizeLg, Attrs: []h.Item{h.Aria("describedby", descID)}},
+			Common:   kit.Common{Size: kit.SizeLg},
 		})
 	}
 }

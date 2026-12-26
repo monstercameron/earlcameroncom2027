@@ -248,6 +248,9 @@ func (c *chatState) listen(ctx context.Context) {
 		sub, cancel := context.WithCancel(ctx)
 		stop = cancel
 
+		// Werks v1.27.1 (#287) auto-reconnects streams by default; sendEvents
+		// is live pub/sub without LastEventID replay, so SingleAttempt keeps
+		// lost=true and catchUp() reliable after a drop.
 		ChatEvents.SubscribeWith(sub, struct{}{}, func(e ChatEvent) {
 			attempt = 0
 			if lost {
@@ -255,7 +258,7 @@ func (c *chatState) listen(ctx context.Context) {
 				c.catchUp()
 			}
 			c.heard(e)
-		}, nil, rpc.OnDone(func(rpc.StreamResult) {
+		}, nil, rpc.SingleAttempt(), rpc.OnDone(func(rpc.StreamResult) {
 			if sub.Err() != nil || ctx.Err() != nil {
 				return // it was asked to
 			}

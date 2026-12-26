@@ -113,14 +113,9 @@ var blogGlobals = []css.GlobalRule{
 	proseRule("mark", "background: color-mix(in srgb, "+yellow+" 40%, transparent); color: inherit"),
 	// Pictures dim a little in the dark theme, like the project screenshots.
 	css.Global(css.LayerBaseState, `[data-theme="dark"] [data-ec="prose"] img`, css.Decls("filter: brightness(0.88)")),
-	// Work around GoWebFrameWidgets kit.Button omitting btnSlot on its Leading
-	// wrapper span: keep leading glyphs flex-centered so buttons with icons
-	// match the height of text-only siblings at the same kit.Size.
-	css.Global(css.LayerBaseState, `:is(a, button)[data-size] > span[aria-hidden="true"]:has(> svg[data-glyph])`, css.Decls("display: inline-flex; flex: none; align-items: center; justify-content: center; line-height: 0")),
-	css.Global(css.LayerBaseState, `:is(a, button)[data-size] > span[aria-hidden="true"] > svg[data-glyph][data-inline]`, css.Decls("inline-size: 1.05em; block-size: 1.05em; vertical-align: 0")),
-	// Work around GoWebFrameWidgets kit.TextField rendering its own Clearable
-	// button alongside Chromium/WebKit's native search cancel button (× ×).
-	css.Global(css.LayerBaseState, `input[type="search"]::-webkit-search-decoration, input[type="search"]::-webkit-search-cancel-button`, css.Decls("-webkit-appearance: none; appearance: none; display: none")),
+	// Keep inline glyphs slightly tighter inside buttons at the same kit.Size;
+	// kit.Button now wraps Leading/Trailing in btnSlot (GoWebFrameWidgets#334).
+	css.Global(css.LayerBaseState, `:is(a, button)[data-size] > span[aria-hidden="true"] > svg[data-glyph][data-inline]`, css.InlineSize("1.05em"), css.BlockSize("1.05em"), css.VerticalAlign("0")),
 
 	// Admin back-of-house color accents using the site's 4-part palette
 	// (emerald, cobalt, amber, red). Works in both dark and light modes.
@@ -130,23 +125,23 @@ var blogGlobals = []css.GlobalRule{
 	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-ec="act-clear"]:hover`, css.Color("var(--ec-red)"), css.Bg("color-mix(in srgb, var(--ec-red) 10%, transparent)")),
 	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [role="group"] > button[data-status]`, css.DisplayInlineFlex(), css.ItemsCenter(), css.JustifyCenter(), css.LineHeight("var(--fw-leading-tight)"), css.CustomProp("--st", "var(--ec-cobalt)")),
 	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [role="group"] > button[data-status] > span`, css.DisplayInlineFlex(), css.ItemsCenter(), css.Gap(css.Length("var(--fw-space-xs)"))),
-	// Work around GoWebFrameWidgets#325: kit.Segmented optionContent wraps
-	// Leading in an inline span, shifting glyphs upward off the vertical center.
-	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [role="group"] > button[data-status] span[aria-hidden="true"]`, css.DisplayInlineFlex(), css.ItemsCenter(), css.JustifyCenter(), css.LineHeight("0"), css.Color("var(--st)"), css.Decls("flex: none")),
-	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [role="group"] > button[data-status] svg[data-glyph][data-inline]`, css.Decls("inline-size: 1em; block-size: 1em; vertical-align: 0")),
+	// kit.Segmented optionContent wraps the row in flex; keep the inner glyph
+	// span flex-centered with its status tone (GoWebFrameWidgets#325, #345).
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [role="group"] > button[data-status] span[aria-hidden="true"]`, css.DisplayInlineFlex(), css.ItemsCenter(), css.JustifyCenter(), css.LineHeight("0"), css.Color("var(--st)"), css.Flex("none")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [role="group"] > button[data-status] svg[data-glyph][data-inline]`, css.InlineSize("1em"), css.BlockSize("1em"), css.VerticalAlign("0")),
 	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [role="group"] > button[data-status="all"]`, css.CustomProp("--st", "var(--ec-cobalt)")),
 	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [role="group"] > button[data-status="published"]`, css.CustomProp("--st", "var(--fw-emerald)")),
 	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [role="group"] > button[data-status="draft"]`, css.CustomProp("--st", "var(--ec-cobalt)")),
 	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [role="group"] > button[data-status="scheduled"]`, css.CustomProp("--st", "var(--fw-amber)")),
 	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [role="group"] > button[data-status][aria-pressed="true"]`, css.Bg("color-mix(in srgb, var(--st) 22%, var(--fw-surface-elev))"), css.Color("var(--fw-fg)"), css.Shadow("inset 0 calc(-1 * var(--fw-border-width-strong)) 0 var(--st)"), css.FontSemibold()),
-	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-ec="admin-scroll"]`, css.Position("relative"), css.Overflow("auto"), css.Border("var(--fw-border-width) solid color-mix(in srgb, var(--ec-cobalt) 24%, var(--fw-border))"), css.Radius(css.Length("var(--fw-radius-md)")), css.Background(adminSplashBar), css.Decls("max-inline-size: 100%; overflow-y: hidden; padding-block-start: var(--fw-border-width-accent)")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-ec="admin-scroll"]`, css.Position("relative"), css.OverflowX("auto"), css.OverflowY("hidden"), css.MaxInlineSize("100%"), css.PaddingBlockStart("var(--fw-border-width-accent)"), css.Border("var(--fw-border-width) solid color-mix(in srgb, var(--ec-cobalt) 24%, var(--fw-border))"), css.Radius(css.Length("var(--fw-radius-md)")), css.Background(adminSplashBar)),
 	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] thead th`, css.Bg("color-mix(in srgb, var(--ec-cobalt) 8%, var(--fw-surface-alt))")),
 	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] thead th[aria-sort] > button`, css.Color("var(--ec-cobalt)")),
 	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] thead th[aria-sort] > button svg[data-glyph]`, css.Color("var(--ec-cobalt)")),
 	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] thead th[aria-sort="descending"] [data-ec="sort-mark"]`, css.Transform("rotate(180deg)")),
 	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] tbody tr[data-stripe="true"]`, css.Bg("var(--fw-surface)")),
 	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] tbody tr:hover`, css.Bg("color-mix(in srgb, var(--ec-cobalt) 7%, transparent)")),
-	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] thead th svg[data-glyph][data-inline]`, css.Color("var(--th-tone, var(--fw-fg-soft))"), css.Decls("inline-size: 0.95em; block-size: 0.95em; vertical-align: 0")),
+	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] thead th svg[data-glyph][data-inline]`, css.Color("var(--th-tone, var(--fw-fg-soft))"), css.InlineSize("0.95em"), css.BlockSize("0.95em"), css.VerticalAlign("0")),
 	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-th-tone="cobalt"]`, css.CustomProp("--th-tone", "var(--ec-cobalt)")),
 	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-th-tone="emerald"]`, css.CustomProp("--th-tone", "var(--fw-emerald)")),
 	css.Global(css.LayerBaseState, `[data-ec="admin-posts"] [data-th-tone="amber"]`, css.CustomProp("--th-tone", "var(--fw-amber)")),
@@ -192,33 +187,33 @@ var (
 	qrRow         = sheet("display: flex; flex-wrap: wrap; gap: var(--fw-space-lg); align-items: center")
 	qrBox         = sheet("display: block; inline-size: 11rem; block-size: 11rem; border-radius: var(--fw-radius-sm)")
 	keyText       = sheet(`margin: 0; font-family: ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace; font-size: var(--fw-text-lg); letter-spacing: 0.04em; overflow-wrap: anywhere; user-select: all`)
-	adminTableWrap = typedSheet(css.DisplayGrid(), css.Gap(css.Length("var(--fw-space-md)")), css.Decls("min-inline-size: 0"))
-	adminTableEl   = typedSheet(css.WidthFull(), css.FontSize(css.Length("var(--fw-text-sm)")), css.Color("var(--fw-fg)"), css.Decls("border-collapse: collapse"))
-	adminTh        = typedSheet(css.PaddingX(css.Length("var(--fw-space-sm)")), css.PaddingY(css.Length("var(--fw-space-xs)")), css.TextAlign("start"), css.FontSemibold(), css.WhiteSpace("nowrap"), css.Decls("border-block-end: var(--fw-border-width) solid var(--fw-border-strong)"))
+	adminTableWrap = typedSheet(css.DisplayGrid(), css.Gap(css.Length("var(--fw-space-md)")), css.MinInlineSize("0"))
+	adminTableEl   = typedSheet(css.WidthFull(), css.FontSize(css.Length("var(--fw-text-sm)")), css.Color("var(--fw-fg)"), css.BorderCollapse("collapse"))
+	adminTh        = typedSheet(css.PaddingX(css.Length("var(--fw-space-sm)")), css.PaddingY(css.Length("var(--fw-space-xs)")), css.TextAlign("start"), css.FontSemibold(), css.WhiteSpace("nowrap"), css.BorderBlockEnd("var(--fw-border-width) solid var(--fw-border-strong)"))
 	adminThEnd     = typedSheet(css.TextAlign("end"))
 	adminThLabel   = typedSheet(css.DisplayInlineFlex(), css.ItemsCenter(), css.Gap(css.Length("var(--fw-space-xs)")), css.LineHeight("var(--fw-leading-tight)"))
 	adminSortBtn   = typedSheet(css.DisplayInlineFlex(), css.ItemsCenter(), css.Gap(css.Length("var(--fw-space-xs)")), css.Padding(css.Length("0")), css.Border("0"), css.Bg("transparent"), css.Color("inherit"), css.FontSemibold(), css.CursorPointer(), css.Radius(css.Length("var(--fw-radius-sm)")), css.Decls("font: inherit; font-weight: var(--fw-weight-semibold)"), css.Hover(css.Color("var(--ec-cobalt)")), ds.FocusRing)
-	adminGlyphSlot = typedSheet(css.DisplayInlineFlex(), css.ItemsCenter(), css.JustifyCenter(), css.LineHeight("0"), css.Decls("flex: none"))
-	adminSortMark  = typedSheet(css.Opacity(0.7), css.TextAlign("center"), css.Transition("transform var(--fw-duration-fast) var(--fw-ease-out)"), css.Decls("display: inline-block; inline-size: 0.9em"))
-	adminTd        = typedSheet(css.PaddingX(css.Length("var(--fw-space-sm)")), css.PaddingY(css.Length("var(--fw-space-xs)")), css.TextAlign("start"), css.Decls("vertical-align: middle; border-block-end: var(--fw-border-width) solid var(--fw-border)"))
+	adminGlyphSlot = typedSheet(css.DisplayInlineFlex(), css.ItemsCenter(), css.JustifyCenter(), css.LineHeight("0"), css.Flex("none"))
+	adminSortMark  = typedSheet(css.Opacity(0.7), css.TextAlign("center"), css.Transition("transform var(--fw-duration-fast) var(--fw-ease-out)"), css.InlineSize("0.9em"), css.Decls("display: inline-block"))
+	adminTd        = typedSheet(css.PaddingX(css.Length("var(--fw-space-sm)")), css.PaddingY(css.Length("var(--fw-space-xs)")), css.TextAlign("start"), css.VerticalAlign("middle"), css.BorderBlockEnd("var(--fw-border-width) solid var(--fw-border)"))
 	adminTdEnd     = typedSheet(css.TextAlign("end"))
 	adminTdEmpty   = typedSheet(css.Padding(css.Length("var(--fw-space-lg)")), css.TextAlign("center"), css.Color("var(--fw-fg-soft)"))
-	adminToolbar   = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.ItemsEnd(), css.Gap(css.Length("var(--fw-space-sm) var(--fw-space-md)")), css.Decls("min-inline-size: 0"))
-	adminSearchBox = typedSheet(css.Decls("flex: 1 1 var(--fw-size-col-form); min-inline-size: var(--fw-size-col-card)"))
-	adminSizeBox   = typedSheet(css.Decls("flex: 0 0 var(--fw-size-col-cell)"))
-	adminMetaBar   = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.ItemsCenter(), css.JustifyBetween(), css.Gap(css.Length("var(--fw-space-xs) var(--fw-space-md)")), css.Decls("min-inline-size: 0"))
-	adminCount     = typedSheet(css.Margin(css.Length("0")), css.FontSize(css.Length("var(--fw-text-sm)")), css.Color("var(--fw-fg-soft)"), css.Decls("font-variant-numeric: tabular-nums"))
-	adminPostTitle = typedSheet(css.Decls("min-inline-size: var(--fw-size-col-card); max-inline-size: calc(var(--fw-size-col-name) * 2)"))
-	adminDateCell  = typedSheet(css.DisplayInlineFlex(), css.FlexWrap(), css.JustifyEnd(), css.Gap(css.Length("0 var(--fw-space-xs)")), css.WhiteSpace("nowrap"), css.Decls("align-items: baseline; font-variant-numeric: tabular-nums"))
+	adminToolbar   = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.ItemsEnd(), css.Gap(css.Length("var(--fw-space-sm) var(--fw-space-md)")), css.MinInlineSize("0"))
+	adminSearchBox = typedSheet(css.Flex("1 1 var(--fw-size-col-form)"), css.MinInlineSize("var(--fw-size-col-card)"))
+	adminSizeBox   = typedSheet(css.Flex("0 0 var(--fw-size-col-cell)"))
+	adminMetaBar   = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.ItemsCenter(), css.JustifyBetween(), css.Gap(css.Length("var(--fw-space-xs) var(--fw-space-md)")), css.MinInlineSize("0"))
+	adminCount     = typedSheet(css.Margin(css.Length("0")), css.FontSize(css.Length("var(--fw-text-sm)")), css.Color("var(--fw-fg-soft)"), css.FontVariantNumeric("tabular-nums"))
+	adminPostTitle = typedSheet(css.MinInlineSize("var(--fw-size-col-card)"), css.MaxInlineSize("calc(var(--fw-size-col-name) * 2)"))
+	adminDateCell  = typedSheet(css.DisplayInlineFlex(), css.FlexWrap(), css.JustifyEnd(), css.AlignItems("baseline"), css.Gap(css.Length("0 var(--fw-space-xs)")), css.WhiteSpace("nowrap"), css.FontVariantNumeric("tabular-nums"))
 	adminDateKind  = typedSheet(css.FontSize(css.Length("var(--fw-text-xs)")), css.Color("var(--fw-fg-soft)"))
 	adminSlugCell  = typedSheet(css.FontFamily("var(--fw-font-code)"), css.FontSize(css.Length("var(--fw-text-xs)")), css.Color("color-mix(in srgb, var(--ec-cobalt) 72%, var(--fw-fg-soft))"), css.WhiteSpace("nowrap"))
-	adminTagList   = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.Gap(css.Length("var(--fw-space-2xs)")), css.Decls("min-inline-size: var(--fw-size-col-name-min)"))
+	adminTagList   = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.Gap(css.Length("var(--fw-space-2xs)")), css.MinInlineSize("var(--fw-size-col-name-min)"))
 	adminTagChip   = typedSheet(css.DisplayInlineFlex(), css.ItemsCenter(), css.PaddingX(css.Length("var(--fw-space-xs)")), css.PaddingY(css.Length("calc(var(--fw-space-2xs) * 0.5)")), css.Border("var(--fw-border-width) solid color-mix(in srgb, var(--part, var(--ec-cobalt)) 38%, var(--fw-border))"), css.Radius(css.Length("var(--fw-radius-sm)")), css.Bg("color-mix(in srgb, var(--part, var(--ec-cobalt)) 14%, transparent)"), css.FontSize(css.Length("var(--fw-text-xs)")), css.LineHeight("var(--fw-leading-tight)"), css.Color("color-mix(in srgb, var(--part, var(--ec-cobalt)) 78%, var(--fw-fg))"), css.WhiteSpace("nowrap"))
-	adminPostLink  = typedSheet(css.Color("inherit"), css.FontMedium(), css.Radius(css.Length("var(--fw-radius-sm)")), css.Transition("color var(--fw-duration-fast) var(--fw-ease-out), text-decoration-color var(--fw-duration-fast) var(--fw-ease-out)"), css.Decls("text-decoration-line: underline; text-decoration-color: transparent; text-decoration-thickness: var(--fw-border-width); text-underline-offset: 0.18em"), css.Hover(css.Color("var(--ec-cobalt)"), css.Decls("text-decoration-color: var(--ec-cobalt)")), ds.FocusRing)
+	adminPostLink  = typedSheet(css.Color("inherit"), css.FontMedium(), css.Radius(css.Length("var(--fw-radius-sm)")), css.Transition("color var(--fw-duration-fast) var(--fw-ease-out), text-decoration-color var(--fw-duration-fast) var(--fw-ease-out)"), css.TextDecorationLine("underline"), css.TextDecorationColor("transparent"), css.TextDecorationThickness("var(--fw-border-width)"), css.TextUnderlineOffset("0.18em"), css.Hover(css.Color("var(--ec-cobalt)"), css.TextDecorationColor("var(--ec-cobalt)")), ds.FocusRing)
 	adminMutedDash = typedSheet(css.Color("var(--fw-fg-soft)"))
-	adminActRow    = typedSheet(css.DisplayInlineFlex(), css.ItemsCenter(), css.JustifyEnd(), css.Gap(css.Length("var(--fw-space-2xs)")), css.WhiteSpace("nowrap"), css.Decls("flex-wrap: nowrap"))
-	adminPagerBar  = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.ItemsCenter(), css.JustifyBetween(), css.Gap(css.Length("var(--fw-space-sm) var(--fw-space-md)")), css.Decls("padding-block-start: var(--fw-space-xs)"))
-	adminPageInfo  = typedSheet(css.Margin(css.Length("0")), css.FontSize(css.Length("var(--fw-text-sm)")), css.Color("var(--fw-fg-soft)"), css.Decls("font-variant-numeric: tabular-nums"))
+	adminActRow    = typedSheet(css.DisplayInlineFlex(), css.ItemsCenter(), css.JustifyEnd(), css.FlexWrapValue("nowrap"), css.Gap(css.Length("var(--fw-space-2xs)")), css.WhiteSpace("nowrap"))
+	adminPagerBar  = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.ItemsCenter(), css.JustifyBetween(), css.Gap(css.Length("var(--fw-space-sm) var(--fw-space-md)")), css.PaddingBlockStart("var(--fw-space-xs)"))
+	adminPageInfo  = typedSheet(css.Margin(css.Length("0")), css.FontSize(css.Length("var(--fw-text-sm)")), css.Color("var(--fw-fg-soft)"), css.FontVariantNumeric("tabular-nums"))
 	saveState      = sheet("font-style: italic; color: var(--fw-fg-soft); font-size: var(--fw-text-sm); margin-inline-end: var(--fw-space-sm)")
 
 	editorWrap   = sheet("display: grid; gap: var(--fw-space-lg); padding-block: var(--fw-space-lg)")

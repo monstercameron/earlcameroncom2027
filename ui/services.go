@@ -61,7 +61,7 @@ func servicesWebsites(ctx context.Context) h.Node {
 			h.Section(sampleBox.Sheet(), h.Attr("aria-labelledby", "sample-title"),
 				h.H3(workName.Sheet(), h.ID("sample-title"), h.T(t(ctx, "sv.web.sample"))),
 				widgets.Descriptions(ctx, widgets.DescriptionsOpts{Items: facts, RowGap: &tight}),
-				extTextLink(ctx, t(ctx, "sv.web.code"), repoURL, "link-ext-site-code"),
+				extTextLink(ctx, t(ctx, "sv.web.code"), repoURL),
 			),
 		),
 	)
@@ -107,7 +107,7 @@ func proTool(ctx context.Context) h.Node {
 						return kit.Link(ctx, kit.LinkOpts{Label: msg(ctx, "enc.writeup"), Href: href(ctx, "/encores#"+repo)})
 					},
 					func(ctx context.Context) h.Node {
-						return extTextLink(ctx, t(ctx, "onGitHub", i18n.Str("name", tool.Title())), tool.CodeURL(), "link-ext-"+repo)
+						return extTextLink(ctx, t(ctx, "onGitHub", i18n.Str("name", tool.Title())), tool.CodeURL())
 					},
 				}})),
 		),
@@ -134,7 +134,6 @@ func servicesSoftware(ctx context.Context) h.Node {
 			pic = []h.Item{h.Img(append([]h.Item{shot.Sheet(), frame.Sheet(), h.Alt(t(ctx, "shot.alt", i18n.Str("name", p.Name))), h.Attr("width", "1200"), h.Attr("height", "750"), h.Group(lazy()...)}, sized(p.Repo, cardSizes)...)...)}
 		}
 		desc := "shot-ext-" + strings.ToLower(p.Repo)
-		linkDesc := "link-ext-" + strings.ToLower(p.Repo)
 		shotItems := append([]h.Item{shotLink.Sheet(), shotExt.Sheet(), h.Attr("data-ec", "shot-ext"), h.Href(p.Href), h.Target("_blank"), h.Rel("noopener noreferrer"), h.Attr("aria-label", t(ctx, "open", i18n.Str("name", p.Name))), h.Aria("describedby", desc), skipTab}, pic...)
 		shotItems = append(shotItems,
 			h.Span(shotBadge.Sheet(), h.Attr("data-ec", "shot-badge"), h.Attr("aria-hidden", "true"), cue("external")(ctx)),
@@ -145,7 +144,7 @@ func servicesSoftware(ctx context.Context) h.Node {
 			h.P(featureText.Sheet(), h.T(t(ctx, k.Key+".text"))),
 			h.A(shotItems...),
 			h.P(meta.Sheet(), h.T(t(ctx, k.Key+".proof"))),
-			extTextLink(ctx, linkLabel(ctx, p), p.Href, linkDesc),
+			extTextLink(ctx, linkLabel(ctx, p), p.Href),
 		))
 	}
 	return movement("software", "II", t(ctx, "sv.soft"), t(ctx, "sv.soft.note"), proTool(ctx), h.Div(cards...))

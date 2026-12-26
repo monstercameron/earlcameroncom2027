@@ -255,7 +255,12 @@ var notePlay = css.Keyframes("ec-note-play",
 )
 
 var (
-	shellStyle = sheet("min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; background: var(--fw-bg); color: var(--fw-fg); color-scheme: var(--fw-color-scheme); font-family: var(--fw-font-body); line-height: var(--fw-leading-normal); transition: background-color var(--fw-duration-long) var(--fw-ease-out), color var(--fw-duration-long) var(--fw-ease-out)")
+	shellStyle = &ds.Lazy{Build: func() css.Sheet {
+		return css.Style(
+			css.DeclsFallback("min-height: 100vh; min-height: 100dvh"),
+			css.Decls("display: flex; flex-direction: column; background: var(--fw-bg); color: var(--fw-fg); color-scheme: var(--fw-color-scheme); font-family: var(--fw-font-body); line-height: var(--fw-leading-normal); transition: background-color var(--fw-duration-long) var(--fw-ease-out), color var(--fw-duration-long) var(--fw-ease-out)"),
+		)
+	}}
 
 	// The signature: a red square, a blue lamp and a yellow pill.
 	sigRow       = sheet("display: inline-flex; align-items: center; gap: 0.3rem")
@@ -364,13 +369,6 @@ var (
 	featureText2    = sheet("display: grid; gap: var(--fw-space-sm); align-content: start; padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width-accent) solid var(--part)", "padding-block-start: 0; border-block-start: 0")
 	excerptBody     = sheet("margin: 0; display: grid; gap: var(--fw-space-sm); padding: var(--fw-space-md) var(--fw-space-lg); background: var(--fw-surface); border: var(--fw-border-width) solid var(--fw-border); border-inline-start: var(--fw-border-width-accent) solid var(--fw-fg); border-radius: var(--fw-radius-sm); font-family: ui-monospace, \"JetBrains Mono\", \"SFMono-Regular\", Menlo, Consolas, monospace; font-size: 0.9375rem; line-height: 1.6")
 	excerptFile     = sheet("margin: 0; font-size: var(--fw-text-xs); color: var(--fw-fg-soft); padding-block-end: var(--fw-space-xs); border-block-end: var(--fw-border-width) solid var(--fw-border)")
-	excerptFileLink = &ds.Lazy{Build: func() css.Sheet {
-		return css.Style(
-			css.Decls("display: inline-flex; align-items: center; gap: 0.35rem; min-width: 0; font: inherit; color: inherit; text-decoration: none; border-radius: var(--fw-radius-sm); cursor: pointer"),
-			css.Media(motionOK, css.Decls("transition: var(--fw-transition-color)")),
-			ds.Touch(), ds.FocusRing,
-		)
-	}}
 	excerptLine = sheet("margin: 0")
 	availRow    = sheet("margin: 0; padding-block-start: var(--fw-space-md); font-size: var(--fw-text-lg)")
 	orderFirst  = sheet("display: block", "order: -1")
@@ -397,21 +395,6 @@ var (
 	}}
 	shotBadgeHover = css.GlobalMedia(css.LayerBaseState, "(hover: hover)", `[data-ec="shot-ext"]:is(:hover, :focus-visible) [data-ec="shot-badge"]`, css.Decls("border-color: var(--part); box-shadow: var(--fw-shadow-md)"))
 	shotBadgeLift  = css.GlobalMedia(css.LayerBaseState, "(hover: hover) and "+motionOK, `[data-ec="shot-ext"]:is(:hover, :focus-visible) [data-ec="shot-badge"]`, css.Decls("transform: translateY(var(--fw-motion-lift))"))
-	extLink        = &ds.Lazy{Build: func() css.Sheet {
-		return css.Style(
-			css.Decls("display: inline-flex; align-items: center; gap: 0.35rem; justify-self: start; min-width: 0; font-size: var(--fw-text-base); color: var(--fw-fg); text-decoration: none; border-radius: var(--fw-radius-sm); cursor: pointer"),
-			css.Media(motionOK, css.Decls("transition: var(--fw-transition-color)")),
-			ds.Touch(), ds.FocusRing,
-		)
-	}}
-	extLinkText = &ds.Lazy{Build: func() css.Sheet {
-		return css.Style(
-			css.Decls("text-decoration-line: underline; text-decoration-color: var(--fw-steel); text-decoration-thickness: var(--fw-border-width); text-underline-offset: var(--fw-size-underline-offset)"),
-			css.Media(motionOK, css.Decls("transition: text-decoration-color var(--fw-duration-fast) var(--fw-ease)")),
-		)
-	}}
-	extLinkHover = css.GlobalMedia(css.LayerBaseState, "(hover: hover)", `[data-ec="ext-text"]:hover`, css.Decls("color: var(--fw-blue)"))
-	extLinkLine  = css.GlobalMedia(css.LayerBaseState, "(hover: hover)", `[data-ec="ext-text"]:hover [data-ec="ext-label"]`, css.Decls("text-decoration-color: var(--fw-blue)"))
 	// wholeLink and fullLink hold a picture that opens the viewer. They have a width
 	// of their own, so the space is there before a lazy picture loads.
 	wholeLink = sheet("inline-size: min(100%, 56rem); justify-self: start")

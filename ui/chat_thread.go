@@ -749,7 +749,7 @@ func (c *chatState) composer(ctx context.Context) h.Node {
 					})),
 					h.Div(h.If(func(t *rx.Track) bool { return c.upload.Get(t) > 0 }, func(context.Context) h.Node { return h.Span(meta.Sheet(), h.T("Adding…")) })))
 			})),
-			c.typing(kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Message Glimmer"), Name: "message", Multiline: true, Rows: 1, AutoGrow: true, Value: c.draft,
+			c.typing(kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Message Glimmer"), HideLabel: true, Plain: true, Name: "message", Multiline: true, Rows: 1, AutoGrow: true, Value: c.draft,
 				Placeholder: kit.Lit("Message Glimmer"),
 				Common: kit.Common{Attrs: []h.Item{h.Ref(c.box), h.OnKeyDown(c.boxKey), h.Attr("aria-autocomplete", "both"), h.Attr("aria-describedby", ghostID),
 					h.BindAttr("aria-controls", func(t *rx.Track) string {
@@ -796,7 +796,7 @@ func (c *chatState) composer(ctx context.Context) h.Node {
 					}
 					return c.small(ctx, "Talk", c.startVoice)
 				}),
-				kit.Select(ctx, kit.SelectOpts{Label: kit.Lit("Thinking"), Value: c.effort, Options: chatEfforts, Common: kit.Common{Size: kit.SizeSm}}),
+				kit.Select(ctx, kit.SelectOpts{Label: kit.Lit("Thinking"), HideLabel: true, Value: c.effort, Options: chatEfforts, Common: kit.Common{Size: kit.SizeSm}}),
 				h.Div(h.If(func(t *rx.Track) bool { return c.live.Get(t) }, func(ctx context.Context) h.Node {
 					return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Stop"), Variant: kit.Secondary, OnClick: func() { do(c, ChatStop, c.conv, nil) }})
 				})),

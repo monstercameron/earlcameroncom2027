@@ -2,7 +2,6 @@ package ui
 
 import (
 	"context"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,11 +27,10 @@ import (
 // page (AdminSession); every procedure checks the session again.
 
 func adminRoutes(mux *router.Mux) {
-	// detachLoad works around GoWebFrameWerks#273 on js/wasm.
 	mux.Handle("/admin/login", AdminLoginPage)
-	mux.Handle("/admin/setup", router.Loaded(detachLoad(loadSetup), AdminSetupPage))
-	mux.Handle("/admin/posts", router.Loaded(detachLoad(loadAdminPosts), AdminPostsPage))
-	mux.Handle("/admin/posts/{id}", router.Loaded(detachLoad(loadEditor), AdminEditorPage))
+	mux.Handle("/admin/setup", router.Loaded(loadSetup, AdminSetupPage))
+	mux.Handle("/admin/posts", router.Loaded(loadAdminPosts, AdminPostsPage))
+	mux.Handle("/admin/posts/{id}", router.Loaded(loadEditor, AdminEditorPage))
 }
 
 // adminPage is the site's shell around an editor page, out of the index.
@@ -389,62 +387,33 @@ func parseAdminPostsQuery(rc *router.Context) adminPostsState {
 	return st
 }
 
-func sameURLValues(a, b url.Values) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, av := range a {
-		if !slices.Equal(av, b[k]) {
-			return false
-		}
-	}
-	return true
-}
-
-func applyAdminPostsQuery(raw string, st adminPostsState) (next string, changed bool) {
-	cur, err := url.ParseQuery(raw)
-	if err != nil {
-		cur = url.Values{}
-	}
-	vals, _ := url.ParseQuery(raw)
-	if vals == nil {
-		vals = url.Values{}
-	}
-	if q := strings.TrimSpace(st.query); q != "" {
-		vals.Set("q", q)
-	} else {
-		vals.Del("q")
+func adminPostsQueryUpdates(st adminPostsState) map[string]string {
+	updates := map[string]string{
+		"q":      strings.TrimSpace(st.query),
+		"status": "",
+		"size":   "",
+		"page":   "",
+		"sort":   "",
+		"dir":    "",
 	}
 	if st.status != "" && st.status != "all" {
-		vals.Set("status", st.status)
-	} else {
-		vals.Del("status")
+		updates["status"] = st.status
 	}
 	if st.pageSize != 10 && (st.pageSize == 5 || st.pageSize == 25 || st.pageSize == 50) {
-		vals.Set("size", strconv.Itoa(st.pageSize))
-	} else {
-		vals.Del("size")
+		updates["size"] = strconv.Itoa(st.pageSize)
 	}
 	if st.page > 1 {
-		vals.Set("page", strconv.Itoa(st.page))
-	} else {
-		vals.Del("page")
+		updates["page"] = strconv.Itoa(st.page)
 	}
 	if st.sort.Column != "" && !(st.sort.Column == "date" && st.sort.Descending) {
-		vals.Set("sort", st.sort.Column)
+		updates["sort"] = st.sort.Column
 		if st.sort.Descending {
-			vals.Set("dir", "desc")
+			updates["dir"] = "desc"
 		} else {
-			vals.Set("dir", "asc")
+			updates["dir"] = "asc"
 		}
-	} else {
-		vals.Del("sort")
-		vals.Del("dir")
 	}
-	if sameURLValues(cur, vals) {
-		return raw, false
-	}
-	return vals.Encode(), true
+	return updates
 }
 
 func filterAdminPosts(posts []AdminPost, q, status string) []AdminPost {
@@ -545,19 +514,7 @@ func AdminPostsPage(ctx context.Context, rc *router.Context, data rx.Read[[]Admi
 						page:     curPage,
 						sort:     sortState.Get(t),
 					}
-					loc := rc.Location(rx.Untracked())
-					nextQuery, changed := applyAdminPostsQuery(loc.RawQuery, st)
-					if !changed {
-						return
-					}
-					target := loc.Path
-					if nextQuery != "" {
-						target += "?" + nextQuery
-					}
-					if loc.Hash != "" {
-						target += "#" + loc.Hash
-					}
-					rc.Navigate(target, router.WithReplace(), router.WithScroll(false))
+					rc.SetQueries(adminPostsQueryUpdates(st), router.WithReplace())
 				})
 			})
 

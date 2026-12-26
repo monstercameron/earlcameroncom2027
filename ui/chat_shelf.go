@@ -620,7 +620,7 @@ func (c *chatState) connTools(ctx context.Context, k ChatConnector) h.Node {
 			about = strings.TrimSpace("Only reads. " + about)
 		}
 		items = append(items, h.Li(chatFact.Sheet(), h.Div(h.Div(h.T(t.Title)), h.Div(meta.Sheet(), h.T(about))),
-			kit.Select(ctx, kit.SelectOpts{Label: kit.Lit("What to do about " + t.Title), Value: rx.New(t.Rule), Options: toolRules, Common: kit.Common{Size: kit.SizeSm}, OnChange: func(v string) { set(v, t) }})))
+			kit.Select(ctx, kit.SelectOpts{Label: kit.Lit("What to do about " + t.Title), HideLabel: true, Value: rx.New(t.Rule), Options: toolRules, Common: kit.Common{Size: kit.SizeSm}, OnChange: func(v string) { set(v, t) }})))
 	}
 	return fold(ctx, count(len(k.Tools), "tool"), c.unfolded["connector "+k.ID], func(ctx context.Context) h.Node {
 		return h.Div(chatForm.Sheet(), h.P(meta.Sheet(), h.T("Glimmer asks you before it uses a tool that might change something, unless you say otherwise.")),

@@ -170,7 +170,7 @@ func (c *chatState) findBar(ctx context.Context) h.Node {
 			return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit(label), Variant: kit.Ghost, OnClick: func() { c.nextMatch(by) }, Common: kit.Common{Size: kit.SizeSm, Disabled: none}})
 		}
 		return h.Search(chatSeek.Sheet(), h.Attr("data-ec", "seek"), h.Attr("aria-label", "Find in this chat"),
-			h.Div(chatSeekBox.Sheet(), kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Find in this chat"), Name: "find", Kind: kit.KindSearch, Value: f.word, Placeholder: kit.Lit("Find in this chat"), OnInput: func(string) { c.lookFor() },
+			h.Div(chatSeekBox.Sheet(), kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Find in this chat"), HideLabel: true, Name: "find", Kind: kit.KindSearch, Value: f.word, Placeholder: kit.Lit("Find in this chat"), OnInput: func(string) { c.lookFor() },
 				Common: kit.Common{Size: kit.SizeSm, Attrs: []h.Item{h.Ref(f.box), h.OnKeyDown(func(e h.Event) {
 					switch {
 					case e.Key() == "Enter" && !e.IsComposing():

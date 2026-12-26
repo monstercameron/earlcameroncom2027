@@ -255,11 +255,13 @@ func (c *chatState) bar(ctx context.Context, mode *widgets.ModeToggle) h.Node {
 // ---- Sharing and exporting -------------------------------------------------------------
 
 func (c *chatState) shareMenu(ctx context.Context) h.Node {
-	return widgets.Popover(ctx, widgets.PopoverOpts{Label: kit.Lit("Share"), Title: kit.Lit("Share or save this chat"), PanelWidth: widgets.PopoverWidthLg,
-		Trigger: func(ctx context.Context, attrs []h.Item) h.Node {
-			return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Share"), Leading: cue("share"), Variant: kit.Secondary,
-				Common: kit.Common{Size: kit.SizeSm, Attrs: append(attrs, h.Attr("data-ec", "act-share"))}})
-		},
+	return widgets.Popover(ctx, widgets.PopoverOpts{
+		Label:      kit.Lit("Share"),
+		Leading:    cue("share"),
+		Variant:    kit.Secondary,
+		Title:      kit.Lit("Share or save this chat"),
+		PanelWidth: widgets.PopoverWidthLg,
+		Common:     kit.Common{Size: kit.SizeSm, Attrs: []h.Item{h.Attr("data-ec", "act-share")}},
 		Body: func(ctx context.Context) h.Node {
 			conv, now, ready := c.conv, rx.New(ChatShared{}), rx.New(false)
 			said := rx.New("Copy the link")

@@ -698,8 +698,11 @@ func (c *chatState) moreChats(_, to int) {
 	})
 }
 
-// watch follows the running reply. If the connection drops first, it opens
-// another; the server sends the whole reply again from the top.
+// watch follows the running reply. Werks v1.27.1 (#287) auto-reconnects
+// streams by default, so we opt into SingleAttempt here: watchReply replays
+// from the top without LastEventID, so silent reconnection would duplicate
+// streamed text. Our OnDone loop calls ChatOpen to reconcile and restarts
+// watch cleanly, waking early on browser online events via watchWake.
 func (c *chatState) watch() {
 	conv, opened, finished, fresh := c.conv, c.opening, false, true
 	here := func() bool { return c.conv == conv && c.opening == opened }
@@ -796,7 +799,7 @@ func (c *chatState) watch() {
 		if c.follow {
 			c.toEnd()
 		}
-	}, nil, rpc.OnDone(func(rpc.StreamResult) {
+	}, nil, rpc.SingleAttempt(), rpc.OnDone(func(rpc.StreamResult) {
 		if finished || c.ctx.Err() != nil {
 			return
 		}
@@ -1292,7 +1295,7 @@ func (c *chatState) sidebar(ctx context.Context) h.Node {
 				OnClick: func() { c.hideList(true) }, Common: kit.Common{Attrs: []h.Item{h.Ref(c.hideBtn)}}})),
 		),
 		kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("New chat"), Leading: cue("plus"), Variant: kit.Secondary, Block: true, OnClick: func() { c.newChat() }}),
-		h.Div(h.Attr("data-ec", "chat-find"), kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Search chats"), Name: "q", Kind: kit.KindSearch, Value: c.query, Placeholder: kit.Lit("Search chats"), Clearable: true,
+		h.Div(h.Attr("data-ec", "chat-find"), kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Search chats"), HideLabel: true, Name: "q", Kind: kit.KindSearch, Value: c.query, Placeholder: kit.Lit("Search chats"), Clearable: true,
 			Common: kit.Common{Attrs: []h.Item{h.Ref(c.findBox)}}, OnInput: func(string) { c.refresh() },
 			OnChange: func(s string) { c.tidy("q", s); c.refresh() }})),
 		h.Div(chatList.Sheet(), h.Ref(c.side), h.On("scroll", func(h.Event) { chats.scrolled() }),

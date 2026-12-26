@@ -17,7 +17,7 @@
 # ALT_SVC_PORT to the port browsers reach from outside.
 
 ARG GO_VERSION=1.28rc1
-ARG FW_VERSION=v1.21.0
+ARG FW_VERSION=v1.27.1
 # Binaryen's wasm-opt (fw build runs it when found) is off by default: on this
 # app -Oz cut the raw Wasm 8.49 -> 8.06 MB but grew the brotli download
 # 1,540 -> 1,694 KB, and it emits a symbol map that /_fw/assets then serves

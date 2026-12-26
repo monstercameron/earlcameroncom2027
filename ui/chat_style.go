@@ -214,7 +214,6 @@ var chatGlobals = []css.GlobalRule{
 	css.Global(css.LayerBaseState, `[role="switch"]`, css.Decls("text-align: start")), // Widgets has this from v0.20 on
 	css.Global(css.LayerBaseState, `[data-ec="doc"] a[target="_blank"]:hover`, css.Decls("text-decoration: underline")),
 	fontFace("OpenDyslexic", "opendyslexic-latin-400-normal.woff2", "400", "normal"),
-	css.Global(css.LayerBaseState, `[data-ec="chat"] input[type="search"]::-webkit-search-cancel-button`, css.Decls("display: none")), // the field has its own
 	css.Global(css.LayerBaseState, `[data-ec="slash"] [aria-selected="true"], [data-ec="slash"] [role="option"]:hover, [data-ec="ideas"] button:hover`, css.Decls("background: var(--fw-surface-alt)")),
 	css.Global(css.LayerBaseState, `[data-ec="ideas"] button:focus-visible`, css.Decls("outline: var(--fw-border-width-accent) solid var(--fw-focus-ring, currentColor); outline-offset: 2px")),
 	css.Global(css.LayerBaseState, `[data-ec="card"] button:focus-visible`, css.Decls("outline: var(--fw-border-width-accent) solid var(--fw-focus-ring, currentColor); outline-offset: 2px")),
@@ -278,23 +277,12 @@ var chatGlobals = []css.GlobalRule{
 	css.Global(css.LayerBaseState, `[data-drop="in"]`, css.Decls("background: var(--fw-accent-tint, var(--fw-surface-alt)); outline: var(--fw-border-width-accent, 2px) solid var(--fw-focus); outline-offset: -2px; border-radius: var(--fw-radius-sm)")),
 	css.Global(css.LayerBaseState, `[data-drop="before"]`, css.Decls("box-shadow: 0 -2px 0 var(--fw-focus)")),
 	css.Global(css.LayerBaseState, `[data-drop="after"]`, css.Decls("box-shadow: 0 2px 0 var(--fw-focus)")),
-	// The composer's field is the box itself, so it drops its own frame; its
-	// visible label is the placeholder. LayerWhen outranks kit's cInput/cLabel
-	// base and state layers regardless of sheet insertion order.
+	// The composer field uses kit.TextField Plain/HideLabel (#343); only
+	// layout sizing remains here.
 	css.Global(css.LayerWhen, `[data-ec="composer"] textarea`,
-		css.Border("0"), css.Bg("transparent"), css.Shadow("none"), css.Outline("none"),
 		css.Padding(css.Length("0.35rem 0.5rem")), css.FontSize(css.Length("var(--fw-text-base)")), css.LineHeight("1.5"),
 		css.Decls("min-block-size: 2.4rem; max-block-size: 40dvh; resize: none; border-radius: 0")),
 	css.Global(css.LayerWhen, `[data-ec="composer"]:focus-within`, css.BorderColor("var(--fw-fg)")),
-	css.Global(css.LayerWhen, `[data-ec="typing"] label`,
-		css.Position("absolute"), css.Overflow("hidden"), css.WhiteSpace("nowrap"),
-		css.Decls("inline-size: 1px; block-size: 1px; clip-path: inset(50%)")),
-	css.Global(css.LayerWhen, `[data-ec="composer"] label:has(+ select), [data-ec="composer"] label:has(+ * > select)`,
-		css.Position("absolute"), css.Overflow("hidden"), css.WhiteSpace("nowrap"),
-		css.Decls("inline-size: 1px; block-size: 1px; clip-path: inset(50%)")),
-	css.Global(css.LayerBaseState, `[data-ec="chat-find"] label, [data-ec="seek"] label, [data-ec="rules"] label`,
-		css.Position("absolute"), css.Overflow("hidden"), css.WhiteSpace("nowrap"),
-		css.Decls("inline-size: 1px; block-size: 1px; clip-path: inset(50%)")),
 	css.Global(css.LayerBaseState, `[data-ec="typing"] > :first-child`, css.Decls("grid-area: 1 / 1")),
 	css.Global(css.LayerBaseState, `[data-ec="typing"][data-guess="on"] textarea::placeholder`, css.Decls("color: transparent")),
 	css.Global(css.LayerBaseState, `[data-ec="own"] textarea`, css.Decls("min-block-size: 0 !important; resize: none")),
@@ -315,10 +303,6 @@ var chatGlobals = []css.GlobalRule{
 	css.Global(css.LayerBaseState, `[data-ec="chat-bar-acts"] button[data-ec="act-temp"][aria-pressed="true"] svg[data-glyph]`, css.Color("var(--fw-bg)")),
 	css.GlobalMedia(css.LayerBaseState, "(hover: hover)", `[data-ec="chat-bar-acts"] button[data-size="sm"]:not([aria-pressed="true"]):hover`, css.BorderColor("var(--act)"), css.Bg("color-mix(in oklab, var(--act) 12%, var(--fw-surface-elev))")),
 	css.Global(css.LayerBaseState, `[data-ec="chat-bar-acts"] button[data-ec="act-share"][aria-expanded="true"]`, css.BorderColor("var(--act)"), css.Bg("color-mix(in oklab, var(--act) 14%, var(--fw-surface-elev))")),
-	// Work around GoWebFrameWidgets kit.Button coupling iconBtn font-size to
-	// --fw-text-xl (1.75rem/28px under Garamond), which oversizes SizeSm (2rem)
-	// icon-only buttons and breaks vertical centering.
-	css.Global(css.LayerBaseState, `[data-ec="chat-options"] button[data-icon="true"]`, css.FontSize(css.Length("var(--fw-text-base)")), css.LineHeight("1")),
 	css.Keyframes("ec-note-think", css.KeyframeStop{Offset: "0%, 60%, 100%", Rules: []css.Rule{css.Decls("transform: none")}}, css.KeyframeStop{Offset: "30%", Rules: []css.Rule{css.Decls("transform: translateY(-0.35rem)")}}),
 	css.GlobalMedia(css.LayerBaseState, motionOK, `[data-busy="yes"] > span:first-child > span, [data-ec="wait"] > span:first-child > span`, css.Decls("animation: ec-note-think 1.4s ease-in-out infinite")),
 	css.GlobalMedia(css.LayerBaseState, motionOK, `:is([data-busy="yes"], [data-ec="wait"]) > span:first-child > span:nth-child(2)`, css.Decls("animation-delay: 0.15s")),
@@ -390,8 +374,6 @@ var chatGlobals = []css.GlobalRule{
 	css.GlobalMedia(css.LayerBaseState, wideScreen, `[data-ec="chat"][data-full="yes"][data-doc="open"]:is(*, [data-list])`, css.Decls("--ec-doc: 100vw; grid-template-columns: 0px 0px 100vw")),
 	css.GlobalMedia(css.LayerBaseState, wideScreen, `[data-full="yes"][data-doc="open"] > *:not([data-ec="doc"], dialog)`, css.Decls("visibility: hidden; overflow: hidden; padding-inline: 0; border: 0")),
 	css.Global(css.LayerBaseState, `[data-above="true"]`, css.Decls("transform: translateY(-100%)")),
-	// A dialog taller than the window scrolls (GoWebFrameWidgets doesn't limit its row).
-	css.Global(css.LayerBaseState, `:has(> :is([role="dialog"], [role="alertdialog"]))`, css.Decls("grid-template-rows: minmax(0, 1fr)")),
 	css.Global(css.LayerBaseState, `li[data-here] > img`, css.Decls("outline: 4px solid "+yellow+"; outline-offset: 3px")),
 	css.Global(css.LayerBaseState, `::highlight(ec-place)`, css.Decls("background-color: color-mix(in oklab, "+yellow+" 45%, transparent)")),
 	css.Global(css.LayerBaseState, `::highlight(ec-notes)`, css.Decls("background-color: color-mix(in oklab, "+yellow+" 45%, transparent)")),

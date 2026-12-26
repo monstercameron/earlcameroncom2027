@@ -15,8 +15,8 @@ require (
 	github.com/go-pdf/fpdf v0.9.0
 	github.com/klippa-app/go-pdfium v1.22.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
-	github.com/monstercameron/GoWebFrameWerks v1.21.0
-	github.com/monstercameron/GoWebFrameWidgets v0.21.0
+	github.com/monstercameron/GoWebFrameWerks v1.27.1
+	github.com/monstercameron/GoWebFrameWidgets v0.22.1-0.20261225174722-cb3decb1708c
 	github.com/monstercameron/GoWebFrameWire v0.5.0
 	github.com/pdfcpu/pdfcpu v0.16.4
 	github.com/quic-go/quic-go v0.67.0

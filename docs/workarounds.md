@@ -16,8 +16,22 @@ Don't remove a workaround until its issue is fixed. "Fixed" means the framework 
 | Werks #159 | `head.Link` has no `crossorigin`, so `ui/chat_wasm.go` adds the chat's manifest link itself |
 | Werks #197 (fixed) | goldmark for Markdown stays: posts have picture, video, code and chart blocks of their own |
 | Werks #201 (fixed) | `ui.AdminSession` stays: it also redirects signed-out visitors and marks the pages `no-store` and `noindex` |
-| Widgets #260 | A rule in `ui/chat_style.go` gives the layer around a dialog `grid-template-rows: minmax(0, 1fr)`; without it a dialog taller than the window can't be scrolled |
-| Widgets #261 | Entries of nested menus go through `kids` (`ui/chat_pop.go`), which closes the menu around them |
+| Werks #273 (fixed) | Removed `ui/load_wasm.go` / `ui/load_server.go` (`detachLoad`): `router/navigate.go` now detaches `router.Loaded` loader contexts natively |
+| Werks #279 (partially fixed), #289 | `Cache-Control: no-store` is now preserved by `app.Handler`; `lockPrivateHeaders` in `ui/blog_server.go` still keeps `Referrer-Policy: no-referrer` because `applyContentPolicyHeaders` unconditionally sets `strict-origin-when-cross-origin` |
+| Werks #280 (fixed) | `ui/admin.go` uses `rc.SetQueries` for atomic multi-param URL updates |
+| Werks #282 (fixed) | `ui/style.go` uses `css.DeclsFallback` to keep the `100vh`/`100dvh` fallback pair on `shellStyle` |
+| Werks #283 (fixed) | `ui/blog_style.go` uses the new typed CSS helpers (`MinInlineSize`, `PaddingBlockStart`, `BorderBlockEnd`, `FontVariantNumeric`, etc.) |
+| Werks #287 (fixed) | `rpc.StreamDef.Subscribe` now auto-reconnects on `js/wasm` with `Last-Event-ID` and `online` wakeup. `ui/chat.go` (`watch`) and `ui/chat_live.go` (`listen`) pass `rpc.SingleAttempt()` because their server streams replay from top / live pub-sub without `LastEventID` cursors |
+| Widgets #260 (fixed) | Removed the dialog row-limit global rule from `ui/chat_style.go`: `widgets.Dialog` now sets `grid-template-rows: minmax(0, 1fr)` natively |
+| Widgets #261 (fixed) | `widgets.Menu` now closes parent menus on child selection; `kids` in `ui/chat_pop.go` remains only to keep checked/radio submenu rows open |
+| Widgets #325, #345 | `kit.Segmented` `optionContent` now wraps the row in flex, keeping the glyph alignment/tone rule in `ui/blog_style.go` for the inner `span[aria-hidden="true"]` and `--st` colour |
+| Widgets #329 (fixed) | `ui/home.go` and `ui/encores.go` use `kit.ButtonOpts.External: true` instead of manual `Target`/`aria-describedby`/`sr-only` spans |
+| Widgets #330 (fixed) | `extTextLink` in `ui/home.go` and the `AGENTS.md` quote link use `kit.Link` with `External: true`, `NoMark: true`, and `Trailing: cue("external")` |
+| Widgets #334 (fixed) | Removed the `btnSlot` workaround in `ui/blog_style.go`: `kit.Button` now wraps `Leading` and `Trailing` in `btnSlot` |
+| Widgets #336 (fixed) | Removed duplicate `::-webkit-search-cancel-button` rules from `ui/blog_style.go` and `ui/chat_style.go`: `ds.Globals` now hides it when `Clearable: true` |
+| Widgets #340 (fixed) | Removed the `iconBtn` font-size override in `ui/chat_style.go`: `kit.Button` now uses `var(--c-text)` |
+| Widgets #341 (fixed) | `shareMenu` in `ui/chat_pop.go` uses `widgets.PopoverOpts.Leading` directly instead of a custom `Trigger` wrapper |
+| Widgets #343 (fixed) | Chat composer, search, and rules controls use `kit.TextFieldOpts.HideLabel`/`Plain` and `kit.SelectOpts.HideLabel`, replacing manual CSS hacks in `ui/chat_style.go` |
 | Werks #223 (fixed) | The chat still gives a bare `h.Key` an element of its own (`h.Div(h.Key(…))`). New code needn't |
 | Widgets #175 (fixed) | `codeBlock` stays: `widgets.CodeBlock` looks different, and its tokens are not the site's |
 | Widgets #176 (fixed) | The video player and click-to-load embed in `ui/blog_blocks.go` stay: `widgets.Embed` looks different |
