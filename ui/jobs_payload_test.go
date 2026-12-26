@@ -334,7 +334,7 @@ func TestJobsEmptyTrackerHasNoEmptyTable(t *testing.T) {
 	site := AdminSession(NewApp().Handler())
 	for _, path := range []string{
 		"/jobs", "/jobs/today", "/jobs/triage", "/jobs/list", "/jobs/list?q=nothing", "/jobs/list?view=searches", "/jobs/list?view=research", "/jobs/workflow", "/jobs/workflow?view=mail",
-		"/jobs/profile", "/jobs/metrics", "/jobs/metrics?view=skills", "/jobs/metrics?view=places", "/jobs/data",
+		"/jobs/profile", "/jobs/metrics", "/jobs/metrics?view=skills", "/jobs/metrics?view=places", "/jobs/report", "/jobs/data",
 	} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.AddCookie(&http.Cookie{Name: AdminCookie, Value: cookie})

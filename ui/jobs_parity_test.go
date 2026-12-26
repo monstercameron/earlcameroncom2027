@@ -88,7 +88,9 @@ func TestJobsParityPages(t *testing.T) {
 		{"/jobs/list?view=searches", []string{"Level 1", "Level 2", "Level 3"}},
 		{"/jobs/1?tab=resume", []string{"Cover letter", "Application deadline", "Closes in 3 days"}},
 		{"/jobs/4?tab=prep", []string{"Interview round", "System design", "What you sent", "Confirmation 42", "All form answers recorded &amp; verified", "/jobs/workflow/file?submission="}},
-		{"/jobs/metrics", []string{"Lead source", "Role type", "Fit score"}},
+		{"/jobs/metrics", []string{"Lead source", "Role type", "Fit score", "Full report", `href="/jobs/report`}},
+		{"/jobs/report", []string{"Executive summary", "Pipeline and conversion", "Today and workflow health", "Compensation and fit", "Activity and sourcing", "Outcomes and résumé performance", "Market, skills and geography",
+			"Copy Markdown", "Print / PDF", "Refresh", "95% CI", "Jobs by stage", "75th percentile", "Top hiring states", "/jobs/workflow?view=answers"}},
 	} {
 		for _, mode := range []string{"dark", "light"} {
 			path := c.path + "?mode=" + mode
@@ -134,7 +136,7 @@ func TestJobsTabsHaveRoutes(t *testing.T) {
 			t.Errorf("the palette calls %s %q", tab.Key, commands["jobs-"+tab.Key])
 		}
 	}
-	if got := strings.Join(keys, " "); got != "board today triage list workflow profile metrics data" {
+	if got := strings.Join(keys, " "); got != "board today triage list workflow profile metrics report data" {
 		t.Errorf("the tabs are %q", got)
 	}
 }

@@ -166,12 +166,19 @@ type mcpOut struct {
 	raw   *mcp.CallToolResult
 }
 
+// withHeaders signs in to the connector at its own address, and nowhere else:
+// http.Client follows redirects through here, and would otherwise hand the
+// key to whatever host one names.
 type withHeaders struct {
+	at    string // the connector's address
 	auth  string
 	extra map[string]string
 }
 
 func (a withHeaders) RoundTrip(r *http.Request) (*http.Response, error) {
+	if at, err := url.Parse(a.at); err != nil || !sameHost(at, r.URL) {
+		return http.DefaultTransport.RoundTrip(r)
+	}
 	r = r.Clone(r.Context())
 	if a.auth != "" {
 		r.Header.Set("Authorization", a.auth)
@@ -180,6 +187,15 @@ func (a withHeaders) RoundTrip(r *http.Request) (*http.Response, error) {
 		r.Header.Set(k, v)
 	}
 	return http.DefaultTransport.RoundTrip(r)
+}
+
+// sameHost says whether to is on the same server as at, or on its encrypted
+// port when at isn't encrypted.
+func sameHost(at, to *url.URL) bool {
+	if strings.EqualFold(at.Scheme, to.Scheme) {
+		return strings.EqualFold(at.Host, to.Host)
+	}
+	return at.Scheme == "http" && to.Scheme == "https" && strings.EqualFold(at.Hostname(), to.Hostname())
 }
 
 // ErrSignIn means a connector wants the owner to sign in again.
@@ -195,7 +211,7 @@ func (c *Chat) connect(ctx context.Context, cn Connector, redirect string, fetch
 	if c.Lockdown(ctx) {
 		return nil, ErrLockdown
 	}
-	t := &mcp.StreamableClientTransport{Endpoint: cn.URL, HTTPClient: &http.Client{Transport: c.gated(withHeaders{cn.Auth, cn.Headers})}}
+	t := &mcp.StreamableClientTransport{Endpoint: cn.URL, HTTPClient: &http.Client{Transport: c.gated(withHeaders{cn.URL, cn.Auth, cn.Headers})}}
 	if cn.Auth == "" {
 		h, err := c.oauth(cn, redirect, fetch)
 		if err != nil {

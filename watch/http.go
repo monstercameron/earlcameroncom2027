@@ -114,6 +114,11 @@ func setGuestCookie(w http.ResponseWriter, r *http.Request, token string) {
 }
 
 func checkSameOrigin(r *http.Request) error {
+	// The browser's own word, where it gives it: it also tells a page on
+	// another host of the same domain, for which the cookies come along.
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
+		return newRoomError(http.StatusForbidden, "bad_origin", "Cross-origin requests are not allowed.")
+	}
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" {
 		return nil
@@ -167,15 +172,17 @@ func (h *Handler) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if rooms == nil {
 		rooms = []OwnedRoom{}
 	}
-	writeJSON(w, http.StatusOK, LobbyStatus{
+	out := LobbyStatus{
 		SiteLocked: locked,
 		IsOwner:    isOwner,
 		Rooms:      rooms,
 		ServerTime: NowMS(),
-		MediaCount: h.store.mediaCount(r.Context()),
-		HasGlimmer: h.store.HasEnricher(),
 		NeedsPin:   !locked && !isOwner && h.store.AsksPin(r.Context(), r.URL.Query().Get("code"), tok),
-	})
+	}
+	if isOwner { // what is in the library is nobody else's business
+		out.MediaCount, out.HasGlimmer = h.store.mediaCount(r.Context()), h.store.HasEnricher()
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *Handler) handleOpenSSE(w http.ResponseWriter, r *http.Request) {
@@ -682,7 +689,13 @@ func (h *Handler) handleRoomUpload(w http.ResponseWriter, r *http.Request, roomI
 // session OR a scoped bearer token (`watch:upload`).
 func (h *Handler) handleCLIUpload(w http.ResponseWriter, r *http.Request) {
 	authorized := h.isOwner(r.Context())
-	if !authorized {
+	if authorized {
+		// The owner's cookie comes along from other pages too; a token doesn't.
+		if err := checkSameOrigin(r); err != nil {
+			writeError(w, err)
+			return
+		}
+	} else {
 		auth := strings.TrimSpace(r.Header.Get("Authorization"))
 		if raw, ok := strings.CutPrefix(auth, "Bearer "); ok && strings.TrimSpace(raw) != "" && h.verifyUploadToken != nil {
 			okTok, err := h.verifyUploadToken(r.Context(), strings.TrimSpace(raw))

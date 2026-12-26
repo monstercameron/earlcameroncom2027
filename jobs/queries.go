@@ -433,16 +433,19 @@ func (s *Store) loadSkillMatches(ctx context.Context) (map[int64]skillMatch, err
 	return out, rows.Err()
 }
 
-func annualizedMin(j Job) int {
-	switch strings.ToLower(strings.TrimSpace(j.SalaryPeriod)) {
+func annualizedMin(j Job) int { return annualPay(j.SalaryMin, j.SalaryPeriod) }
+
+// annualPay is an amount of pay as a yearly figure.
+func annualPay(amount int, period string) int {
+	switch strings.ToLower(strings.TrimSpace(period)) {
 	case "hour", "hourly":
-		return j.SalaryMin * 2080
+		return amount * 2080
 	case "week", "weekly":
-		return j.SalaryMin * 52
+		return amount * 52
 	case "month", "monthly":
-		return j.SalaryMin * 12
+		return amount * 12
 	default:
-		return j.SalaryMin
+		return amount
 	}
 }
 

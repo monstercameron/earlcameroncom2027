@@ -20,6 +20,7 @@ import (
 
 	"github.com/monstercameron/GoWebFrameWerks/rpc"
 
+	"github.com/monstercameron/earlcameroncom2027/blog"
 	"github.com/monstercameron/earlcameroncom2027/jobs"
 )
 
@@ -54,6 +55,7 @@ func jobsRPCErr(ctx context.Context, op string, err error) error {
 
 // JobsHTTPMiddleware handles owner-gated file endpoints (/jobs/export, /jobs/import,
 // /jobs/resume/*, /jobs/workflow/file, /jobs/upload-base-resume). Must run INSIDE ui.AdminSession.
+// JobsMCPMiddleware also hands out the two downloads, for a token.
 func JobsHTTPMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if jobsBackend == nil {
@@ -83,14 +85,29 @@ func JobsHTTPMiddleware(next http.Handler) http.Handler {
 }
 
 // JobsMCPMiddleware serves /jobs/mcp using jobs:mcp Bearer tokens (or authenticated
-// owner session). Must run OUTSIDE ui.AdminSession so Bearer clients don't get
-// redirected to /admin/login!
+// owner session), and the files its tools point to using the same tokens. Must run
+// OUTSIDE ui.AdminSession so Bearer clients don't get redirected to /admin/login!
 func JobsMCPMiddleware(next http.Handler) http.Handler {
 	var mu sync.Mutex // an assistant may send its first calls side by side
 	var mcpHandler http.Handler
 	var boundStore *jobs.Store
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/jobs/mcp" || jobsBackend == nil {
+		if jobsBackend == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if serve := jobsTokenDownload(r); serve != nil {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			// Without the header it is the owner's browser, and the session decides.
+			if len(r.Header.Values("Authorization")) == 0 {
+				next.ServeHTTP(w, r)
+			} else if jobsTokenOK(w, r) {
+				serve(w, r)
+			}
+			return
+		}
+		if r.URL.Path != "/jobs/mcp" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -98,7 +115,8 @@ func JobsMCPMiddleware(next http.Handler) http.Handler {
 		if mcpHandler == nil || boundStore != jobsBackend {
 			boundStore = jobsBackend
 			mcpHandler = jobsBackend.MCPHandler(blogBackend.store, func(req *http.Request) bool {
-				if blogBackend.store == nil {
+				// A cookie comes along whoever asks; a bearer token doesn't.
+				if blogBackend.store == nil || !sameSite(req) {
 					return false
 				}
 				c, err := req.Cookie(AdminCookie)
@@ -112,8 +130,60 @@ func JobsMCPMiddleware(next http.Handler) http.Handler {
 		handler := mcpHandler
 		mu.Unlock()
 		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		handler.ServeHTTP(w, r)
 	})
+}
+
+// jobsTokenDownload is what serves the files an assistant may fetch with its
+// token, or nil for any other request. Importing and exporting the database and
+// replacing the base résumé are not among them: those stay in the owner's browser.
+func jobsTokenDownload(r *http.Request) http.HandlerFunc {
+	switch {
+	case r.Method != http.MethodGet:
+		return nil
+	case strings.HasPrefix(r.URL.Path, "/jobs/resume/"):
+		return serveJobsResume
+	case r.URL.Path == "/jobs/workflow/file":
+		return serveJobsSubmittedFile
+	}
+	return nil
+}
+
+// jobsTokenOK checks the jobs:mcp Bearer token of a download, and answers the
+// request itself when there is none that is valid. It never looks at the cookie:
+// a client that sends a token wants to know that the token is wrong.
+func jobsTokenOK(w http.ResponseWriter, r *http.Request) bool {
+	scheme, raw, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+	if raw = strings.TrimSpace(raw); strings.EqualFold(scheme, "Bearer") && raw != "" && blogBackend.store != nil {
+		_, ok, err := blogBackend.store.VerifyToken(r.Context(), raw, blog.ScopeJobsMCP)
+		if err != nil {
+			_ = internal(r.Context(), "jobs.download.token", err) // logs it
+			http.Error(w, "Could not check the token", http.StatusInternalServerError)
+			return false
+		}
+		if ok {
+			return true
+		}
+	}
+	w.Header().Set("WWW-Authenticate", `Bearer realm="jobs:mcp"`)
+	http.Error(w, "A valid jobs:mcp token is required", http.StatusUnauthorized)
+	return false
+}
+
+// ownerPost lets the signed-in owner's own pages send a form, and refuses the
+// rest. A form needs no CORS, and SameSite=Lax lets the cookie come along from
+// any other host under the same domain.
+func ownerPost(w http.ResponseWriter, r *http.Request) bool {
+	if !sessionOf(r.Context()).ok {
+		http.Error(w, "Sign in required", http.StatusUnauthorized)
+		return false
+	}
+	if !sameSite(r) {
+		http.Error(w, "Not from this page", http.StatusForbidden)
+		return false
+	}
+	return true
 }
 
 func handleJobsExport(w http.ResponseWriter, r *http.Request) {
@@ -134,8 +204,7 @@ func handleJobsExport(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleJobsImport(w http.ResponseWriter, r *http.Request) {
-	if !sessionOf(r.Context()).ok {
-		http.Error(w, "Sign in required", http.StatusUnauthorized)
+	if !ownerPost(w, r) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 256<<20)
@@ -190,8 +259,7 @@ func handleJobsImport(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleJobsUploadBaseResume(w http.ResponseWriter, r *http.Request) {
-	if !sessionOf(r.Context()).ok {
-		http.Error(w, "Sign in required", http.StatusUnauthorized)
+	if !ownerPost(w, r) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 15<<20)
@@ -234,6 +302,11 @@ func handleJobsResumeDownload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Sign in required", http.StatusUnauthorized)
 		return
 	}
+	serveJobsResume(w, r)
+}
+
+// serveJobsResume writes a résumé as a file. The caller has checked who asks.
+func serveJobsResume(w http.ResponseWriter, r *http.Request) {
 	tail := strings.TrimPrefix(r.URL.Path, "/jobs/resume/")
 	stem, ext, ok := strings.Cut(tail, ".")
 	if !ok {
@@ -273,6 +346,7 @@ func handleJobsResumeDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	baseFile := jobs.ResumeFilename(name)
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	switch ext {
 	case "pdf":
 		b, _, _, err := jobs.RenderResumePDF(content, title, name)
@@ -301,15 +375,22 @@ func handleJobsResumeDownload(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleJobsSubmittedFile downloads a file exactly as an employer got it. It
-// came from outside once, so it is always an attachment and never a page.
 func handleJobsSubmittedFile(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "private, no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if !sessionOf(r.Context()).ok {
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		http.Error(w, "Sign in required", http.StatusUnauthorized)
 		return
 	}
+	serveJobsSubmittedFile(w, r)
+}
+
+// serveJobsSubmittedFile downloads a file exactly as an employer got it. It
+// came from outside once, so it is always an attachment and never a page. The
+// caller has checked who asks.
+func serveJobsSubmittedFile(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	q := r.URL.Query()
 	id, err := strconv.ParseInt(q.Get("submission"), 10, 64)
 	kind := q.Get("kind")
@@ -819,6 +900,18 @@ func init() {
 			return JobAnalyticsOut{}, jobsRPCErr(ctx, "jobs.analytics", err)
 		}
 		return toJobAnalyticsOut(rep), nil
+	})
+
+	rpc.Handle(API, JobsReport, func(ctx context.Context, _ struct{}) (JobReportOut, error) {
+		s, err := jobsStore(ctx)
+		if err != nil {
+			return JobReportOut{}, err
+		}
+		r, err := s.BuildSearchReport(ctx)
+		if err != nil {
+			return JobReportOut{}, jobsRPCErr(ctx, "jobs.report", err)
+		}
+		return toJobReportOut(r), nil
 	})
 
 	rpc.Handle(API, JobsDataSummary, func(ctx context.Context, _ struct{}) (JobDataSummaryOut, error) {
@@ -1423,14 +1516,28 @@ func toJobProfileOut(p jobs.Profile) JobProfileOut {
 	}
 }
 
-func toJobAnalyticsOut(r jobs.AnalyticsReport) JobAnalyticsOut {
-	convCounts := func(in []jobs.CountRow) []CountRowOut {
-		out := make([]CountRowOut, 0, len(in))
-		for _, x := range in {
-			out = append(out, CountRowOut{Name: x.Name, Code: x.Code, Count: x.Count})
-		}
-		return out
+func toCountRowsOut(in []jobs.CountRow) []CountRowOut {
+	return mapped(in, func(x jobs.CountRow) CountRowOut { return CountRowOut{Name: x.Name, Code: x.Code, Count: x.Count} })
+}
+
+func toJobReportOut(r jobs.SearchReport) JobReportOut {
+	a := r.Activity
+	return JobReportOut{
+		GeneratedAt: r.GeneratedAt, Analytics: toJobAnalyticsOut(r.Analytics), Stages: toCountRowsOut(r.Stages), ActivePipeline: r.ActivePipeline(),
+		Scores: JobReportScoresOut(r.Scores), Pay: JobReportPayOut(r.Pay), Workflow: JobReportWorkflowOut(r.Workflow),
+		Activity: JobReportActivityOut{
+			Companies: a.Companies, Requirements: a.Requirements, TailoredResumes: a.TailoredResumes, CoverLetters: a.CoverLetters,
+			Submissions: a.Submissions, SubmittedFiles: a.SubmittedFiles, Communications: a.Communications,
+			EmployerMessagesTotal: a.EmployerMessagesTotal, EmployerMessagesByKind: toCountRowsOut(a.EmployerMessagesByKind),
+			InterviewsTotal: a.InterviewsTotal, ApplicationLogs: a.ApplicationLogs, SavedSearches: a.SavedSearches, WatchedListings: a.WatchedListings,
+			ResearchPending: a.ResearchPending, ResearchClaimed: a.ResearchClaimed, ResearchChecked: a.ResearchChecked,
+			WeeklyAvg4W: a.WeeklyAvg4W, WeeklyPeak: a.WeeklyPeak, MCPCallsTotal: a.MCPCallsTotal,
+		},
+		Markdown: r.Markdown(),
 	}
+}
+
+func toJobAnalyticsOut(r jobs.AnalyticsReport) JobAnalyticsOut {
 	convReqs := func(in []jobs.ReqCount) []ReqCountOut {
 		out := make([]ReqCountOut, 0, len(in))
 		for _, x := range in {
@@ -1441,14 +1548,14 @@ func toJobAnalyticsOut(r jobs.AnalyticsReport) JobAnalyticsOut {
 	out := JobAnalyticsOut{
 		TotalLeads: r.TotalLeads, OpenInTriage: r.OpenInTriage, Dismissed: r.Dismissed,
 		TrackedApps: r.TrackedApps, AppliedCount: r.AppliedCount, HeardBackCount: r.HeardBackCount,
-		ScreeningCount: r.ScreeningCount, InterviewCount: r.InterviewCount, OfferCount: r.OfferCount, RejectedCount: r.RejectedCount,
+		ScreeningCount: r.ScreeningCount, InterviewCount: r.InterviewCount, OfferCount: r.OfferCount, RejectedCount: r.RejectedCount, WithdrawnCount: r.WithdrawnCount,
 		ResponseRate: r.ResponseRate, ResponseCILow: r.ResponseCILow, ResponseCIHigh: r.ResponseCIHigh, ResponseNote: r.ResponseNote,
 		LeadsProfiled: r.LeadsProfiled, CompaniesTotal: r.CompaniesTotal, CompaniesWithHQ: r.CompaniesWithHQ,
 		HomeState: r.HomeState, OpenNationwide: r.OpenNationwide,
-		Markets: convCounts(r.Markets), Arrangements: convCounts(r.Arrangements), ListingAges: convCounts(r.ListingAges),
-		HQByState: convCounts(r.HQByState), HQByCountry: convCounts(r.HQByCountry), HQCities: convCounts(r.HQCities),
-		OpenByState: convCounts(r.OpenByState), RemoteReach: convCounts(r.RemoteReach), OfficeCities: convCounts(r.OfficeCities),
-		CompanySizes: convCounts(r.CompanySizes), CompanyOwnership: convCounts(r.CompanyOwnership),
+		Markets: toCountRowsOut(r.Markets), Arrangements: toCountRowsOut(r.Arrangements), ListingAges: toCountRowsOut(r.ListingAges),
+		HQByState: toCountRowsOut(r.HQByState), HQByCountry: toCountRowsOut(r.HQByCountry), HQCities: toCountRowsOut(r.HQCities),
+		OpenByState: toCountRowsOut(r.OpenByState), RemoteReach: toCountRowsOut(r.RemoteReach), OfficeCities: toCountRowsOut(r.OfficeCities),
+		CompanySizes: toCountRowsOut(r.CompanySizes), CompanyOwnership: toCountRowsOut(r.CompanyOwnership),
 		TopRequirements: convReqs(r.TopRequirements), ProfileGaps: convReqs(r.ProfileGaps),
 		OutcomeGroups: mapped(r.OutcomeGroups, func(g jobs.OutcomeGroup) OutcomeGroupOut { return OutcomeGroupOut(g) }),
 	}

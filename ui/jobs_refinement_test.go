@@ -341,7 +341,7 @@ func TestJobsSearchFilters(t *testing.T) {
 // says them to a voice control gets nowhere (WCAG 2.5.3).
 func TestJobsControlNamesHoldTheirText(t *testing.T) {
 	get := jobsParitySite(t)
-	for _, path := range []string{"/jobs", "/jobs/today", "/jobs/triage", "/jobs/list", "/jobs/list?view=searches", "/jobs/list?view=research", "/jobs/workflow", "/jobs/workflow?view=mail", "/jobs/profile", "/jobs/metrics", "/jobs/data", "/jobs/1", "/jobs/1?tab=timeline", "/jobs/1?tab=resume", "/jobs/1?tab=prep"} {
+	for _, path := range []string{"/jobs", "/jobs/today", "/jobs/triage", "/jobs/list", "/jobs/list?view=searches", "/jobs/list?view=research", "/jobs/workflow", "/jobs/workflow?view=mail", "/jobs/profile", "/jobs/metrics", "/jobs/report", "/jobs/data", "/jobs/1", "/jobs/1?tab=timeline", "/jobs/1?tab=resume", "/jobs/1?tab=prep"} {
 		code, page := get(path)
 		if code != http.StatusOK {
 			t.Errorf("%s: %d", path, code)

@@ -167,6 +167,15 @@ func jobsTint(sel, prop, colour string) css.GlobalRule {
 	return css.Global(css.LayerBaseState, sel, css.CustomProp(prop, colour))
 }
 
+// jobsPrintedStacks are the report's rows of panels, and the panels that have a
+// note below them.
+const jobsPrintedStacks = `[data-jobs-report] section:not([aria-labelledby="jobs-report-summary"]) > div, [data-jobs-report] section > div > div:has(> div > div > div > table)`
+
+// jobsPrinted is a rule for the report when it is printed.
+func jobsPrinted(sel, decls string) css.GlobalRule {
+	return css.GlobalMedia(css.LayerBaseState, "print", `:root:has([data-jobs-report]) :is(`+sel+`)`, css.Decls(decls))
+}
+
 var jobsGlobals = []css.GlobalRule{
 	// The browser draws the button of a file field in its own font and grey.
 	css.Global(css.LayerBaseState, `[data-jobs-file="true"]::file-selector-button`, css.Decls("margin-inline-end: var(--fw-space-sm); padding: 0.25rem 0.75rem; font: inherit; font-weight: 600; color: var(--fw-fg); background: var(--fw-surface-elev); border: var(--fw-border-width) solid var(--fw-border-strong); border-radius: var(--fw-radius-sm); cursor: pointer")),
@@ -176,6 +185,32 @@ var jobsGlobals = []css.GlobalRule{
 	css.Global(css.LayerBaseState, `[data-jobs-subnav="true"][aria-current="page"]`, css.Decls("border-block-end-color: var(--ws-jobs); font-weight: 600")),
 	css.Global(css.LayerBaseState, `[data-jobs-subnav="true"][aria-current="page"] svg[data-glyph]`, css.Color("var(--ws-jobs)")),
 	css.Global(css.LayerBaseState, `[data-jobs-subnav="true"]:not([aria-current="page"]):hover`, css.Decls("background: var(--fw-surface-alt); border-block-end-color: var(--fw-border-strong)")),
+
+	// On paper the report is its numbers: no tabs, no toast, and no buttons but for
+	// those that are the headings of a table. Colours change at once, or the paper
+	// gets the first moment of the change to light. A sheet of paper is as narrow
+	// as a phone, so the rules for one have to be overruled.
+	jobsPrinted(`nav:has([data-jobs-subnav]), [data-bottom-bar], [data-toast-width], [data-jobs-report-actions], [data-jobs-report] button:not(th button)`, "display: none !important"),
+	jobsPrinted(`*`, "transition: none !important"),
+	// A box that scrolls is cut off, and gets a scroll bar, where the page ends.
+	jobsPrinted(`[data-jobs-report] div:has(> table)`, "overflow: visible !important"),
+	jobsPrinted(`[data-jobs-report] :is(tr, li, ul, figure, section > div > div)`, "break-inside: avoid"),
+	// Grids inside grids print on top of each other where a page ends, so all but
+	// the figures at the top become a single column of blocks.
+	jobsPrinted(`[data-jobs-report], [data-jobs-report] > div:has(> section), [data-jobs-report] section, `+jobsPrintedStacks, "display: block !important"),
+	jobsPrinted(`[data-jobs-report] section:not(:last-child), [data-jobs-report] > :not(:last-child)`, "margin-block-end: var(--fw-space-lg)"),
+	jobsPrinted(`:is([data-jobs-report] section, `+jobsPrintedStacks+`) > :is(h2, p, div):not(:last-child)`, "margin-block-end: var(--fw-space-sm)"),
+	// The room for the bottom bar would be a blank sheet.
+	jobsPrinted(`main, [data-ec="workspace"]`, "min-block-size: 0 !important; padding-block-end: 0 !important"),
+	jobsPrinted(`[data-jobs-report] :is(h2, h3, caption)`, "break-after: avoid"),
+	// Tables that stack on a phone are tables again.
+	jobsPrinted(`[data-jobs-report] table[data-stack="true"]`, "display: table !important"),
+	jobsPrinted(`[data-jobs-report] thead[data-stack="true"]`, "display: table-header-group !important; position: static !important; inline-size: auto !important; block-size: auto !important; margin: 0 !important; overflow: visible !important; clip: auto !important; clip-path: none !important"),
+	jobsPrinted(`[data-jobs-report] tbody[data-stack="true"]`, "display: table-row-group !important"),
+	jobsPrinted(`[data-jobs-report] tr[data-stack="true"]`, "display: table-row !important"),
+	jobsPrinted(`[data-jobs-report] :is(td, th)[data-stack="true"]`, "display: table-cell !important; border-block-end: var(--fw-line-subtle) !important"),
+	css.GlobalMedia(css.LayerBaseState, "print", `[data-jobs-report] :is(td, th)[data-stack="true"]::before`, css.Decls("content: none !important")),
+	jobsPrinted(`[data-jobs-report] tbody th[data-stack="true"]`, "text-align: start !important"),
 
 	// On a phone the filters wait behind one button, so the jobs come first.
 	css.GlobalMedia(css.LayerBaseState, jobsNarrow, `[data-jobs-filters="closed"] > :not([data-jobs-keep])`, css.Decls("display: none")),

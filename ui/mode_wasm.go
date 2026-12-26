@@ -21,11 +21,9 @@ func ownerCookie() bool {
 	return v != ""
 }
 
-// rememberOwner is for a sign-in, which loads no page for the server to set it on.
-func rememberOwner() {
-	_ = storage.SetCookie(context.Background(), OwnerCookie, "1", storage.CookieOptions{Path: "/", MaxAge: 30 * 24 * 3600, HasMaxAge: true, Secure: isHTTPS(), SameSite: storage.SameSiteLax})
-	ownerSeen = true
-}
+// rememberOwner is for a sign-in, which loads no page. The server has set
+// OwnerCookie with the session, for as long as that lasts.
+func rememberOwner() { ownerSeen = true }
 
 // loadPage leaves for a page the client doesn't draw.
 func loadPage(path string) { js.Global().Get("location").Call("replace", path) }

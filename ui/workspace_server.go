@@ -5,7 +5,6 @@ package ui
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -94,23 +93,13 @@ func init() {
 		if err != nil {
 			return CreatedTokenOut{}, err
 		}
-		if blogBackend.throttle != nil {
-			if wait := blogBackend.throttle.RetryAfter(time.Now().UTC()); wait > 0 {
-				_ = rpc.ResponseHeader(ctx, "Retry-After", fmt.Sprint(int(wait.Seconds())+1))
-				return CreatedTokenOut{}, rpc.Error(http.StatusTooManyRequests, "throttled",
-					fmt.Sprintf("Too many attempts. Try again in %d minute(s).", int(wait.Minutes())+1))
-			}
-		}
-		pwOK, err := s.VerifyOwnerPassword(ctx, in.Password)
-		if err != nil {
-			return CreatedTokenOut{}, internal(ctx, "tokens.verify", err)
-		}
-		if !pwOK {
-			if blogBackend.throttle != nil {
-				// Record password mismatch against the global owner throttle.
-				_ = s.Confirm(ctx, blogBackend.throttle, in.Password)
-			}
+		switch err := s.Confirm(ctx, blogBackend.throttle, in.Password); {
+		case errors.Is(err, blog.ErrThrottled):
+			return CreatedTokenOut{}, throttled(ctx)
+		case errors.Is(err, blog.ErrBadCredentials), errors.Is(err, blog.ErrNoAuthor):
 			return CreatedTokenOut{}, rpc.Error(http.StatusUnauthorized, "bad_password", "Password is incorrect.", map[string]string{"password": "Check your current password."})
+		case err != nil:
+			return CreatedTokenOut{}, internal(ctx, "tokens.verify", err)
 		}
 		var ttl time.Duration
 		switch in.TTLDays {
@@ -172,6 +161,85 @@ func init() {
 		}
 		return out, nil
 	})
+
+	rpc.Handle(API, AdminDevices, func(ctx context.Context, _ struct{}) ([]DeviceOut, error) {
+		s, err := admin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		list, err := s.ListTrustedDevices(ctx, sessionOf(ctx).device)
+		if err != nil {
+			return nil, internal(ctx, "devices.list", err)
+		}
+		out := make([]DeviceOut, 0, len(list))
+		for _, d := range list {
+			out = append(out, DeviceOut{ID: d.ID, Browser: browserName(d.Agent), Agent: d.Agent, Current: d.Current,
+				CreatedAt: d.CreatedAt.Format(time.RFC3339), LastUsedAt: d.LastUsedAt.Format(time.RFC3339), ExpiresAt: d.ExpiresAt.Format(time.RFC3339)})
+		}
+		return out, nil
+	})
+
+	rpc.Handle(API, AdminRevokeDevice, func(ctx context.Context, id int64) (struct{}, error) {
+		s, err := admin(ctx)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if id <= 0 { // 0 would be every device
+			return struct{}{}, rpc.Error(http.StatusUnprocessableEntity, "invalid_device", "That device isn't on the list.")
+		}
+		return struct{}{}, revokeDevice(ctx, s, id)
+	})
+
+	rpc.Handle(API, AdminRevokeDevices, func(ctx context.Context, _ struct{}) (struct{}, error) {
+		s, err := admin(ctx)
+		if err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, revokeDevice(ctx, s, 0)
+	})
+
+	rpc.Handle(API, AdminSessions, func(ctx context.Context, _ struct{}) ([]SessionOut, error) {
+		s, err := admin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		list, err := s.Logins(ctx, sessionOf(ctx).token)
+		if err != nil {
+			return nil, internal(ctx, "sessions.list", err)
+		}
+		out := make([]SessionOut, 0, len(list))
+		for _, l := range list {
+			out = append(out, SessionOut{ID: l.ID, Browser: browserName(l.Agent), Agent: l.Agent, Current: l.Mine,
+				CreatedAt: l.Created.UTC().Format(time.RFC3339), SeenAt: l.Seen.UTC().Format(time.RFC3339)})
+		}
+		return out, nil
+	})
+
+	rpc.Handle(API, AdminEndSession, func(ctx context.Context, id string) (struct{}, error) {
+		s, err := admin(ctx)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if id == "" { // to the store that is every other session
+			return struct{}{}, rpc.Error(http.StatusUnprocessableEntity, "invalid_session", "That session isn't on the list.")
+		}
+		return struct{}{}, endSession(ctx, s, id)
+	})
+
+	rpc.Handle(API, AdminEndSessions, func(ctx context.Context, _ struct{}) (struct{}, error) {
+		s, err := admin(ctx)
+		if err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, endSession(ctx, s, "")
+	})
+}
+
+func endSession(ctx context.Context, s *blog.Store, id string) error {
+	if err := s.EndLogin(ctx, id, sessionOf(ctx).token); err != nil && !errors.Is(err, blog.ErrNotFound) {
+		return internal(ctx, "sessions.end", err)
+	}
+	return nil
 }
 
 func toTokenInfo(tk blog.TokenInfo) APITokenInfo {

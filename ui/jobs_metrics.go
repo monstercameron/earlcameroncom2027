@@ -62,6 +62,35 @@ func jobsBars(ctx context.Context, title, unit string, rows []CountRowOut, acros
 	}))
 }
 
+// jobsWeeks is a chart of the applications sent in each week.
+func jobsWeeks(ctx context.Context, weekly []WeeklyPointOut) h.Node {
+	const title = "Applications sent each week"
+	// A line of zeros gets an axis that starts below zero.
+	if !slices.ContainsFunc(weekly, func(w WeeklyPointOut) bool { return w.Count > 0 }) {
+		return jobsNoRows(title, "No application was sent in these weeks.")
+	}
+	weeks := make([]charts.Point, 0, len(weekly))
+	for i, w := range weekly {
+		weeks = append(weeks, charts.Point{X: float64(i), Y: float64(w.Count)})
+	}
+	week := func(x float64) string {
+		if i := int(math.Round(x)); math.Abs(x-math.Round(x)) < 0.01 && i >= 0 && i < len(weekly) {
+			return weekly[i].Label
+		}
+		return ""
+	}
+	return h.Div(jobsPanel.Sheet(), jobsChart.Sheet(), charts.Area(ctx, charts.AreaOpts{
+		Title: kit.Lit(title), Curve: charts.CurveLinear, Markers: true, DataToggle: true, FormatX: week,
+		FormatY: func(y float64) string { // half an application is none
+			if y != math.Trunc(y) {
+				return ""
+			}
+			return strconv.Itoa(int(y))
+		},
+		Series: rx.Const([]charts.Series{{Key: "weekly", Name: kit.Lit("Sent"), Points: weeks}}),
+	}))
+}
+
 // jobsNoRows stands in for a table that has none. Without rows, a table puts
 // role="status" on the only cell it draws, and its row is left without a cell.
 func jobsNoRows(title, empty string) h.Node {
@@ -113,19 +142,22 @@ func jobsReqTable(ctx context.Context, title, empty string, rows []ReqCountOut) 
 			{ID: "name", Title: kit.Lit("Skill"), RowHeader: true, Sortable: true, Value: func(x ReqCountOut) string { return x.Name }},
 			num("jobs", "Jobs", func(x ReqCountOut) int { return x.Jobs }),
 			num("required", "Required", func(x ReqCountOut) int { return x.Required }),
-			{ID: "has", Title: kit.Lit("You"), NoWrap: true, Sortable: true, Less: func(a, b ReqCountOut) int { return jobsHasRank(a) - jobsHasRank(b) }, Value: func(x ReqCountOut) string { return strconv.Itoa(jobsHasRank(x)) }, Cell: func(_ context.Context, x ReqCountOut) h.Node {
-				switch jobsHasRank(x) {
-				case 0:
-					return jobsSignalNode("poor", "Missing")
-				case 1:
-					return jobsSignalNode("fair", "Partly")
-				case 2:
-					return jobsSignalNode("good", "Have")
-				}
-				return h.Span(jobsNote.Sheet(), h.T("Not known"))
-			}},
+			{ID: "has", Title: kit.Lit("You"), NoWrap: true, Sortable: true, Less: func(a, b ReqCountOut) int { return jobsHasRank(a) - jobsHasRank(b) }, Value: func(x ReqCountOut) string { return strconv.Itoa(jobsHasRank(x)) }, Cell: jobsHasCell},
 		},
 	}))
+}
+
+// jobsHasCell says whether the profile has a skill.
+func jobsHasCell(_ context.Context, x ReqCountOut) h.Node {
+	switch jobsHasRank(x) {
+	case 0:
+		return jobsSignalNode("poor", "Missing")
+	case 1:
+		return jobsSignalNode("fair", "Partly")
+	case 2:
+		return jobsSignalNode("good", "Have")
+	}
+	return h.Span(jobsNote.Sheet(), h.T("Not known"))
 }
 
 // jobsHasRank orders skills by how well the profile covers them, worst first.
@@ -239,6 +271,12 @@ func jobsVariants(ctx context.Context, r JobAnalyticsOut, toaster *widgets.Toast
 // come with the largest one first.
 var jobsOutcomeBands = []string{"80 and above", "60–79", "Below 60", "Unscored"}
 
+func jobsSortBands(rows []OutcomeGroupOut) {
+	slices.SortStableFunc(rows, func(a, b OutcomeGroupOut) int {
+		return slices.Index(jobsOutcomeBands, a.Label) - slices.Index(jobsOutcomeBands, b.Label)
+	})
+}
+
 // jobsOutcomes compares what became of the applications by where the lead came
 // from, what the role was and how well it fitted.
 func jobsOutcomes(ctx context.Context, groups []OutcomeGroupOut) h.Node {
@@ -264,9 +302,7 @@ func jobsOutcomes(ctx context.Context, groups []OutcomeGroupOut) h.Node {
 			continue
 		}
 		if d.dimension == "Fit score" {
-			slices.SortStableFunc(rows, func(a, b OutcomeGroupOut) int {
-				return slices.Index(jobsOutcomeBands, a.Label) - slices.Index(jobsOutcomeBands, b.Label)
-			})
+			jobsSortBands(rows)
 		}
 		// Not Ruled: on a phone a ruled table that stacks leaves out the names of
 		// its columns, and these are all numbers.
@@ -353,7 +389,10 @@ func JobsMetricsPage(ctx context.Context, _ *router.Context, data rx.Read[JobAna
 		return h.Section(jobsPageWrap.Sheet(), h.Aria("labelledby", "jobs-metrics-title"),
 			toaster.Node(ctx),
 			jobsSubnavBar(ctx, "metrics"),
-			h.H1(jobsTitle.Sheet(), h.ID("jobs-metrics-title"), h.T("Analytics")),
+			h.Div(jobsHead.Sheet(),
+				h.H1(jobsTitle.Sheet(), h.ID("jobs-metrics-title"), h.T("Analytics")),
+				kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Full report"), Href: "/jobs/report", Leading: cue("eye"), Variant: kit.Ghost, Common: kit.Common{Size: kit.SizeSm}}),
+			),
 			h.Key(rev.Get, func(ctx context.Context, _ int) h.Node {
 				r := report.Peek()
 				funnel := make([]CountRowOut, 0, len(r.Funnel))
@@ -364,20 +403,10 @@ func JobsMetricsPage(ctx context.Context, _ *router.Context, data rx.Read[JobAna
 				for _, b := range r.ScoreBands {
 					scores = append(scores, CountRowOut{Name: b.Label, Count: b.Count})
 				}
-				weeks := make([]charts.Point, 0, len(r.Weekly))
-				for i, w := range r.Weekly {
-					weeks = append(weeks, charts.Point{X: float64(i), Y: float64(w.Count)})
-				}
 				// The title has the unit, so that every label fits under its bar.
 				ages := slices.Clone(r.ListingAges)
 				for i := range ages {
 					ages[i].Name = strings.TrimSuffix(ages[i].Name, " days")
-				}
-				week := func(x float64) string {
-					if i := int(math.Round(x)); math.Abs(x-math.Round(x)) < 0.01 && i >= 0 && i < len(r.Weekly) {
-						return r.Weekly[i].Label
-					}
-					return ""
 				}
 				home := ""
 				if r.HomeState != "" {
@@ -396,16 +425,7 @@ func JobsMetricsPage(ctx context.Context, _ *router.Context, data rx.Read[JobAna
 					),
 					h.Div(jobsSplit2.Sheet(),
 						jobsBars(ctx, "How far applications get", "Applications", funnel, true),
-						h.Div(jobsPanel.Sheet(), jobsChart.Sheet(), charts.Area(ctx, charts.AreaOpts{
-							Title: kit.Lit("Applications sent each week"), Curve: charts.CurveLinear, Markers: true, DataToggle: true, FormatX: week,
-							FormatY: func(y float64) string { // half an application is none
-								if y != math.Trunc(y) {
-									return ""
-								}
-								return strconv.Itoa(int(y))
-							},
-							Series: rx.Const([]charts.Series{{Key: "weekly", Name: kit.Lit("Sent"), Points: weeks}}),
-						})),
+						jobsWeeks(ctx, r.Weekly),
 					),
 					jobsOutcomes(ctx, r.OutcomeGroups),
 					jobsVariants(ctx, r, toaster, refresh),

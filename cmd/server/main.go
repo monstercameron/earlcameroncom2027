@@ -499,13 +499,17 @@ func langRedirect(r *http.Request) (string, bool) {
 	if lang == "" || (r.Method != http.MethodGet && r.Method != http.MethodHead) || strings.HasPrefix(r.URL.Path, "/_fw/") {
 		return "", false
 	}
-	p := r.URL.Path
+	// Escaped, as it goes back out: a decoded backslash or tab would mean
+	// something else to the browser.
+	p := r.URL.EscapedPath()
 	if p == "/es" || strings.HasPrefix(p, "/es/") {
 		p = strings.TrimPrefix(p, "/es")
 		if p == "" {
 			p = "/"
 		}
 	}
+	// What is left may begin with two slashes, which would name another site.
+	p = "/" + strings.TrimLeft(p, "/")
 	switch lang {
 	case "es":
 		if p == "/" {

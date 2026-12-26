@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -158,6 +159,10 @@ var (
 	reValidLangParam = regexp.MustCompile(`^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,2}$`)
 )
 
+// localOnly goes before the input of ffmpeg and ffprobe. A file that says it is
+// a video may be a playlist, whose entries are addresses to fetch.
+var localOnly = []string{"-protocol_whitelist", "file,crypto,data"}
+
 func ffprobeBinary() string {
 	if p := strings.TrimSpace(os.Getenv("FFPROBE_PATH")); p != "" {
 		return p
@@ -175,7 +180,7 @@ func ffmpegBinary() string {
 func probeMedia(ctx context.Context, file string, hls bool) (probeResult, error) {
 	pctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	args := []string{"-v", "error", "-print_format", "json", "-show_format", "-show_streams"}
+	args := append(slices.Clone(localOnly), "-v", "error", "-print_format", "json", "-show_format", "-show_streams")
 	if hls {
 		args = append(args, "-allowed_extensions", "ALL")
 	}
@@ -290,7 +295,7 @@ func extractEmbeddedSubtitles(ctx context.Context, videoFile, folder, stem strin
 	}
 	ectx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	args := []string{"-v", "error", "-nostdin", "-y", "-i", videoFile}
+	args := append(slices.Clone(localOnly), "-v", "error", "-nostdin", "-y", "-i", videoFile)
 	used := map[string]bool{}
 	mapped := 0
 	for i, sub := range subs {
@@ -342,8 +347,8 @@ func (s *Store) makePoster(ctx context.Context, video, folder, stem, key string,
 	out := filepath.Join(folder, name)
 	// A tenth of the way in, past the logos; "thumbnail" passes over black frames.
 	at := strconv.FormatFloat(min(duration*0.1, 300), 'f', 2, 64)
-	cmd := exec.CommandContext(pctx, ffmpegBinary(), "-v", "error", "-nostdin", "-n", "-ss", at, "-i", video,
-		"-map", "0:v:0", "-vf", "thumbnail=50,scale=640:-2", "-frames:v", "1", "-q:v", "4", out)
+	cmd := exec.CommandContext(pctx, ffmpegBinary(), append(slices.Clone(localOnly), "-v", "error", "-nostdin", "-n", "-ss", at, "-i", video,
+		"-map", "0:v:0", "-vf", "thumbnail=50,scale=640:-2", "-frames:v", "1", "-q:v", "4", out)...)
 	if err := cmd.Run(); err != nil {
 		return ""
 	}

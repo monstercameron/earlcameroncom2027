@@ -10,7 +10,35 @@ var (
 	AdminCreateToken = rpc.Action[CreateTokenIn, CreatedTokenOut](API, "admin.createToken")
 	AdminRevokeToken = rpc.Action[int64, struct{}](API, "admin.revokeToken")
 	AdminSignIns     = rpc.Query[struct{}, []SignInOut](API, "admin.signIns")
+
+	AdminDevices       = rpc.Query[struct{}, []DeviceOut](API, "admin.devices")
+	AdminRevokeDevice  = rpc.Action[int64, struct{}](API, "admin.revokeDevice")
+	AdminRevokeDevices = rpc.Action[struct{}, struct{}](API, "admin.revokeDevices")
+	AdminSessions      = rpc.Query[struct{}, []SessionOut](API, "admin.sessions")
+	AdminEndSession    = rpc.Action[string, struct{}](API, "admin.endSession")
+	AdminEndSessions   = rpc.Action[struct{}, struct{}](API, "admin.endSessions") // all but the one that asks
 )
+
+// DeviceOut is a trusted device. It never holds the cookie or its hash.
+type DeviceOut struct {
+	ID         int64  `json:"id"`
+	Browser    string `json:"browser"` // in words
+	Agent      string `json:"agent"`   // what it calls itself
+	CreatedAt  string `json:"createdAt"`
+	LastUsedAt string `json:"lastUsedAt"`
+	ExpiresAt  string `json:"expiresAt"`
+	Current    bool   `json:"current"`
+}
+
+// SessionOut is one place where the owner is signed in.
+type SessionOut struct {
+	ID        string `json:"id"` // opens nothing
+	Browser   string `json:"browser"`
+	Agent     string `json:"agent"`
+	CreatedAt string `json:"createdAt"`
+	SeenAt    string `json:"seenAt"`
+	Current   bool   `json:"current"`
+}
 
 // HubSummaryOut holds live workspace metrics displayed on /hub.
 type HubSummaryOut struct {

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -83,9 +84,22 @@ func TestMCPToolList(t *testing.T) {
 		"list_employer_messages": true, "list_application_logs": true, "get_outcome_breakdown": true,
 		"get_submitted_file_info": true, "get_interview_prep": true, "list_application_readiness": true,
 		"list_employer_searches": true, "save_employer_search": false,
+		"check_employer_search": false, "track_watched_listing": false, "delete_employer_search": false,
+		"dismiss_job": false, "bulk_update_jobs": false, "delete_timeline_record": false,
+		"get_profile": true, "update_profile_fields": false, "save_profile_entry": false, "delete_profile_entry": false,
+		"get_job_search_report": true,
 	} {
 		if got, ok := readOnly[name]; !ok || got != want {
 			t.Errorf("%s: listed %v, read-only %v, want %v", name, ok, got, want)
+		}
+	}
+	if len(readOnly) != 58 {
+		t.Errorf("%d tools", len(readOnly))
+	}
+	// Replacing or copying the whole database stays with the owner's browser.
+	for name := range readOnly {
+		if strings.Contains(name, "import_database") || strings.Contains(name, "export") {
+			t.Errorf("%s is a tool", name)
 		}
 	}
 	// The instructions send a model to tools that have to exist.
@@ -368,6 +382,211 @@ func TestMCPEmployerSearch(t *testing.T) {
 		if call("save_employer_search", bad, nil) == "" {
 			t.Errorf("%v should fail", bad)
 		}
+	}
+}
+
+func TestMCPBoardTools(t *testing.T) {
+	s := newDayStore(t)
+	code := 200
+	fakeBoard(t, func(*http.Request) (int, string) { return code, greenhouseFeed })
+	_, call := localMCP(t, s)
+	var saved struct {
+		ID int64 `json:"search_id"`
+	}
+	if e := call("save_employer_search", map[string]any{"name": "Go", "company": "Acme", "board_url": "https://boards.greenhouse.io/acme", "keywords": "go", "days": 30}, &saved); e != "" {
+		t.Fatal(e)
+	}
+	var checked struct {
+		Board   int              `json:"board_listings"`
+		Count   int              `json:"match_count"`
+		Checked string           `json:"last_checked"`
+		Matches []WatchedListing `json:"matches"`
+	}
+	if e := call("check_employer_search", map[string]any{"search_id": saved.ID}, &checked); e != "" || checked.Board != 2 || checked.Count != 1 || checked.Checked == "" || len(checked.Matches) != 1 || checked.Matches[0].JobID != 0 {
+		t.Fatal(e, checked)
+	}
+	listing := checked.Matches[0].ID
+	var lead struct {
+		ID int64 `json:"job_id"`
+	}
+	if e := call("track_watched_listing", map[string]any{"search_id": saved.ID, "listing_id": listing}, &lead); e != "" || lead.ID < 1 {
+		t.Fatal(e, lead)
+	}
+	if company, title, err := s.JobName(t.Context(), lead.ID); err != nil || company != "Acme" || title != "Senior Go Engineer" {
+		t.Error(company, title, err)
+	}
+	for tool, bad := range map[string]map[string]any{
+		"check_employer_search": {"search_id": 99}, "track_watched_listing": {"search_id": saved.ID, "listing_id": 99}, "delete_employer_search": {"search_id": 99},
+	} {
+		if call(tool, bad, nil) == "" {
+			t.Errorf("%s %v should fail", tool, bad)
+		}
+	}
+	noon := s.now()
+	s.now = func() time.Time { return noon.Add(time.Hour) }
+	code = 503
+	if call("check_employer_search", map[string]any{"search_id": saved.ID}, nil) == "" {
+		t.Error("a board that fails is no success")
+	}
+	if e := call("delete_employer_search", map[string]any{"search_id": saved.ID}, nil); e != "" {
+		t.Error(e)
+	}
+	if list, err := s.ListEmployerSearches(t.Context()); err != nil || len(list) != 0 {
+		t.Error(list, err)
+	}
+	if _, _, err := s.JobName(t.Context(), lead.ID); err != nil {
+		t.Error("the lead went with its search", err)
+	}
+}
+
+func TestMCPTriageTools(t *testing.T) {
+	ctx, s := t.Context(), newDayStore(t)
+	a, b := addJob(t, s, "Acme", "Engineer", "Research"), addJob(t, s, "Birch", "Engineer", "Research")
+	_, call := localMCP(t, s)
+	dismissed := func(id int64) bool {
+		t.Helper()
+		var n int
+		if err := s.conn().QueryRowContext(ctx, `SELECT COUNT(*) FROM job_dismissals WHERE job_id=?`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n > 0
+	}
+	if e := call("dismiss_job", map[string]any{"job_id": a}, nil); e != "" || !dismissed(a) {
+		t.Error(e)
+	}
+	if e := call("dismiss_job", map[string]any{"job_id": a, "restore": true}, nil); e != "" || dismissed(a) {
+		t.Error(e)
+	}
+	for _, restore := range []bool{false, true} {
+		if call("dismiss_job", map[string]any{"job_id": 999, "restore": restore}, nil) == "" {
+			t.Error("no such job", restore)
+		}
+	}
+
+	var out struct{ Changed int }
+	if e := call("bulk_update_jobs", map[string]any{"job_ids": []int64{a, b}, "action": "priority", "value": "High"}, &out); e != "" || out.Changed != 2 {
+		t.Error(e, out)
+	}
+	if e := call("bulk_update_jobs", map[string]any{"job_ids": []int64{a, b}, "action": "stage", "value": "Preparing"}, &out); e != "" || out.Changed != 2 {
+		t.Error(e, out)
+	}
+	if e := call("bulk_update_jobs", map[string]any{"job_ids": []int64{b}, "action": "dismiss"}, &out); e != "" || out.Changed != 1 || !dismissed(b) {
+		t.Error(e, out)
+	}
+	if d, err := s.GetJobDetail(ctx, a); err != nil || d.Job.Priority != "High" || d.Job.Status != "Preparing" {
+		t.Error(d.Job.Priority, d.Job.Status, err)
+	}
+	many := make([]int64, maxMCPBulk+1)
+	for i := range many {
+		many[i] = int64(i + 1)
+	}
+	for _, bad := range []map[string]any{
+		{"job_ids": []int64{}, "action": "dismiss"}, {"job_ids": many, "action": "dismiss"}, {"job_ids": []int64{a}, "action": "delete"},
+		{"job_ids": []int64{a}, "action": "priority", "value": "Urgent"}, {"job_ids": []int64{a}, "action": "stage", "value": "Lunch"},
+		{"job_ids": []int64{a}, "action": "followup", "value": "soon"}, {"job_ids": []int64{a, 999}, "action": "dismiss"},
+	} {
+		if call("bulk_update_jobs", bad, nil) == "" {
+			t.Errorf("%.80v should fail", bad)
+		}
+	}
+	if dismissed(a) {
+		t.Error("a call that failed changed a job")
+	}
+
+	interview, err := s.SaveInterview(ctx, a, 0, "2026-12-06T10:00", "Phone", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	comm, err := s.SaveCommunication(ctx, a, 0, "2026-12-02T10:00", "Email", "Inbound", "Robin", "Hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveApplicationAnswer(ctx, a, 0, "Why?", "Because."); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.GetJobDetail(ctx, a)
+	if err != nil || len(d.Answers) != 1 {
+		t.Fatal(d.Answers, err)
+	}
+	for _, bad := range []map[string]any{{"kind": "job", "record_id": a}, {"kind": "answer", "record_id": d.Answers[0].ID}, {"kind": "answer", "record_id": d.Answers[0].ID, "job_id": b}, {"kind": "interview", "record_id": 999}} {
+		if call("delete_timeline_record", bad, nil) == "" {
+			t.Errorf("%v should fail", bad)
+		}
+	}
+	for _, good := range []map[string]any{{"kind": "interview", "record_id": interview}, {"kind": "communication", "record_id": comm}, {"kind": "answer", "record_id": d.Answers[0].ID, "job_id": a}} {
+		if e := call("delete_timeline_record", good, nil); e != "" {
+			t.Errorf("%v: %s", good, e)
+		}
+	}
+	if d, err = s.GetJobDetail(ctx, a); err != nil || len(d.Answers)+len(d.Interviews)+len(d.Communications) != 0 {
+		t.Errorf("%+v %+v %+v %v", d.Answers, d.Interviews, d.Communications, err)
+	}
+}
+
+func TestMCPProfileAndReport(t *testing.T) {
+	ctx, s := t.Context(), newDayStore(t)
+	_, call := localMCP(t, s)
+	if e := call("update_profile_fields", map[string]any{"fields": map[string]string{"name": "Sam Example", "phone": "555-0101"}}, nil); e != "" {
+		t.Fatal(e)
+	}
+	for _, bad := range []map[string]string{{}, {"nmae": "Sam"}, {"name": "Pat", "nmae": "Sam"}} {
+		if e := call("update_profile_fields", map[string]any{"fields": bad}, nil); !strings.Contains(e, "Fields can be") {
+			t.Errorf("%v: %q", bad, e)
+		}
+	}
+	var entry struct {
+		ID int64 `json:"entry_id"`
+	}
+	if e := call("save_profile_entry", map[string]any{"section": "experience", "title": "Engineer", "org": "Quietworks", "start": "2020-01", "bullets": "Built it."}, &entry); e != "" || entry.ID < 1 {
+		t.Fatal(e)
+	}
+	if e := call("save_profile_entry", map[string]any{"entry_id": entry.ID, "title": "Lead Engineer"}, nil); e != "" {
+		t.Error(e)
+	}
+	for _, bad := range []map[string]any{{"title": "x"}, {"section": "hobby", "title": "x"}, {"entry_id": 999, "title": "x"}, {"entry_id": entry.ID, "section": "skill"}} {
+		if call("save_profile_entry", bad, nil) == "" {
+			t.Errorf("%v should fail", bad)
+		}
+	}
+	var prof struct {
+		Fields     map[string]string
+		Experience []ProfileEntry
+		Skills     []ProfileEntry
+	}
+	if e := call("get_profile", nil, &prof); e != "" || prof.Fields["name"] != "Sam Example" || prof.Skills == nil || len(prof.Experience) != 1 {
+		t.Fatal(e, prof)
+	}
+	if x := prof.Experience[0]; x.Title != "Lead Engineer" || x.Org != "Quietworks" || x.Bullets != "Built it." || !x.OnResume {
+		t.Errorf("an edit keeps what it doesn't name: %+v", x)
+	}
+	if e := call("delete_profile_entry", map[string]any{"entry_id": entry.ID}, nil); e != "" {
+		t.Error(e)
+	}
+	if call("delete_profile_entry", map[string]any{"entry_id": entry.ID}, nil) == "" {
+		t.Error("it is gone already")
+	}
+
+	addJob(t, s, "Acme", "Engineer", "Research")
+	var rep struct {
+		Report   SearchReport
+		Markdown string
+	}
+	if e := call("get_job_search_report", nil, &rep); e != "" || rep.Report.Analytics.TotalLeads != 1 || !strings.HasPrefix(rep.Markdown, "# Job search report") {
+		t.Fatal(e, rep)
+	}
+
+	// The audit log says what was changed, not what the owner's facts are.
+	var log string
+	if err := s.conn().QueryRowContext(ctx, `SELECT group_concat(tool||' '||summary, char(10)) FROM mcp_audit_log`).Scan(&log); err != nil {
+		t.Fatal(err)
+	}
+	for _, private := range []string{"Sam", "555-0101", "Quietworks", "Built it"} {
+		if strings.Contains(log, private) {
+			t.Errorf("the audit log has %q", private)
+		}
+	}
+	if !strings.Contains(log, "phone") || !strings.Contains(log, "save_profile_entry") {
+		t.Error("the audit log lost the calls:", log)
 	}
 }
 

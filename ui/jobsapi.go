@@ -33,6 +33,7 @@ var (
 	JobsProfileToBase      = rpc.Action[struct{}, string](API, "jobs.profileToBase")
 	JobsSetBaseResume      = rpc.Action[string, ResumeCheckOut](API, "jobs.setBaseResume")
 	JobsAnalytics          = rpc.Query[struct{}, JobAnalyticsOut](API, "jobs.analytics")
+	JobsReport             = rpc.Query[struct{}, JobReportOut](API, "jobs.report")
 	JobsDataSummary        = rpc.Query[struct{}, JobDataSummaryOut](API, "jobs.dataSummary")
 	JobsLoadSample         = rpc.Action[struct{}, int](API, "jobs.loadSample")
 	JobsWorkbench          = rpc.Query[struct{}, JobWorkbenchOut](API, "jobs.workbench")
@@ -733,6 +734,7 @@ type JobAnalyticsOut struct {
 	InterviewCount   int                 `json:"interviewCount"`
 	OfferCount       int                 `json:"offerCount"`
 	RejectedCount    int                 `json:"rejectedCount"`
+	WithdrawnCount   int                 `json:"withdrawnCount"`
 	ResponseRate     float64             `json:"responseRate"`
 	ResponseCILow    float64             `json:"responseCiLow"`
 	ResponseCIHigh   float64             `json:"responseCiHigh"`
@@ -762,6 +764,83 @@ type JobAnalyticsOut struct {
 	TopRequirements  []ReqCountOut       `json:"topRequirements"`
 	ProfileGaps      []ReqCountOut       `json:"profileGaps"`
 	OutcomeGroups    []OutcomeGroupOut   `json:"outcomeGroups"`
+}
+
+// --- Report DTOs ---
+
+// JobReportOut is every number of the job search, and the same as text. The
+// fields mean what they do in jobs.SearchReport.
+type JobReportOut struct {
+	GeneratedAt    string               `json:"generatedAt"`
+	Analytics      JobAnalyticsOut      `json:"analytics"`
+	Stages         []CountRowOut        `json:"stages"`
+	ActivePipeline int                  `json:"activePipeline"`
+	Scores         JobReportScoresOut   `json:"scores"`
+	Pay            JobReportPayOut      `json:"pay"`
+	Workflow       JobReportWorkflowOut `json:"workflow"`
+	Activity       JobReportActivityOut `json:"activity"`
+	Markdown       string               `json:"markdown"`
+}
+
+type JobReportScoresOut struct {
+	SavedCount    int     `json:"savedCount"`
+	SavedAvg      float64 `json:"savedAvg"`
+	SavedMedian   float64 `json:"savedMedian"`
+	AppliedCount  int     `json:"appliedCount"`
+	AppliedAvg    float64 `json:"appliedAvg"`
+	AppliedMedian float64 `json:"appliedMedian"`
+	Strong80Plus  int     `json:"strong80Plus"`
+	Fair60To79    int     `json:"fair60To79"`
+	WeakBelow60   int     `json:"weakBelow60"`
+	Unscored      int     `json:"unscored"`
+}
+
+type JobReportPayOut struct {
+	SavedWithPay   int `json:"savedWithPay"`
+	SavedMin       int `json:"savedMin"`
+	SavedMedian    int `json:"savedMedian"`
+	SavedP75       int `json:"savedP75"`
+	SavedMax       int `json:"savedMax"`
+	AppliedWithPay int `json:"appliedWithPay"`
+	AppliedMedian  int `json:"appliedMedian"`
+	AppliedMax     int `json:"appliedMax"`
+}
+
+type JobReportWorkflowOut struct {
+	OpenTodayActions    int `json:"openTodayActions"`
+	OverdueFollowUps    int `json:"overdueFollowUps"`
+	DueThisWeek         int `json:"dueThisWeek"`
+	UpcomingInterviews  int `json:"upcomingInterviews"`
+	DeadlinesSoon       int `json:"deadlinesSoon"`
+	DeadlinesPassed     int `json:"deadlinesPassed"`
+	ReadyToApply        int `json:"readyToApply"`
+	NeedsAnswers        int `json:"needsAnswers"`
+	Blocked             int `json:"blocked"`
+	DuplicateFormGroups int `json:"duplicateFormGroups"`
+	UnansweredQuestions int `json:"unansweredQuestions"`
+	MissingLogs         int `json:"missingLogs"`
+}
+
+type JobReportActivityOut struct {
+	Companies              int           `json:"companies"`
+	Requirements           int           `json:"requirements"`
+	TailoredResumes        int           `json:"tailoredResumes"`
+	CoverLetters           int           `json:"coverLetters"`
+	Submissions            int           `json:"submissions"`
+	SubmittedFiles         int           `json:"submittedFiles"`
+	Communications         int           `json:"communications"`
+	EmployerMessagesTotal  int           `json:"employerMessagesTotal"`
+	EmployerMessagesByKind []CountRowOut `json:"employerMessagesByKind"`
+	InterviewsTotal        int           `json:"interviewsTotal"`
+	ApplicationLogs        int           `json:"applicationLogs"`
+	SavedSearches          int           `json:"savedSearches"`
+	WatchedListings        int           `json:"watchedListings"`
+	ResearchPending        int           `json:"researchPending"`
+	ResearchClaimed        int           `json:"researchClaimed"`
+	ResearchChecked        int           `json:"researchChecked"`
+	WeeklyAvg4W            float64       `json:"weeklyAvg4w"`
+	WeeklyPeak             int           `json:"weeklyPeak"`
+	MCPCallsTotal          int           `json:"mcpCallsTotal"`
 }
 
 // --- Data & MCP DTOs ---

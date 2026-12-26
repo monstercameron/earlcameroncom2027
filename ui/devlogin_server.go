@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"github.com/monstercameron/GoWebFrameWerks/rpc"
+
+	"github.com/monstercameron/earlcameroncom2027/blog"
 )
 
 // isDevLoopbackRequest enforces Lock 2 for the dev-mode login bypass:
@@ -90,6 +92,6 @@ func init() {
 		if blogBackend.log != nil {
 			blogBackend.log.WarnContext(ctx, "dev login bypass used", "agent", sess.agent)
 		}
-		return AdminStatus{SignedIn: true}, setSession(ctx, tok)
+		return AdminStatus{SignedIn: true}, setSession(ctx, blog.SignedIn{Token: tok})
 	})
 }

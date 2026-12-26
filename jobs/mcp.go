@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -162,8 +163,9 @@ func resumeRef(jobID, documentID int64, entry int) any {
 	}{jobID, documentID, entry}
 }
 
-// submittedFileLink describes a file sent to an employer and where the owner,
-// signed in, can download it. Its bytes never go through MCP.
+// submittedFileLink describes a file sent to an employer and where to download
+// it, with the owner's session or a jobs:mcp token. Its bytes never go through
+// MCP.
 type submittedFileLink struct {
 	SubmissionID int64  `json:"submission_id"`
 	JobID        int64  `json:"job_id"`
@@ -197,7 +199,7 @@ func (s *Store) NewMCPServer() *mcp.Server {
 		Name:    "job-search-os",
 		Version: "2.0.0",
 	}, &mcp.ServerOptions{
-		Instructions: "Job Search OS for one person. Use get_application_kit before tailoring a résumé, save_tailored_resume to validate/save/export PDF+DOCX+TXT, and track_application to record Preparing or Applied status. Start the day with get_today_actions and mark items with update_today_action; list_application_readiness shows which leads are ready to send, need answers or are blocked. On an employer's form, choose the file with select_resume_upload, then check what the site read or filled in with compare_resume_preview, compare_resume_autofill, compare_resume_education and compare_resume_employment. Reuse answers from list_screening_questions, and save only answers the owner confirmed. list_employer_messages, list_application_logs, get_interview_prep and get_outcome_breakdown cover what happens after applying. Use set_company and set_job_profile to populate structured company HQ and posting requirements. Never invent facts, never claim a degree not on the Profile, never enter X/Twitter, and let the owner submit applications themselves.",
+		Instructions: "Job Search OS for one person. Use get_application_kit before tailoring a résumé, save_tailored_resume to validate/save/export PDF+DOCX+TXT, and track_application to record Preparing or Applied status. Start the day with get_today_actions and mark items with update_today_action; list_application_readiness shows which leads are ready to send, need answers or are blocked. On an employer's form, choose the file with select_resume_upload, then check what the site read or filled in with compare_resume_preview, compare_resume_autofill, compare_resume_education and compare_resume_employment. Reuse answers from list_screening_questions, and save only answers the owner confirmed. list_employer_messages, list_application_logs, get_interview_prep and get_outcome_breakdown cover what happens after applying, and get_job_search_report has every statistic in one report. Triage leads with dismiss_job, or many at once with bulk_update_jobs. Find new postings with check_employer_search and save one as a lead with track_watched_listing. Read the owner's facts with get_profile, and change them with update_profile_fields and save_profile_entry only when the owner confirmed them. delete_timeline_record, delete_profile_entry and delete_employer_search can't be undone, so ask first. The download paths that tools return take the same bearer token as this server. Use set_company and set_job_profile to populate structured company HQ and posting requirements. Never invent facts, never claim a degree not on the Profile, never enter X/Twitter, and let the owner submit applications themselves.",
 	})
 
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
@@ -929,7 +931,236 @@ func (s *Store) NewMCPServer() *mcp.Server {
 
 	s.addResumeFormTools(srv)
 	s.addWorkflowTools(srv)
+	s.addTriageTools(srv)
+	s.addProfileTools(srv)
+	s.addReportTool(srv)
 	return srv
+}
+
+// maxMCPBulk is how many jobs one call changes. The page allows more, but there
+// a person has seen the selection.
+const maxMCPBulk = 500
+
+type mcpProfileFieldsIn struct {
+	Fields map[string]string `json:"fields" jsonschema:"Only the fields to change, by the keys of get_profile, for example headline or target_roles. An empty string clears a field."`
+}
+
+// forAudit names the fields: their values are the owner's address, phone and pay.
+func (in mcpProfileFieldsIn) forAudit() any {
+	return map[string]any{"fields": slices.Sorted(maps.Keys(in.Fields))}
+}
+
+type mcpProfileEntryIn struct {
+	EntryID  int64   `json:"entry_id,omitempty" jsonschema:"Edit this entry of get_profile; omit to add one"`
+	Section  string  `json:"section,omitempty" jsonschema:"experience, skill, project or education; needed for a new entry"`
+	Title    *string `json:"title,omitempty" jsonschema:"Job title, skill group, project name or credential; needed for a new entry"`
+	Org      *string `json:"org,omitempty" jsonschema:"Employer or school"`
+	Place    *string `json:"place,omitempty"`
+	Start    *string `json:"start,omitempty" jsonschema:"YYYY-MM or YYYY"`
+	End      *string `json:"end,omitempty" jsonschema:"YYYY-MM or YYYY; blank means ongoing"`
+	URL      *string `json:"url,omitempty"`
+	Bullets  *string `json:"bullets,omitempty" jsonschema:"One point per line"`
+	OnResume *bool   `json:"on_resume,omitempty" jsonschema:"Whether the résumé text includes it; a new entry is included unless this is false"`
+}
+
+// forAudit says which entry was saved, not what the owner's history is.
+func (in mcpProfileEntryIn) forAudit() any {
+	return struct {
+		EntryID int64  `json:"entry_id,omitempty"`
+		Section string `json:"section,omitempty"`
+	}{in.EntryID, in.Section}
+}
+
+// addTriageTools registers what the Triage page, the List and a job's timeline
+// can do: put leads aside, change many at once, and remove a record.
+func (s *Store) addTriageTools(srv *mcp.Server) {
+	type dismissIn struct {
+		JobID   int64 `json:"job_id"`
+		Restore bool  `json:"restore,omitempty" jsonschema:"true puts a dismissed lead back"`
+	}
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "dismiss_job",
+		Description: "Put a lead aside, so that it leaves Triage and the Board, or bring it back with restore. Nothing is deleted.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in dismissIn) (*mcp.CallToolResult, map[string]any, error) {
+		// Restoring a job that isn't there would pass for a success.
+		if _, _, err := s.JobName(ctx, in.JobID); err != nil {
+			return nil, nil, err
+		}
+		change := s.DismissJob
+		if in.Restore {
+			change = s.RestoreJob
+		}
+		if err := change(ctx, in.JobID); err != nil {
+			return nil, nil, err
+		}
+		return nil, map[string]any{"saved": true, "job_id": in.JobID, "dismissed": !in.Restore}, nil
+	})
+
+	type bulkIn struct {
+		JobIDs []int64 `json:"job_ids" jsonschema:"1 to 500 jobs"`
+		Action string  `json:"action" jsonschema:"stage, priority, followup, dismiss or restore"`
+		Value  string  `json:"value,omitempty" jsonschema:"For stage: a stage or exact status, such as Preparing. For priority: High, Medium, Low, or blank to clear it. For followup: days from today, 0 to 365, or blank to clear the date."`
+	}
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "bulk_update_jobs",
+		Description: "Change the stage, priority or follow-up date of up to 500 jobs at once, or dismiss or restore them. All of them change, or none when one can't.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in bulkIn) (*mcp.CallToolResult, map[string]any, error) {
+		switch {
+		case len(in.JobIDs) == 0 || len(in.JobIDs) > maxMCPBulk:
+			return nil, nil, InputError(fmt.Sprintf("Give 1 to %d job_ids.", maxMCPBulk))
+		case !slices.Contains([]string{"stage", "priority", "followup", "dismiss", "restore"}, in.Action):
+			return nil, nil, InputError("Action must be stage, priority, followup, dismiss, or restore.")
+		case in.Action == "priority" && !slices.Contains([]string{"", "High", "Medium", "Low"}, in.Value):
+			return nil, nil, InputError("Priority must be High, Medium, Low, or blank.")
+		}
+		n, err := s.BulkUpdateJobs(ctx, in.JobIDs, in.Action, in.Value)
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, map[string]any{"saved": true, "action": in.Action, "changed": n}, nil
+	})
+
+	type deleteRecordIn struct {
+		Kind     string `json:"kind" jsonschema:"interview, communication or answer"`
+		RecordID int64  `json:"record_id"`
+		JobID    int64  `json:"job_id,omitempty" jsonschema:"Required for an answer"`
+	}
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "delete_timeline_record",
+		Description: "Delete one interview, one communication, or one recorded application answer for good. The IDs are in get_job.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in deleteRecordIn) (*mcp.CallToolResult, map[string]any, error) {
+		var err error
+		switch in.Kind {
+		case "interview":
+			err = s.DeleteInterview(ctx, in.RecordID)
+		case "communication":
+			err = s.DeleteCommunication(ctx, in.RecordID)
+		case "answer":
+			if in.JobID < 1 {
+				return nil, nil, InputError("Give the job_id of the answer.")
+			}
+			err = s.DeleteApplicationAnswer(ctx, in.JobID, in.RecordID)
+		default:
+			err = InputError("Kind must be interview, communication, or answer.")
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, map[string]any{"deleted": true, "kind": in.Kind, "record_id": in.RecordID}, nil
+	})
+}
+
+// addProfileTools registers the owner's own facts: what every résumé is made of.
+func (s *Store) addProfileTools(srv *mcp.Server) {
+	type profileOut struct {
+		Fields     map[string]string `json:"fields"`
+		Experience []ProfileEntry    `json:"experience"`
+		Skills     []ProfileEntry    `json:"skills"`
+		Projects   []ProfileEntry    `json:"projects"`
+		Education  []ProfileEntry    `json:"education"`
+		BaseResume string            `json:"base_resume"`
+		BaseCheck  ResumeCheck       `json:"base_check"`
+	}
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "get_profile",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+		Description: "Read the owner's whole profile: single fields, experience, skills, projects, education, the saved base résumé and its check.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, profileOut, error) {
+		p, err := s.LoadProfile(ctx)
+		if err != nil {
+			return nil, profileOut{}, err
+		}
+		return nil, profileOut{
+			Fields: p.Fields, Experience: append([]ProfileEntry{}, p.Experience...), Skills: append([]ProfileEntry{}, p.Skills...),
+			Projects: append([]ProfileEntry{}, p.Projects...), Education: append([]ProfileEntry{}, p.Education...),
+			BaseResume: p.BaseResume, BaseCheck: p.BaseCheck,
+		}, nil
+	})
+
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "update_profile_fields",
+		Description: "Change single profile fields, such as headline, summary or target_roles. Fields that are not named are preserved. Save only facts the owner confirmed.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpProfileFieldsIn) (*mcp.CallToolResult, map[string]any, error) {
+		var known []string
+		for _, f := range profileFieldDefs {
+			known = append(known, f.Key)
+		}
+		keys := slices.Sorted(maps.Keys(in.Fields))
+		// The store skips a key it doesn't know, which an assistant would take for saved.
+		if len(keys) == 0 || slices.ContainsFunc(keys, func(k string) bool { return !slices.Contains(known, k) }) {
+			return nil, nil, InputError("Fields can be " + strings.Join(known, ", ") + ".")
+		}
+		if err := s.SaveProfileFields(ctx, in.Fields); err != nil {
+			return nil, nil, err
+		}
+		return nil, map[string]any{"saved": true, "fields": keys}, nil
+	})
+
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "save_profile_entry",
+		Description: "Add or edit one experience, skill, project or education entry. A new one needs section and title; on an edit, omitted fields are preserved. Save only facts the owner confirmed.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpProfileEntryIn) (*mcp.CallToolResult, map[string]any, error) {
+		e := ProfileEntry{Section: in.Section, OnResume: true}
+		if in.EntryID != 0 {
+			p, err := s.ReadProfile(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			all := slices.Concat(p.Experience, p.Skills, p.Projects, p.Education)
+			i := slices.IndexFunc(all, func(e ProfileEntry) bool { return e.ID == in.EntryID })
+			if i < 0 {
+				return nil, nil, ErrNotFound
+			}
+			if e = all[i]; in.Section != "" && in.Section != e.Section {
+				return nil, nil, InputError("That entry belongs to " + e.Section + ". An entry can't change its section.")
+			}
+		}
+		setIf(&e.Title, in.Title)
+		setIf(&e.Org, in.Org)
+		setIf(&e.Place, in.Place)
+		setIf(&e.Start, in.Start)
+		setIf(&e.End, in.End)
+		setIf(&e.URL, in.URL)
+		setIf(&e.Bullets, in.Bullets)
+		setIf(&e.OnResume, in.OnResume)
+		id, err := s.SaveProfileEntry(ctx, e)
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, map[string]any{"saved": true, "entry_id": id, "section": e.Section}, nil
+	})
+
+	type entryID struct {
+		EntryID int64 `json:"entry_id"`
+	}
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "delete_profile_entry",
+		Description: "Delete one profile entry for good. To keep it but leave it out of the résumé, use save_profile_entry with on_resume false.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in entryID) (*mcp.CallToolResult, map[string]any, error) {
+		if err := s.DeleteProfileEntry(ctx, in.EntryID); err != nil {
+			return nil, nil, err
+		}
+		return nil, map[string]any{"deleted": true, "entry_id": in.EntryID}, nil
+	})
+}
+
+// addReportTool registers the report of /jobs/report.
+func (s *Store) addReportTool(srv *mcp.Server) {
+	type reportOut struct {
+		Report   SearchReport `json:"report"`
+		Markdown string       `json:"markdown"`
+	}
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "get_job_search_report",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+		Description: "Every statistic of the job search in one report: pipeline, conversion, today's workload, pay, fit scores, activity, outcomes, skills and markets. Returns the numbers and the same report as Markdown, as on /jobs/report.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, reportOut, error) {
+		rep, err := s.BuildSearchReport(ctx)
+		if err != nil {
+			return nil, reportOut{}, err
+		}
+		return nil, reportOut{Report: rep, Markdown: rep.Markdown()}, nil
+	})
 }
 
 // addResumeFormTools registers the checks for the moment a résumé goes into an
@@ -1124,7 +1355,7 @@ func (s *Store) addWorkflowTools(srv *mcp.Server) {
 	addAuditedTool(srv, s, &mcp.Tool{
 		Name:        "get_submitted_file_info",
 		Annotations: readOnly,
-		Description: "Describe the files sent with one submission (name, type, size) and the path where the signed-in owner can download them. File contents are not returned.",
+		Description: "Describe the files sent with one submission (name, type, size) and the path to download them from, with the owner's session or this server's bearer token. File contents are not returned.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in fileIn) (*mcp.CallToolResult, map[string]any, error) {
 		kinds := []string{"resume", "letter"}
 		if in.Kind != "" {
@@ -1200,6 +1431,59 @@ func (s *Store) addWorkflowTools(srv *mcp.Server) {
 			return nil, nil, err
 		}
 		return nil, map[string]any{"saved": true, "search_id": id}, nil
+	})
+
+	type searchID struct {
+		SearchID int64 `json:"search_id"`
+	}
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "check_employer_search",
+		Description: "Read a saved search's Greenhouse or Ashby board now, and return the postings that match it, newest first. Lists up to 200 of match_count.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in searchID) (*mcp.CallToolResult, map[string]any, error) {
+		one, cancel := context.WithTimeout(ctx, boardCheckTimeout)
+		listed, err := s.CheckEmployerSearch(one, in.SearchID)
+		cancel()
+		if err != nil {
+			return nil, nil, err
+		}
+		list, err := s.ListEmployerSearches(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		i := slices.IndexFunc(list, func(es EmployerSearch) bool { return es.ID == in.SearchID })
+		if i < 0 { // deleted while its board was read
+			return nil, nil, ErrNotFound
+		}
+		matches := append([]WatchedListing{}, list[i].Matches...)
+		return nil, map[string]any{
+			"search_id": in.SearchID, "last_checked": list[i].LastChecked, "board_listings": listed,
+			"match_count": len(matches), "matches": matches[:min(len(matches), 200)],
+		}, nil
+	})
+
+	type trackIn struct {
+		SearchID  int64 `json:"search_id"`
+		ListingID int64 `json:"listing_id" jsonschema:"id of a match from check_employer_search or list_employer_searches"`
+	}
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "track_watched_listing",
+		Description: "Save one posting that a saved search found as a new lead. A match that already has a jobId is saved.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in trackIn) (*mcp.CallToolResult, map[string]any, error) {
+		id, err := s.TrackWatchedListing(ctx, in.SearchID, in.ListingID)
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, map[string]any{"job_id": id, "created": true}, nil
+	})
+
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "delete_employer_search",
+		Description: "Delete a saved employer search. Leads that were saved from it stay.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in searchID) (*mcp.CallToolResult, map[string]any, error) {
+		if err := s.DeleteEmployerSearch(ctx, in.SearchID); err != nil {
+			return nil, nil, err
+		}
+		return nil, map[string]any{"deleted": true, "search_id": in.SearchID}, nil
 	})
 }
 

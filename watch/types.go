@@ -244,8 +244,8 @@ type LobbyStatus struct {
 	IsOwner    bool        `json:"isOwner"`
 	Rooms      []OwnedRoom `json:"rooms"`
 	ServerTime int64       `json:"serverTime"`
-	MediaCount int         `json:"mediaCount"`
-	HasGlimmer bool        `json:"hasGlimmer"`
+	MediaCount int         `json:"mediaCount"` // for the owner; 0 to others
+	HasGlimmer bool        `json:"hasGlimmer"` // for the owner
 	NeedsPin   bool        `json:"needsPin,omitempty"` // the room asked about with ?code= will want a PIN
 }
 

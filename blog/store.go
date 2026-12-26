@@ -114,6 +114,14 @@ var migrations = []string{
 		last_used_at INTEGER NOT NULL DEFAULT 0,
 		expires_at   INTEGER NOT NULL DEFAULT 0
 	);`,
+	`CREATE TABLE IF NOT EXISTS trusted_devices (
+		id           INTEGER PRIMARY KEY AUTOINCREMENT, -- never used twice: sessions name it
+		token_hash   BLOB NOT NULL UNIQUE,              -- SHA-256 of the cookie value
+		agent        TEXT NOT NULL,
+		created_at   INTEGER NOT NULL,
+		last_used_at INTEGER NOT NULL,
+		expires_at   INTEGER NOT NULL
+	);`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -141,44 +149,50 @@ func (s *Store) migrate(ctx context.Context) error {
 			return err
 		}
 	}
-	return s.ensureImageColumns(ctx)
+	if err := s.ensureImageColumns(ctx); err != nil {
+		return err
+	}
+	// The defaults are what every session had before there were two kinds, so
+	// those that are open when the server is updated stay open.
+	return s.ensureColumns(ctx, "sessions", map[string]string{
+		"idle_seconds": `INTEGER NOT NULL DEFAULT 604800`,
+		"device_id":    `INTEGER NOT NULL DEFAULT 0`,
+	})
 }
 
 // ensureImageColumns idempotently adds metadata columns to the images table
 // for databases created before image labeling and tagging existed.
 func (s *Store) ensureImageColumns(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(images)`)
+	return s.ensureColumns(ctx, "images", map[string]string{
+		"label": `TEXT NOT NULL DEFAULT ''`,
+		"tags":  `TEXT NOT NULL DEFAULT ''`,
+	})
+}
+
+// ensureColumns adds the columns that a table made by an older version lacks.
+// The names and types are ours, never a visitor's.
+func (s *Store) ensureColumns(ctx context.Context, table string, want map[string]string) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT name FROM pragma_table_info(?)`, table)
 	if err != nil {
 		return err
 	}
-	var hasLabel, hasTags bool
+	have := map[string]bool{}
 	for rows.Next() {
-		var cid, notNull, pk int
-		var name, ctype string
-		var dflt sql.NullString
-		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dflt, &pk); err != nil {
+		var name string
+		if err := rows.Scan(&name); err != nil {
 			rows.Close()
 			return err
 		}
-		switch name {
-		case "label":
-			hasLabel = true
-		case "tags":
-			hasTags = true
-		}
+		have[name] = true
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	rows.Close()
-	if !hasLabel {
-		if _, err := s.db.ExecContext(ctx, `ALTER TABLE images ADD COLUMN label TEXT NOT NULL DEFAULT ''`); err != nil {
-			return err
+	for name, decl := range want {
+		if have[name] {
+			continue
 		}
-	}
-	if !hasTags {
-		if _, err := s.db.ExecContext(ctx, `ALTER TABLE images ADD COLUMN tags TEXT NOT NULL DEFAULT ''`); err != nil {
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE `+table+` ADD COLUMN `+name+` `+decl); err != nil {
 			return err
 		}
 	}

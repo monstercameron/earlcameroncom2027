@@ -39,10 +39,16 @@ var ErrNoAuthor = errors.New("blog: no author yet")
 const (
 	MinPassword = 12
 	MaxPassword = 256
-	sessionTTL  = 30 * 24 * time.Hour
-	sessionIdle = 7 * 24 * time.Hour
 	totpStep    = 30
 	totpDigits  = 6
+
+	// A session ends a day after the sign-in, or after half a day unused.
+	sessionTTL  = 24 * time.Hour
+	sessionIdle = 12 * time.Hour
+
+	// TrustTTL is how long a trusted device needs no authenticator code. Its
+	// sessions last as long, used or not. Only a new code starts it again.
+	TrustTTL = 30 * 24 * time.Hour
 )
 
 // HashPassword returns an encoded argon2id hash with a random salt.
@@ -90,6 +96,30 @@ func checkPasswordCtx(ctx context.Context, encoded, pw string) (bool, error) {
 	return checkPassword(encoded, pw), nil
 }
 
+// guess checks a password, and then whatever ok checks, against the
+// throttle. It looks at the throttle once it has its turn at hashGate and
+// counts a failure before it gives that up: tries sent all at once would
+// otherwise each pass a throttle that none of them had reached yet.
+func (s *Store) guess(ctx context.Context, th *Throttle, encoded, pw string, ok func() bool) error {
+	if _, open := th.allowed(s.now()); !open {
+		return ErrThrottled
+	}
+	if err := acquireHash(ctx); err != nil {
+		return err
+	}
+	defer func() { <-hashGate }()
+	now := s.now()
+	if _, open := th.allowed(now); !open {
+		return ErrThrottled
+	}
+	pwOK := checkPassword(encoded, pw)
+	if !ok() || !pwOK {
+		th.fail(now)
+		return ErrBadCredentials
+	}
+	return nil
+}
+
 // dummyHash makes a failed lookup cost the same as a real password check.
 var dummyHash = sync.OnceValue(func() string { h, _ := HashPassword("not-the-password-0000"); return h })
 
@@ -130,7 +160,8 @@ func (s *Store) HasAuthor(ctx context.Context) (bool, error) {
 }
 
 // SetAuthor stores the author's password hash and authenticator secret,
-// replacing any earlier ones and signing out every session.
+// replacing any earlier ones, signing out every session and forgetting every
+// trusted device.
 func (s *Store) SetAuthor(ctx context.Context, passwordHash string, totpSecret []byte) error {
 	now := s.now().Unix()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -144,10 +175,19 @@ func (s *Store) SetAuthor(ctx context.Context, passwordHash string, totpSecret [
 		passwordHash, totpSecret, now, now); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions`); err != nil {
+	if err := forgetAll(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// forgetAll ends every session and forgets every trusted device.
+func forgetAll(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions`); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM trusted_devices`)
+	return err
 }
 
 // Throttle slows down password guessing: after 5 failures in 15 minutes
@@ -199,50 +239,107 @@ func (t *Throttle) RetryAfter(now time.Time) time.Duration {
 	return d
 }
 
-// SignIn checks the password and code and, if both match, starts a session.
-// It returns the cookie value; only its hash is stored.
+// SignIn checks the password and code and, if both match, starts a session
+// in a browser that isn't trusted. It returns the cookie value; only its hash
+// is stored.
 func (s *Store) SignIn(ctx context.Context, th *Throttle, password, code, agent string) (string, error) {
+	in, err := s.SignInWithOptions(ctx, th, SignInOptions{Password: password, Code: code, Agent: agent})
+	return in.Token, err
+}
+
+// SignInOptions is what a browser signs in with.
+type SignInOptions struct {
+	Password string
+	Code     string // from the authenticator; a trusted device may leave it out
+	Agent    string // what the browser calls itself
+	Device   string // its trusted-device cookie, if it has one
+	Session  string // the session it had, which the new one replaces
+	Trust    bool   // trust this device from now on, which takes a code
+}
+
+// SignedIn is a session that has begun.
+type SignedIn struct {
+	Token   string    // the session cookie's value
+	Expires time.Time // when the session ends, however much it is used
+	Trusted bool      // it belongs to a trusted device
+	Device  string    // a new trusted-device cookie's value, or "" to leave that cookie alone
+}
+
+// SignInWithOptions checks the password, and the code unless the browser is a
+// trusted device that leaves it out, and starts a session. A wrong code is
+// refused from a trusted device too.
+func (s *Store) SignInWithOptions(ctx context.Context, th *Throttle, o SignInOptions) (SignedIn, error) {
 	now := s.now()
-	if _, ok := th.allowed(now); !ok {
-		return "", ErrThrottled
-	}
+	o.Code = strings.TrimSpace(o.Code)
 	var hash string
 	var secret []byte
 	var last int64
 	err := s.db.QueryRowContext(ctx, `SELECT password_hash, totp_secret, totp_last_step FROM author WHERE id = 1`).Scan(&hash, &secret, &last)
 	if errors.Is(err, sql.ErrNoRows) {
-		_, err = checkPasswordCtx(ctx, dummyHash(), password)
-		if err != nil {
-			return "", err
+		if _, open := th.allowed(now); !open {
+			return SignedIn{}, ErrThrottled
 		}
-		return "", ErrNoAuthor
+		if _, err = checkPasswordCtx(ctx, dummyHash(), o.Password); err != nil {
+			return SignedIn{}, err
+		}
+		return SignedIn{}, ErrNoAuthor
 	}
 	if err != nil {
-		return "", err
+		return SignedIn{}, err
 	}
-	pwOK, err := checkPasswordCtx(ctx, hash, password)
+	var device TrustedDeviceInfo
+	var trusted bool
+	if o.Code == "" {
+		if device, trusted, err = s.TrustedDevice(ctx, o.Device); err != nil {
+			return SignedIn{}, err
+		}
+	}
+	var step int64
+	err = s.guess(ctx, th, hash, o.Password, func() bool {
+		if o.Code == "" {
+			return trusted
+		}
+		var ok bool
+		step, ok = matchTOTP(secret, o.Code, now)
+		return ok && step > last // a code works once: the last one again fails
+	})
+	if errors.Is(err, ErrBadCredentials) {
+		s.noteSignIn(ctx, false, o.Agent)
+	}
 	if err != nil {
-		return "", err
+		return SignedIn{}, err
 	}
-	step, codeOK := matchTOTP(secret, code, now)
-	// A code can be used once: replaying the last accepted one fails.
-	if !pwOK || !codeOK || step <= last {
+	in, err := s.begin(ctx, o, func(tx *sql.Tx) (int64, error) {
+		if o.Code == "" {
+			// The device may have been revoked while the password was checked.
+			return device.ID, one(tx.ExecContext(ctx, `UPDATE trusted_devices SET last_used_at = ? WHERE id = ? AND expires_at > ?`, now.Unix(), device.ID, now.Unix()))
+		}
+		// Another sign-in may have used the code, or a reset changed the password.
+		return 0, one(tx.ExecContext(ctx, `UPDATE author SET totp_last_step = ? WHERE id = 1 AND totp_last_step < ? AND password_hash = ?`, step, step, hash))
+	})
+	if errors.Is(err, ErrBadCredentials) {
 		th.fail(now)
-		s.noteSignIn(ctx, false, agent)
-		return "", ErrBadCredentials
+		s.noteSignIn(ctx, false, o.Agent)
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE author SET totp_last_step = ? WHERE id = 1 AND totp_last_step < ?`, step, step)
 	if err != nil {
-		return "", err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		th.fail(now)
-		s.noteSignIn(ctx, false, agent)
-		return "", ErrBadCredentials // a concurrent sign-in used the same code
+		return SignedIn{}, err
 	}
 	th.succeed()
-	s.noteSignIn(ctx, true, agent)
-	return s.StartSession(ctx, agent)
+	s.noteSignIn(ctx, true, o.Agent)
+	return in, nil
+}
+
+// one is ErrBadCredentials unless a statement changed a row.
+func one(res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrBadCredentials
+	}
+	return nil
 }
 
 // Try is a time that someone signed in, or gave a wrong password or code.
@@ -252,12 +349,17 @@ type Try struct {
 	Agent string
 }
 
-// noteSignIn keeps the last 200 tries. The throttle bounds how fast they come.
-func (s *Store) noteSignIn(ctx context.Context, ok bool, agent string) {
+// shortAgent is as much of a browser's name for itself as is kept.
+func shortAgent(agent string) string {
 	if len(agent) > 200 {
 		agent = agent[:200]
 	}
-	_, _ = s.db.ExecContext(ctx, `INSERT INTO sign_ins (at, ok, agent) VALUES (?, ?, ?)`, s.now().Unix(), ok, strings.ToValidUTF8(agent, ""))
+	return strings.ToValidUTF8(agent, "")
+}
+
+// noteSignIn keeps the last 200 tries. The throttle bounds how fast they come.
+func (s *Store) noteSignIn(ctx context.Context, ok bool, agent string) {
+	_, _ = s.db.ExecContext(ctx, `INSERT INTO sign_ins (at, ok, agent) VALUES (?, ?, ?)`, s.now().Unix(), ok, shortAgent(agent))
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM sign_ins WHERE rowid NOT IN (SELECT rowid FROM sign_ins ORDER BY rowid DESC LIMIT 200)`)
 }
 
@@ -283,45 +385,107 @@ func (s *Store) Tries(ctx context.Context) ([]Try, error) {
 
 // Confirm checks the password alone, for someone already signed in.
 func (s *Store) Confirm(ctx context.Context, th *Throttle, password string) error {
-	now := s.now()
-	if _, ok := th.allowed(now); !ok {
-		return ErrThrottled
-	}
 	var hash string
 	if err := s.db.QueryRowContext(ctx, `SELECT password_hash FROM author WHERE id = 1`).Scan(&hash); errors.Is(err, sql.ErrNoRows) {
 		return ErrNoAuthor
 	} else if err != nil {
 		return err
 	}
-	pwOK, err := checkPasswordCtx(ctx, hash, password)
-	if err != nil {
-		return err
-	}
-	if !pwOK {
-		th.fail(now)
-		return ErrBadCredentials
-	}
-	return nil
+	return s.guess(ctx, th, hash, password, func() bool { return true })
 }
 
-// StartSession begins a session and returns its cookie value.
+// SpendCode marks a code as used, for the setup, which checks one before
+// there is an author to sign in.
+func (s *Store) SpendCode(ctx context.Context, code string) error {
+	var secret []byte
+	if err := s.db.QueryRowContext(ctx, `SELECT totp_secret FROM author WHERE id = 1`).Scan(&secret); err != nil {
+		return err
+	}
+	step, ok := matchTOTP(secret, code, s.now())
+	if !ok {
+		return ErrBadCredentials
+	}
+	return one(s.db.ExecContext(ctx, `UPDATE author SET totp_last_step = ? WHERE id = 1 AND totp_last_step < ?`, step, step))
+}
+
+// StartSession begins a session in a browser that isn't trusted and returns
+// its cookie value. Whoever calls it has checked who asks.
 func (s *Store) StartSession(ctx context.Context, agent string) (string, error) {
+	in, err := s.StartSessionWithOptions(ctx, SignInOptions{Agent: agent})
+	return in.Token, err
+}
+
+// StartSessionWithOptions is StartSession for a browser that may ask to be
+// trusted. Whoever calls it has checked the password and a code.
+func (s *Store) StartSessionWithOptions(ctx context.Context, o SignInOptions) (SignedIn, error) {
+	return s.begin(ctx, o, nil)
+}
+
+// begin starts a session in one transaction with check, which has the last
+// word on whether it may and names the trusted device that signs in without a
+// code, if one does.
+func (s *Store) begin(ctx context.Context, o SignInOptions, check func(*sql.Tx) (int64, error)) (SignedIn, error) {
+	token, err := newToken()
+	if err != nil {
+		return SignedIn{}, err
+	}
+	now := s.now()
+	in := SignedIn{Token: token, Expires: now.Add(sessionTTL)}
+	idle := sessionIdle
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return SignedIn{}, err
+	}
+	defer tx.Rollback()
+	var device int64
+	if check != nil {
+		if device, err = check(tx); err != nil {
+			return SignedIn{}, err
+		}
+	}
+	switch {
+	case device != 0:
+		// The password alone never makes the 30 days longer.
+		var until int64
+		if err := tx.QueryRowContext(ctx, `SELECT expires_at FROM trusted_devices WHERE id = ?`, device).Scan(&until); err != nil {
+			return SignedIn{}, err
+		}
+		in.Trusted, in.Expires, idle = true, time.Unix(until, 0).UTC(), TrustTTL
+	case o.Trust:
+		if in.Device, err = newToken(); err != nil {
+			return SignedIn{}, err
+		}
+		in.Trusted, in.Expires, idle = true, now.Add(TrustTTL), TrustTTL
+		// The new cookie replaces the one that the browser had.
+		if err := revokeDevices(ctx, tx, `token_hash = ?`, tokenHash(o.Device)); err != nil {
+			return SignedIn{}, err
+		}
+		res, err := tx.ExecContext(ctx, `INSERT INTO trusted_devices (token_hash, agent, created_at, last_used_at, expires_at) VALUES (?, ?, ?, ?, ?)`,
+			tokenHash(in.Device), shortAgent(o.Agent), now.Unix(), now.Unix(), in.Expires.Unix())
+		if err != nil {
+			return SignedIn{}, err
+		}
+		if device, err = res.LastInsertId(); err != nil {
+			return SignedIn{}, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id_hash = ? OR expires_at <= ? OR seen_at <= ? - idle_seconds`, tokenHash(o.Session), now.Unix(), now.Unix()); err != nil {
+		return SignedIn{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO sessions (id_hash, created_at, seen_at, expires_at, agent, idle_seconds, device_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		tokenHash(token), now.Unix(), now.Unix(), in.Expires.Unix(), shortAgent(o.Agent), int64(idle/time.Second), device); err != nil {
+		return SignedIn{}, err
+	}
+	return in, tx.Commit()
+}
+
+// newToken is a cookie value: 32 random bytes.
+func newToken() (string, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return "", err
 	}
-	token := base64.RawURLEncoding.EncodeToString(raw)
-	now := s.now()
-	if len(agent) > 200 {
-		agent = agent[:200]
-	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (id_hash, created_at, seen_at, expires_at, agent) VALUES (?, ?, ?, ?, ?)`,
-		tokenHash(token), now.Unix(), now.Unix(), now.Add(sessionTTL).Unix(), agent)
-	if err != nil {
-		return "", err
-	}
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < ? OR seen_at < ?`, now.Unix(), now.Add(-sessionIdle).Unix())
-	return token, nil
+	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
 func tokenHash(token string) []byte {
@@ -332,23 +496,35 @@ func tokenHash(token string) []byte {
 // Session reports whether a cookie value is a live session, and refreshes
 // its last-seen time (at most once a minute).
 func (s *Store) Session(ctx context.Context, token string) (bool, error) {
+	_, ok, err := s.SessionInfo(ctx, token)
+	return ok, err
+}
+
+// SessionInfo is what a live session is allowed.
+type SessionInfo struct {
+	Trusted bool // it belongs to a trusted device
+	Expires time.Time
+}
+
+// SessionInfo is Session, with how long the session lasts.
+func (s *Store) SessionInfo(ctx context.Context, token string) (SessionInfo, bool, error) {
 	if token == "" || len(token) > 64 {
-		return false, nil
+		return SessionInfo{}, false, nil
 	}
 	now := s.now().Unix()
-	var seen int64
-	err := s.db.QueryRowContext(ctx, `SELECT seen_at FROM sessions WHERE id_hash = ? AND expires_at > ? AND seen_at > ?`,
-		tokenHash(token), now, now-int64(sessionIdle/time.Second)).Scan(&seen)
+	var seen, until, device int64
+	err := s.db.QueryRowContext(ctx, `SELECT seen_at, expires_at, device_id FROM sessions WHERE id_hash = ? AND expires_at > ? AND seen_at > ? - idle_seconds`,
+		tokenHash(token), now, now).Scan(&seen, &until, &device)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return SessionInfo{}, false, nil
 	}
 	if err != nil {
-		return false, err
+		return SessionInfo{}, false, err
 	}
 	if now-seen > 60 {
 		_, _ = s.db.ExecContext(ctx, `UPDATE sessions SET seen_at = ? WHERE id_hash = ?`, now, tokenHash(token))
 	}
-	return true, nil
+	return SessionInfo{Trusted: device != 0, Expires: time.Unix(until, 0).UTC()}, true, nil
 }
 
 // Login is one place where the author is signed in.
@@ -364,8 +540,8 @@ type Login struct {
 // first.
 func (s *Store) Logins(ctx context.Context, token string) ([]Login, error) {
 	now := s.now()
-	rows, err := s.db.QueryContext(ctx, `SELECT id_hash, agent, created_at, seen_at FROM sessions WHERE expires_at > ? AND seen_at > ? ORDER BY id_hash = ? DESC, seen_at DESC LIMIT 200`,
-		now.Unix(), now.Add(-sessionIdle).Unix(), tokenHash(token))
+	rows, err := s.db.QueryContext(ctx, `SELECT id_hash, agent, created_at, seen_at FROM sessions WHERE expires_at > ? AND seen_at > ? - idle_seconds ORDER BY id_hash = ? DESC, seen_at DESC LIMIT 200`,
+		now.Unix(), now.Unix(), tokenHash(token))
 	if err != nil {
 		return nil, err
 	}
@@ -478,12 +654,19 @@ func MatchTOTP(secret []byte, code string, now time.Time) bool {
 	return ok
 }
 
-// ResetAuthor removes the author and every session, so the next start
-// offers setup again (for a lost password or authenticator).
+// ResetAuthor removes the author, every session and every trusted device, so
+// the next start offers setup again (for a lost password or authenticator).
 func (s *Store) ResetAuthor(ctx context.Context) error {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM sessions`); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM author`)
-	return err
+	defer tx.Rollback()
+	if err := forgetAll(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM author`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

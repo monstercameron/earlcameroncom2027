@@ -151,8 +151,10 @@ func HubPage(ctx context.Context, _ *router.Context, data rx.Read[HubSummaryOut]
 }
 
 type securityData struct {
-	Tokens  []APITokenInfo `json:"tokens"`
-	SignIns []SignInOut    `json:"signIns"`
+	Tokens   []APITokenInfo `json:"tokens"`
+	SignIns  []SignInOut    `json:"signIns"`
+	Devices  []DeviceOut    `json:"devices"`
+	Sessions []SessionOut   `json:"sessions"`
 }
 
 func loadSecurityData(ctx context.Context, _ *router.Context) (securityData, error) {
@@ -164,7 +166,15 @@ func loadSecurityData(ctx context.Context, _ *router.Context) (securityData, err
 	if err != nil {
 		return securityData{}, err
 	}
-	return securityData{Tokens: tokens, SignIns: signIns}, nil
+	devices, err := AdminDevices.Call(ctx, struct{}{})
+	if err != nil {
+		return securityData{}, err
+	}
+	sessions, err := AdminSessions.Call(ctx, struct{}{})
+	if err != nil {
+		return securityData{}, err
+	}
+	return securityData{Tokens: tokens, SignIns: signIns, Devices: devices, Sessions: sessions}, nil
 }
 
 func fmtShortTime(iso string) string {
@@ -178,7 +188,8 @@ func fmtShortTime(iso string) string {
 	return t.UTC().Format("2006-01-02 15:04 UTC")
 }
 
-// AdminSecurityPage manages scoped owner API tokens and displays recent sign-in attempts.
+// AdminSecurityPage shows the security policy, the trusted devices and the
+// sessions, manages scoped owner API tokens and displays recent sign-in attempts.
 func AdminSecurityPage(ctx context.Context, _ *router.Context, data rx.Read[securityData]) h.Node {
 	d := data.Peek()
 	tokens := rx.NewEqual(d.Tokens, func(a, b []APITokenInfo) bool { return false })
@@ -320,10 +331,11 @@ func AdminSecurityPage(ctx context.Context, _ *router.Context, data rx.Read[secu
 		}},
 	}
 
+	access := newSignedInPlaces(ctx, d.Devices, d.Sessions)
 	return workspaceShell(ctx, wsPage{Key: "security", Title: "Security & Tokens"}, func(ctx context.Context) h.Node {
 		return h.Section(wsStack.Sheet(), h.Attr("aria-labelledby", "security-title"),
 			wsHeader(ctx, "security-title", "Security & Tokens",
-				"Mint scoped bearer tokens for MCP and CLI uploaders, and review recent sign-in activity."),
+				"See where you are signed in, revoke what you don't recognise, and mint bearer tokens for MCP and CLI uploaders."),
 
 			h.If(func(t *rx.Track) bool { return mintedToken.Get(t) != "" }, func(ctx context.Context) h.Node {
 				return h.Div(wsTokenReveal.Sheet(), h.Attr("role", "status"),
@@ -364,6 +376,9 @@ func AdminSecurityPage(ctx context.Context, _ *router.Context, data rx.Read[secu
 					),
 				)
 			}),
+
+			securityPolicy(ctx),
+			access(ctx),
 
 			widgets.Card(ctx, widgets.CardOpts{
 				Eyebrow:      kit.Lit("New credential"),
@@ -436,28 +451,24 @@ func AdminSecurityPage(ctx context.Context, _ *router.Context, data rx.Read[secu
 
 			h.Div(wsSection.Sheet(),
 				h.H2(wsSectionTitle.Sheet(), h.T("Active API tokens")),
-				widgets.Table(ctx, widgets.TableOpts[APITokenInfo]{
+				tableOrNote(ctx, tokens, "No API tokens minted yet.", widgets.TableOpts[APITokenInfo]{
 					Title:   kit.Lit("Active API tokens"),
 					Columns: tokenCols,
-					RowsFn:  tokens.Get,
 					Key:     func(r APITokenInfo) string { return strconv.FormatInt(r.ID, 10) },
 					Striped: true,
 					Stack:   true,
-					Empty:   kit.Lit("No API tokens minted yet."),
 				}),
 			),
 
 			h.Div(wsSection.Sheet(),
 				h.H2(wsSectionTitle.Sheet(), h.T("Recent sign-in attempts")),
-				widgets.Table(ctx, widgets.TableOpts[SignInOut]{
+				tableOrNote(ctx, signIns, "No sign-in attempts recorded yet.", widgets.TableOpts[SignInOut]{
 					Title:   kit.Lit("Recent sign-in attempts"),
 					Columns: signInCols,
-					RowsFn:  signIns.Get,
 					Key:     func(r SignInOut) string { return strconv.Itoa(r.Row) },
 					Striped: true,
 					Dense:   true,
 					Stack:   true,
-					Empty:   kit.Lit("No sign-in attempts recorded yet."),
 				}),
 			),
 

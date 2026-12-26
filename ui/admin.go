@@ -27,7 +27,7 @@ import (
 // page (AdminSession); every procedure checks the session again.
 
 func adminRoutes(mux *router.Mux) {
-	mux.Handle("/admin/login", AdminLoginPage)
+	mux.Handle("/admin/login", router.Loaded(loadLogin, AdminLoginPage))
 	mux.Handle("/admin/setup", router.Loaded(loadSetup, AdminSetupPage))
 	mux.Handle("/admin/posts", router.Loaded(loadAdminPosts, AdminPostsPage))
 	mux.Handle("/admin/posts/{id}", router.Loaded(loadEditor, AdminEditorPage))
@@ -68,22 +68,53 @@ func safeNext(next string) string {
 	return "/hub"
 }
 
-// AdminLoginPage asks for the password and the authenticator's code.
-func AdminLoginPage(ctx context.Context, rc *router.Context) h.Node {
-	password, code := rx.New(""), rx.New("")
+// loadLogin asks whether this browser is trusted. If nobody can say, the page
+// asks for the code, which always works.
+func loadLogin(ctx context.Context, _ *router.Context) (AdminStatus, error) {
+	st, err := AdminState.Call(ctx, struct{}{})
+	if err != nil {
+		return AdminStatus{}, nil
+	}
+	return st, nil
+}
+
+// AdminLoginPage asks for the password and the authenticator's code. A
+// trusted device is asked for the password, and may give a code to start its
+// 30 days again.
+func AdminLoginPage(ctx context.Context, rc *router.Context, data rx.Read[AdminStatus]) h.Node {
+	password, code, trust := rx.New(""), rx.New(""), rx.New(false)
 	busy, failed := rx.New(false), rx.New("")
+	trusted, until := rx.New(data.Peek().TrustedDevice), rx.New(data.Peek().TrustedUntil)
+	byCode := rx.New(false) // a trusted device chose to give a code
+	codeRef := &h.ElRef{}
+	asksCode := func(t *rx.Track) bool { return !trusted.Get(t) || byCode.Get(t) }
+	learn := func(st AdminStatus) {
+		until.Set(st.TrustedUntil)
+		trusted.Set(st.TrustedDevice)
+	}
 	submit := func() {
 		if busy.Peek() {
 			return
 		}
 		busy.Set(true)
 		failed.Set("")
+		in := SignInIn{Password: password.Peek()}
+		if !trusted.Peek() || byCode.Peek() {
+			in.Code, in.Trust = strings.ReplaceAll(code.Peek(), " ", ""), trust.Peek()
+		}
 		app.Go(ctx, func(ctx context.Context) {
-			_, err := AdminSignIn.Call(ctx, SignInIn{Password: password.Peek(), Code: strings.ReplaceAll(code.Peek(), " ", "")})
+			_, err := AdminSignIn.Call(ctx, in)
 			busy.Set(false)
 			if err != nil {
 				failed.Set(messageOf(err))
 				code.Set("")
+				// The device may have been revoked, or its 30 days may have
+				// ended, since the page came up. Then it has to ask for the code.
+				if in.Code == "" {
+					if st, err := AdminState.Call(ctx, struct{}{}); err == nil {
+						learn(st)
+					}
+				}
 				return
 			}
 			password.Set("")
@@ -96,24 +127,76 @@ func AdminLoginPage(ctx context.Context, rc *router.Context) h.Node {
 			rc.Navigate(next, router.WithReplace())
 		})
 	}
+	forget := func() {
+		if busy.Peek() {
+			return
+		}
+		busy.Set(true)
+		failed.Set("")
+		app.Go(ctx, func(ctx context.Context) {
+			_, err := AdminForgetDevice.Call(ctx, struct{}{})
+			busy.Set(false)
+			if err != nil {
+				failed.Set(messageOf(err))
+				return
+			}
+			byCode.Set(false)
+			learn(AdminStatus{})
+			codeRef.Focus() // the button that had it is gone
+		})
+	}
 	return adminPage(ctx, "Sign in", func(ctx context.Context) h.Node {
 		return h.Section(adminNarrow.Sheet(), h.Attr("aria-labelledby", "login-title"),
 			h.Header(h.P(heroRole.Sheet(), signature(ctx), h.Span(h.T("Editor"))), h.H1(adminTitle.Sheet(), h.ID("login-title"), h.T("Sign in"))),
+			h.Div(h.Attr("role", "status"), h.If(trusted.Get, func(ctx context.Context) h.Node {
+				return widgets.Alert(ctx, widgets.AlertOpts{Tone: widgets.ToneInfo, Text: kit.Fn(func(t *rx.Track) string {
+					return "This device is trusted until " + longDate(until.Get(t)) + ". Enter your password to sign in."
+				})})
+			})),
 			h.Form(adminForm.Sheet(), h.FormSubmit(busy.Get, submit), accountName(),
 				kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Password"), Name: "password", Kind: kit.KindPassword, Revealable: true, Required: true, Autocomplete: "current-password", Value: password}),
-				codeField(ctx, code, "Code from your authenticator app"),
+				h.If(asksCode, func(ctx context.Context) h.Node {
+					return h.Div(adminForm.Sheet(), codeField(ctx, code, "Code from your authenticator app", h.Ref(codeRef)), trustBox(ctx, trust))
+				}),
 				problem(failed),
 				kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Sign in"), Type: kit.TypeSubmit, Busy: busy.Get, BusyLabel: kit.Lit("Signing in…"), Common: kit.Common{Attrs: []h.Item{ctaInk.Sheet()}}}),
+				h.If(trusted.Get, func(ctx context.Context) h.Node {
+					return h.Div(loginMore.Sheet(),
+						kit.Button(ctx, kit.ButtonOpts{Label: kit.Fn(func(t *rx.Track) string {
+							if byCode.Get(t) {
+								return "Use only the password"
+							}
+							return "Enter an authenticator code instead"
+						}), Variant: kit.Ghost, Common: kit.Common{Size: kit.SizeSm}, OnClick: func() { byCode.Set(!byCode.Peek()) }}),
+						kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Forget this device"), Variant: kit.Ghost, Common: kit.Common{Size: kit.SizeSm}, OnClick: forget}),
+					)
+				}),
 			),
 			devLoginSection(ctx, rc, busy, failed),
 		)
 	})
 }
 
+// trustBox asks for 30 days without a code on this browser. It is never
+// ticked beforehand.
+func trustBox(ctx context.Context, trust *rx.Signal[bool]) h.Node {
+	return kit.Checkbox(ctx, kit.CheckboxOpts{Label: kit.Lit("Trust this device for 30 days"), Name: "trust", Checked: trust,
+		Common: kit.Common{Description: kit.Lit("Keep this browser signed in and skip the authenticator code for 30 days.")}})
+}
+
+// longDate is a day in words, in UTC like the editor's other times.
+func longDate(iso string) string {
+	t, err := time.Parse(time.RFC3339, iso)
+	if err != nil {
+		return iso
+	}
+	return t.UTC().Format("January 2, 2006")
+}
+
 // codeField is the six-digit one-time code.
-func codeField(ctx context.Context, code *rx.Signal[string], label string) h.Node {
+func codeField(ctx context.Context, code *rx.Signal[string], label string, attrs ...h.Item) h.Node {
 	return kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit(label), Name: "code", Required: true, InputMode: "numeric", Autocomplete: "one-time-code",
-		Pattern: "[0-9 ]{6,7}", NoSpellcheck: true, Value: code, Common: kit.Common{Description: kit.Lit("Six digits. A new code appears every 30 seconds.")}})
+		Pattern: "[0-9 ]{6,7}", NoSpellcheck: true, Value: code, Common: kit.Common{Attrs: attrs, Description: kit.Lit("Six digits. A new code appears every 30 seconds.")}})
 }
 
 type setupData struct {
@@ -143,6 +226,7 @@ func AdminSetupPage(ctx context.Context, rc *router.Context, data rx.Read[setupD
 		})
 	}
 	password, confirm, code := rx.New(""), rx.New(""), rx.New("")
+	trust := rx.New(false)
 	busy, failed := rx.New(false), rx.New("")
 	fields := rx.NewEqual(map[string]string{}, func(a, b map[string]string) bool { return false })
 	submit := func() {
@@ -152,7 +236,7 @@ func AdminSetupPage(ctx context.Context, rc *router.Context, data rx.Read[setupD
 		busy.Set(true)
 		failed.Set("")
 		app.Go(ctx, func(ctx context.Context) {
-			_, err := AdminSetup.Call(ctx, SetupIn{Token: d.Token, Password: password.Peek(), Confirm: confirm.Peek(), Code: strings.ReplaceAll(code.Peek(), " ", "")})
+			_, err := AdminSetup.Call(ctx, SetupIn{Token: d.Token, Password: password.Peek(), Confirm: confirm.Peek(), Code: strings.ReplaceAll(code.Peek(), " ", ""), Trust: trust.Peek()})
 			busy.Set(false)
 			if err != nil {
 				failed.Set(messageOf(err))
@@ -191,6 +275,7 @@ func AdminSetupPage(ctx context.Context, rc *router.Context, data rx.Read[setupD
 					kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Code the app shows"), Name: "code", Required: true, InputMode: "numeric", Autocomplete: "one-time-code",
 						Pattern: "[0-9 ]{6,7}", NoSpellcheck: true, Value: code, Invalid: cdBad, Error: cdErr}),
 				),
+				trustBox(ctx, trust),
 				problem(failed),
 				kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Finish setup"), Type: kit.TypeSubmit, Busy: busy.Get, BusyLabel: kit.Lit("Setting up…"), Common: kit.Common{Attrs: []h.Item{ctaInk.Sheet()}}}),
 			),

@@ -75,6 +75,13 @@ var (
 	wsMono         = typedSheet(css.FontFamily("var(--fw-font-code)"), css.FontSize(css.Length("var(--fw-text-xs)")), css.Color("var(--fw-fg-soft)"), css.WhiteSpace("nowrap"))
 	wsScopeList    = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.Gap(css.Length("var(--fw-space-2xs)")))
 	wsAgentCell    = typedSheet(css.FontSize(css.Length("var(--fw-text-xs)")), css.Color("var(--fw-fg-soft)"), css.Decls("max-inline-size: 28rem; overflow-wrap: anywhere"))
+	wsSectionHead  = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.ItemsCenter(), css.JustifyBetween(), css.Gap(css.Length("var(--fw-space-xs) var(--fw-space-md)")))
+	wsPlaces       = typedSheet(css.DisplayGrid(), css.Gap(css.Length("var(--fw-space-lg)")), css.MinInlineSize("0"))
+	wsPolicy       = typedSheet(css.DisplayGrid(), css.Gap(css.Length("var(--fw-space-md) var(--fw-space-lg)")), css.Margin(css.Length("0")), css.Decls("grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr))"))
+	wsPolicyItem   = typedSheet(css.DisplayGrid(), css.Gap(css.Length("var(--fw-space-2xs)")), css.Decls("align-content: start"))
+	wsPolicyText   = typedSheet(css.Margin(css.Length("0")), css.Color("var(--fw-fg-soft)"), css.FontSize(css.Length("var(--fw-text-sm)")))
+	wsPlace        = typedSheet(css.DisplayGrid(), css.Gap(css.Length("var(--fw-space-2xs)")), css.MinInlineSize("0"))
+	wsPlaceName    = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.ItemsCenter(), css.Gap(css.Length("var(--fw-space-2xs) var(--fw-space-sm)")), css.FontSemibold())
 	wsLandingBox   = typedSheet(css.DisplayGrid(), css.Gap(css.Length("var(--fw-space-md)")), css.MaxInlineSize(css.Length("46rem")))
 )
 

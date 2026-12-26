@@ -181,6 +181,7 @@ var (
 	adminTop      = sheet("display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: var(--fw-space-md)")
 	adminTitle    = sheet("margin: 0; font-family: var(--fw-font-display); font-weight: 400; font-size: clamp(2.4rem, 5vw, 3.5rem); line-height: 1")
 	adminForm     = sheet("display: grid; gap: var(--fw-space-lg)")
+	loginMore     = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.Gap(css.Length("var(--fw-space-xs) var(--fw-space-sm)")))
 	devLoginBox   = sheet("display: grid; gap: var(--fw-space-sm); padding-block-start: var(--fw-space-md); border-block-start: var(--fw-border-width) solid var(--fw-border)")
 	adminSet      = sheet("display: grid; gap: var(--fw-space-md); margin: 0; padding: var(--fw-space-md) 0 0; border: 0; border-block-start: var(--fw-border-width) solid var(--fw-border-strong)")
 	adminLegend   = sheet("padding: 0; font-weight: 600; font-size: var(--fw-text-lg)")

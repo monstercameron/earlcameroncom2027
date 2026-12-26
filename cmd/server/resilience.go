@@ -39,7 +39,7 @@ func newShedder(max int, wait time.Duration, logger *slog.Logger) *app.Concurren
 			n, now := shed.Add(1), time.Now().UnixNano()
 			if last := lastLog.Load(); now-last > int64(10*time.Second) && lastLog.CompareAndSwap(last, now) {
 				shed.Add(-n)
-				logger.Warn("shedding load", "shed", n, "limit", max, "path", r.URL.Path)
+				logger.Warn("shedding load", "shed", n, "limit", max, "path", logPath(r.URL.Path))
 			}
 		}),
 		app.GateOnShed(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -87,7 +87,7 @@ func recoverPage(logger *slog.Logger, next http.Handler) http.Handler {
 				panic(p)
 			}
 			logger.ErrorContext(r.Context(), "handler panic",
-				"panic", fmt.Sprint(p), "method", r.Method, "path", r.URL.Path,
+				"panic", fmt.Sprint(p), "method", r.Method, "path", logPath(r.URL.Path),
 				"stack", string(debug.Stack()))
 			if tw.started {
 				panic(http.ErrAbortHandler)
@@ -139,6 +139,27 @@ func fallbackPage(title, body string) []byte {
 		`<h1>` + title + `</h1><p>` + body + `</p><p><a href="/">earlcameron.com</a></p></html>`)
 }
 
+// logPath is a path as the logs may keep it. Whoever has the address of a
+// hook, a shared chat, a canvas or a room can open it, so that part is left
+// out: the logs are read, kept and copied by more than the site.
+func logPath(p string) string {
+	for _, prefix := range []string{"/hook/", "/share/", "/canvas/", "/watch/api/rooms/", "/watch/", "/es/watch/"} {
+		rest, ok := strings.CutPrefix(p, prefix)
+		if !ok {
+			continue
+		}
+		key, more, sub := strings.Cut(rest, "/")
+		if key == "" || prefix == "/canvas/" && key == "lib" || prefix == "/watch/" && (key == "admin" || key == "api") {
+			return p
+		}
+		if sub {
+			more = "/" + more
+		}
+		return prefix + "[redacted]" + more
+	}
+	return p
+}
+
 var (
 	busyPage  = fallbackPage("Busy for a moment", "The site has more visitors than it can serve right now. Try again in a few seconds.")
 	errorPage = fallbackPage("Something broke", "This page failed to render. It has been logged; try again, or start from the home page.")
@@ -177,7 +198,7 @@ func accessLog(logger *slog.Logger, next http.Handler) http.Handler {
 			attrs := []slog.Attr{
 				slog.String("request_id", app.RequestIDFromContext(r.Context())),
 				slog.String("method", r.Method),
-				slog.String("path", r.URL.Path),
+				slog.String("path", logPath(r.URL.Path)),
 				slog.String("proto", r.Proto),
 				slog.Int("status", status),
 				slog.Int64("bytes", cw.bytes),

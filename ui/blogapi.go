@@ -38,6 +38,8 @@ var (
 
 	AdminSignIn  = rpc.Action[SignInIn, AdminStatus](API, "admin.signIn")
 	AdminSignOut = rpc.Action[struct{}, AdminStatus](API, "admin.signOut")
+	// AdminForgetDevice stops trusting the browser that asks, signed in or not.
+	AdminForgetDevice = rpc.Action[struct{}, AdminStatus](API, "admin.forgetDevice")
 	AdminSetup   = rpc.Action[SetupIn, AdminStatus](API, "admin.setup")
 	AdminSave    = rpc.Action[AdminPost, AdminPost](API, "admin.save")
 	AdminDelete  = rpc.Action[int64, struct{}](API, "admin.delete")
@@ -115,6 +117,9 @@ type BlogLink struct {
 type AdminStatus struct {
 	SignedIn   bool `json:"signedIn"`
 	NeedsSetup bool `json:"needsSetup"`
+
+	TrustedDevice bool   `json:"trustedDevice,omitempty"` // this browser needs no code
+	TrustedUntil  string `json:"trustedUntil,omitempty"`  // RFC 3339
 }
 
 // AdminPost is a post as the editor sees it, draft or not.
@@ -265,7 +270,8 @@ type BlogPic struct {
 // SignInIn is the sign-in form.
 type SignInIn struct {
 	Password string `json:"password"`
-	Code     string `json:"code"`
+	Code     string `json:"code"`            // a trusted device may leave it out
+	Trust    bool   `json:"trust,omitempty"` // trust this browser for 30 days; takes a code
 }
 
 // SetupKey is the authenticator secret offered during setup.
@@ -282,6 +288,7 @@ type SetupIn struct {
 	Password string `json:"password"`
 	Confirm  string `json:"confirm"`
 	Code     string `json:"code"`
+	Trust    bool   `json:"trust,omitempty"`
 }
 
 // statusOf returns the HTTP status of an RPC error, or 0.

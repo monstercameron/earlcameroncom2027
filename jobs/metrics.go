@@ -210,7 +210,8 @@ type AnalyticsReport struct {
 	InterviewCount    int                   `json:"interviewCount"`
 	OfferCount        int                   `json:"offerCount"`
 	RejectedCount     int                   `json:"rejectedCount"`
-	ResponseRate      float64               `json:"responseRate"` // 0..100
+	WithdrawnCount    int                   `json:"withdrawnCount"` // after applying
+	ResponseRate      float64               `json:"responseRate"`   // 0..100
 	ResponseCILow     float64               `json:"responseCiLow"`
 	ResponseCIHigh    float64               `json:"responseCiHigh"`
 	ResponseNote      string                `json:"responseNote"`
@@ -400,6 +401,9 @@ func (s *Store) ComputeAnalytics(ctx context.Context) (AnalyticsReport, error) {
 		}
 		if a.Status == "Rejected" {
 			rep.RejectedCount++
+		}
+		if a.Status == "Withdrawn" {
+			rep.WithdrawnCount++
 		}
 
 		var arm *VariantArm

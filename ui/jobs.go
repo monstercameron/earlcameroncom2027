@@ -33,6 +33,7 @@ func jobsRoutes(mux *router.Mux) {
 	mux.Handle("/jobs/workflow", router.Loaded(loadJobsWorkflow, JobsWorkflowPage))
 	mux.Handle("/jobs/profile", router.Loaded(loadJobsProfile, JobsProfilePage))
 	mux.Handle("/jobs/metrics", router.Loaded(loadJobsAnalytics, JobsMetricsPage))
+	mux.Handle("/jobs/report", router.Loaded(loadJobsReport, JobsReportPage))
 	mux.Handle("/jobs/data", router.Loaded(loadJobsData, JobsDataPage))
 	mux.Handle("/jobs/{id}", router.Loaded(loadJobsDetail, JobsDetailPage))
 }
@@ -54,6 +55,7 @@ var jobsSubTabs = []jobsSubTab{
 	{Key: "workflow", Label: "Workflow", Href: "/jobs/workflow", Icon: "check"},
 	{Key: "profile", Label: "Profile & résumé", Href: "/jobs/profile", Icon: "file"},
 	{Key: "metrics", Label: "Analytics", Href: "/jobs/metrics", Icon: "chart"},
+	{Key: "report", Label: "Report", Href: "/jobs/report", Icon: "eye"},
 	{Key: "data", Label: "Data & MCP", Href: "/jobs/data", Icon: "folder"},
 }
 

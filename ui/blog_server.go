@@ -19,9 +19,14 @@ import (
 	"github.com/monstercameron/earlcameroncom2027/blog"
 )
 
-// AdminCookie holds the editor's session. HttpOnly and Secure (rpc.SetCookie
-// enforces both); the server keeps only its hash.
+// AdminCookie holds the editor's session. HttpOnly and Secure; the server
+// keeps only its hash.
 const AdminCookie = "ec_admin"
+
+// DeviceCookie marks a browser that is trusted for 30 days, where the password
+// is enough to sign in. It outlives the session and opens nothing by itself.
+// HttpOnly and Secure; the server keeps only its hash.
+const DeviceCookie = "ec_device"
 
 // blogBackend is the store and sign-in state the handlers use. The server
 // sets it once at start (UseBlog); without it every blog call answers 503,
@@ -48,6 +53,7 @@ type adminKey struct{}
 
 type adminSession struct {
 	token       string
+	device      string // the trusted-device cookie
 	ok          bool
 	agent       string // the browser
 	lost        bool   // the store didn't say whether it is live
@@ -92,12 +98,16 @@ func AdminSession(next http.Handler) http.Handler {
 			sess.ok, err = liveSession(r.Context(), s, c.Value)
 			sess.lost = err != nil
 		}
+		if c, err := r.Cookie(DeviceCookie); err == nil {
+			sess.device = c.Value
+		}
 		r = r.WithContext(context.WithValue(r.Context(), adminKey{}, sess))
 		// Owner-gated workspace paths share the single ec_admin session.
 		if p := r.URL.Path; PrivatePath(p) {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 			w.Header().Set("Referrer-Policy", "no-referrer")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
 			open := p == "/admin/login" || p == "/admin/setup"
 			switch {
 			case sess.lost && !open:
@@ -156,13 +166,16 @@ func OwnerHint(next http.Handler) http.Handler {
 			hint, _ := r.Cookie(OwnerCookie)
 			if admin != nil || hint != nil {
 				ok, err := false, error(nil)
+				var info blog.SessionInfo
 				if admin != nil {
-					ok, err = liveSession(r.Context(), s, admin.Value)
+					if ok, err = liveSession(r.Context(), s, admin.Value); ok && hint == nil {
+						info, ok, err = s.SessionInfo(r.Context(), admin.Value)
+					}
 				}
 				if err != nil {
 					// Nobody knows; it stays as it is.
 				} else if ok && hint == nil {
-					http.SetCookie(w, ownerCookieFor(r, 30*24*3600))
+					http.SetCookie(w, ownerCookieFor(r, cookieAge(info.Trusted, info.Expires)))
 				} else if !ok && hint != nil {
 					http.SetCookie(w, ownerCookieFor(r, -1))
 				}
@@ -299,7 +312,15 @@ func init() {
 		if err != nil {
 			return AdminStatus{}, internal(ctx, "state", err)
 		}
-		return AdminStatus{SignedIn: sessionOf(ctx).ok, NeedsSetup: !has}, nil
+		out := AdminStatus{SignedIn: sessionOf(ctx).ok, NeedsSetup: !has}
+		d, ok, err := s.TrustedDevice(ctx, sessionOf(ctx).device)
+		if err != nil {
+			return AdminStatus{}, internal(ctx, "state", err)
+		}
+		if ok {
+			out.TrustedDevice, out.TrustedUntil = true, d.ExpiresAt.Format(time.RFC3339)
+		}
+		return out, nil
 	})
 
 	rpc.Handle(API, AdminSignIn, func(ctx context.Context, in SignInIn) (AdminStatus, error) {
@@ -307,13 +328,12 @@ func init() {
 		if err != nil {
 			return AdminStatus{}, err
 		}
-		tok, err := s.SignIn(ctx, blogBackend.throttle, in.Password, in.Code, sessionOf(ctx).agent)
+		sess := sessionOf(ctx)
+		now, err := s.SignInWithOptions(ctx, blogBackend.throttle, blog.SignInOptions{Password: in.Password, Code: in.Code, Trust: in.Trust,
+			Agent: sess.agent, Device: sess.device, Session: sess.token})
 		switch {
 		case errors.Is(err, blog.ErrThrottled):
-			wait := blogBackend.throttle.RetryAfter(time.Now().UTC())
-			_ = rpc.ResponseHeader(ctx, "Retry-After", fmt.Sprint(int(wait.Seconds())+1))
-			return AdminStatus{}, rpc.Error(http.StatusTooManyRequests, "throttled",
-				fmt.Sprintf("Too many attempts. Try again in %d minute(s).", int(wait.Minutes())+1))
+			return AdminStatus{}, throttled(ctx)
 		case errors.Is(err, blog.ErrBadCredentials):
 			blogBackend.log.WarnContext(ctx, "blog sign-in failed")
 			return AdminStatus{}, rpc.Error(http.StatusUnauthorized, "bad_credentials", "The password or code is wrong.")
@@ -322,8 +342,8 @@ func init() {
 		case err != nil:
 			return AdminStatus{}, internal(ctx, "signin", err)
 		}
-		blogBackend.log.InfoContext(ctx, "blog sign-in")
-		return AdminStatus{SignedIn: true}, setSession(ctx, tok)
+		blogBackend.log.InfoContext(ctx, "blog sign-in", "trusted", now.Trusted)
+		return AdminStatus{SignedIn: true}, setSession(ctx, now)
 	})
 
 	rpc.Handle(API, AdminSignOut, func(ctx context.Context, _ struct{}) (AdminStatus, error) {
@@ -334,7 +354,28 @@ func init() {
 		if tok := sessionOf(ctx).token; tok != "" {
 			_ = s.SignOut(ctx, tok)
 		}
-		return AdminStatus{}, rpc.SetCookie(ctx, &http.Cookie{Name: AdminCookie, Value: "", Path: "/", MaxAge: -1, SameSite: http.SameSiteLaxMode})
+		// The device stays trusted: the next sign-in here takes the password.
+		return AdminStatus{}, errors.Join(setCookie(ctx, AdminCookie, "", -1), setOwnerHint(ctx, -1))
+	})
+
+	rpc.Handle(API, AdminForgetDevice, func(ctx context.Context, _ struct{}) (AdminStatus, error) {
+		s, err := store()
+		if err != nil {
+			return AdminStatus{}, err
+		}
+		// Its cookie is all it takes: someone who holds that could only sign in
+		// with it, and can now do less.
+		sess := sessionOf(ctx)
+		d, ok, err := s.TrustedDevice(ctx, sess.device)
+		if err != nil {
+			return AdminStatus{}, internal(ctx, "device.forget", err)
+		}
+		if ok {
+			if err := revokeDevice(ctx, s, d.ID); err != nil {
+				return AdminStatus{}, err
+			}
+		}
+		return AdminStatus{SignedIn: sess.ok}, setCookie(ctx, DeviceCookie, "", -1)
 	})
 
 	rpc.Handle(API, AdminSetupKey, func(ctx context.Context, token string) (SetupKey, error) {
@@ -373,11 +414,16 @@ func init() {
 		}
 		blogBackend.setup.Spend()
 		blogBackend.log.InfoContext(ctx, "blog author set up")
-		tok, err := s.StartSession(ctx, "")
+		// The code has been used: it doesn't sign anyone in as well.
+		if err := s.SpendCode(ctx, in.Code); err != nil && !errors.Is(err, blog.ErrBadCredentials) {
+			return AdminStatus{}, internal(ctx, "setup.code", err)
+		}
+		sess := sessionOf(ctx)
+		now, err := s.StartSessionWithOptions(ctx, blog.SignInOptions{Trust: in.Trust, Agent: sess.agent, Device: sess.device, Session: sess.token})
 		if err != nil {
 			return AdminStatus{}, internal(ctx, "session", err)
 		}
-		return AdminStatus{SignedIn: true}, setSession(ctx, tok)
+		return AdminStatus{SignedIn: true}, setSession(ctx, now)
 	})
 
 	rpc.Handle(API, AdminPosts, func(ctx context.Context, _ struct{}) ([]AdminPost, error) {
@@ -561,8 +607,77 @@ func init() {
 
 var errBadSetup = rpc.Error(http.StatusForbidden, "bad_setup", "This setup link has expired or was already used. Restart the server for a new one, or sign in.")
 
-func setSession(ctx context.Context, token string) error {
-	return rpc.SetCookie(ctx, &http.Cookie{Name: AdminCookie, Value: token, Path: "/", MaxAge: 30 * 24 * 3600, SameSite: http.SameSiteLaxMode})
+// setSession gives the browser its session, and what goes with it. Unless the
+// device is trusted, the cookie goes when the browser closes.
+func setSession(ctx context.Context, in blog.SignedIn) error {
+	age := cookieAge(in.Trusted, in.Expires)
+	err := errors.Join(setCookie(ctx, AdminCookie, in.Token, age), setOwnerHint(ctx, age))
+	if in.Device != "" {
+		err = errors.Join(err, setCookie(ctx, DeviceCookie, in.Device, age))
+	}
+	return err
+}
+
+// cookieAge is a session cookie's MaxAge: none, or what is left of the
+// device's 30 days.
+func cookieAge(trusted bool, until time.Time) int {
+	if !trusted {
+		return 0
+	}
+	return max(1, int(math.Ceil(time.Until(until).Seconds())))
+}
+
+// setCookie sets a cookie that only the server reads, with an age of -1 to
+// take it back. Secure is said here because rpc.SetCookie leaves it off on
+// localhost, where browsers accept it too.
+func setCookie(ctx context.Context, name, value string, age int) error {
+	return rpc.SetCookie(ctx, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: age, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+}
+
+// setOwnerHint sets OwnerCookie, which page scripts read, for as long as the
+// session.
+func setOwnerHint(ctx context.Context, age int) error {
+	return rpc.SetClientCookie(ctx, &http.Cookie{Name: OwnerCookie, Value: "1", Path: "/", MaxAge: age, SameSite: http.SameSiteLaxMode})
+}
+
+// throttled is the answer while guessing is locked, with how long that lasts.
+func throttled(ctx context.Context) error {
+	wait := blogBackend.throttle.RetryAfter(time.Now().UTC())
+	_ = rpc.ResponseHeader(ctx, "Retry-After", fmt.Sprint(int(wait.Seconds())+1))
+	return rpc.Error(http.StatusTooManyRequests, "throttled",
+		fmt.Sprintf("Too many attempts. Try again in %d minute(s).", int(wait.Minutes())+1))
+}
+
+// revokeDevice stops trusting a device, or all of them with an id of 0, and
+// ends what was signed in there. Whoever asks from such a device stays signed
+// in, for as long as a browser that never was one.
+func revokeDevice(ctx context.Context, s *blog.Store, id int64) error {
+	sess := sessionOf(ctx)
+	if sess.ok {
+		own, err := s.DetachSession(ctx, sess.token, id)
+		if err != nil {
+			return internal(ctx, "device.detach", err)
+		}
+		if own {
+			if err := setSession(ctx, blog.SignedIn{Token: sess.token}); err != nil {
+				return internal(ctx, "device.cookie", err)
+			}
+		}
+	}
+	var err error
+	if id == 0 {
+		err = s.RevokeAllTrustedDevices(ctx)
+	} else {
+		err = s.RevokeTrustedDevice(ctx, id)
+	}
+	if err != nil {
+		return internal(ctx, "device.revoke", err)
+	}
+	blogBackend.log.InfoContext(ctx, "trusted device revoked", "id", id)
+	if _, ok, err := s.TrustedDevice(ctx, sess.device); err == nil && !ok && sess.device != "" {
+		return setCookie(ctx, DeviceCookie, "", -1)
+	}
+	return nil
 }
 
 func toCard(p blog.Post, sizes map[string][2]int) BlogCard {

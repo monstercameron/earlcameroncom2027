@@ -22,9 +22,11 @@ die() { printf '[ec-deploy-release] ERROR: %s\n' "$1" >&2; exit 1; }
 [ -n "$TAG" ] || die "usage: ec-deploy-release.sh <vX.Y.Z> [app-dir] — no tag given"
 case "$TAG" in
     latest) die "refusing to deploy 'latest' — pin an immutable v<semver> tag" ;;
-    v*) ;;
-    *) die "refusing non-version tag '$TAG' — expected v<semver>" ;;
+    # The tag goes into a sed program and a compose file below.
+    *[!A-Za-z0-9.-]*) die "refusing tag '$TAG' — expected v<semver>" ;;
 esac
+printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
+    || die "refusing non-version tag '$TAG' — expected v<semver>"
 
 COMPOSE_FILE="$APP_DIR/compose.yaml"
 [ -f "$COMPOSE_FILE" ] || die "$COMPOSE_FILE missing"

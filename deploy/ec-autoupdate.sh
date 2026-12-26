@@ -28,7 +28,7 @@ log() { printf '[ec-autoupdate] %s\n' "$1"; }
 git -C "$SRC" fetch --tags --force --prune-tags --quiet origin
 git -C "$SRC" reset -q --hard origin/main
 
-latest=$(git -C "$SRC" tag -l 'v*' --sort=-v:refname | head -n1)
+latest=$(git -C "$SRC" tag -l 'v[0-9]*' --sort=-v:refname | head -n1)
 if [ -z "$latest" ]; then
     log "no v* tags exist yet — nothing to deploy"
     exit 0

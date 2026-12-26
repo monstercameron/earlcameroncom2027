@@ -90,6 +90,7 @@ var bigReads = []struct {
 	}},
 	{"TriageQuery", func(ctx context.Context, s *Store) (any, error) { return s.TriageQuery(ctx, FilterQuery{PageSize: 60}) }},
 	{"ListTodayActions", func(ctx context.Context, s *Store) (any, error) { return s.ListTodayActions(ctx, true) }},
+	{"BuildSearchReport", func(ctx context.Context, s *Store) (any, error) { return s.BuildSearchReport(ctx) }},
 	{"ReadinessQueue", func(ctx context.Context, s *Store) (any, error) { return s.ReadinessQueue(ctx) }},
 	{"ListScreeningQuestions", func(ctx context.Context, s *Store) (any, error) { return s.ListScreeningQuestions(ctx) }},
 	{"ListApplicationLogs", func(ctx context.Context, s *Store) (any, error) {

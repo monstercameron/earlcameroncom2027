@@ -113,6 +113,124 @@ func TestSubmittedFileDownload(t *testing.T) {
 	}
 }
 
+// An assistant can fetch the files its tools point to with the token it already
+// has, and nothing else of the site.
+func TestJobsDownloadsWithToken(t *testing.T) {
+	js, h, cookie := jobsSite(t)
+	bs, err := blog.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { bs.Close() })
+	if _, err := ui.UseBlog(t.Context(), bs, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
+	session, err := bs.StartSession(t.Context(), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie = &http.Cookie{Name: cookie.Name, Value: session}
+	token := func(scope string) string {
+		t.Helper()
+		raw, _, err := bs.CreateToken(t.Context(), scope, []string{scope}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	good, wrong := token(blog.ScopeJobsMCP), token(blog.ScopeWatchUpload)
+	_, sub := addSubmission(t, js)
+	if err := js.SetBaseResume(t.Context(), "Sam Example\nEXPERIENCE\n- Built it."); err != nil {
+		t.Fatal(err)
+	}
+	do := func(method, path, auth string, owner bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		if owner {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	resume, file := "/jobs/resume/base.txt", fmt.Sprintf("/jobs/workflow/file?submission=%d&kind=resume", sub)
+	for path, want := range map[string]string{resume: "Sam Example", file: "%PDF-1.4 sent"} {
+		safe := func(rec *httptest.ResponseRecorder, how string) {
+			t.Helper()
+			if !strings.Contains(rec.Header().Get("Cache-Control"), "no-store") || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+				t.Errorf("%s %s: %v", path, how, rec.Header())
+			}
+		}
+		for _, auth := range []string{"Bearer " + good, "bearer " + good} {
+			rec := do(http.MethodGet, path, auth, false)
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) || !strings.HasPrefix(rec.Header().Get("Content-Disposition"), "attachment") {
+				t.Errorf("%s with a token: %d %q", path, rec.Code, rec.Body)
+			}
+			safe(rec, "with a token")
+		}
+		// A wrong token is refused, even next to a good session.
+		for _, auth := range []string{"Bearer " + wrong, "Bearer nonsense", "Bearer ", "Bearer", "Basic c2FtOnNhbQ==", good} {
+			for _, owner := range []bool{false, true} {
+				rec := do(http.MethodGet, path, auth, owner)
+				if rec.Code != http.StatusUnauthorized || rec.Header().Get("WWW-Authenticate") != `Bearer realm="jobs:mcp"` || strings.Contains(rec.Body.String(), want) {
+					t.Errorf("%s with %.12q: %d %q", path, auth, rec.Code, rec.Header().Get("WWW-Authenticate"))
+				}
+				safe(rec, "refused")
+			}
+		}
+		// Without one, the session decides as before.
+		rec := do(http.MethodGet, path, "", true)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("%s with the session: %d %q", path, rec.Code, rec.Body)
+		}
+		safe(rec, "with the session")
+		rec = do(http.MethodGet, path, "", false)
+		if rec.Code != http.StatusSeeOther || strings.Contains(rec.Body.String(), want) {
+			t.Errorf("%s signed out: %d %q", path, rec.Code, rec.Body)
+		}
+		safe(rec, "signed out")
+	}
+	// The database and the base résumé are for the owner's browser alone.
+	for _, c := range [][2]string{{http.MethodPost, "/jobs/import"}, {http.MethodPost, "/jobs/upload-base-resume"}, {http.MethodGet, "/jobs/export"}, {http.MethodGet, "/jobs/report"}, {http.MethodGet, "/jobs"}} {
+		rec := do(c[0], c[1], "Bearer "+good, false)
+		if rec.Code == http.StatusOK || rec.Code >= 500 || strings.Contains(rec.Body.String(), "SQLite") {
+			t.Errorf("%s %s with only a token: %d", c[0], c[1], rec.Code)
+		}
+	}
+	if p, err := js.ReadProfile(t.Context()); err != nil || !strings.HasPrefix(p.BaseResume, "Sam Example") {
+		t.Error("the base résumé changed", err)
+	}
+}
+
+func TestJobsReportRPC(t *testing.T) {
+	js, h, cookie := jobsSite(t)
+	addSubmission(t, js)
+	call := func(owner bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/_fw/rpc/jobs.report", strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		if owner {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := call(false); rec.Code != http.StatusUnauthorized {
+		t.Errorf("a stranger gets %d", rec.Code)
+	}
+	var out ui.JobReportOut
+	if rec := call(true); rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	if out.Analytics.AppliedCount != 1 || out.Activity.Submissions != 1 || out.Activity.SubmittedFiles != 1 || out.ActivePipeline != 1 || len(out.Stages) == 0 || out.Analytics.VariantApps != nil ||
+		!strings.HasPrefix(out.Markdown, "# Job search report") || strings.Contains(out.Markdown, "Acme") {
+		t.Errorf("%+v", out)
+	}
+}
+
 func TestJobsWorkflowRPCs(t *testing.T) {
 	js, h, cookie := jobsSite(t)
 	job, sub := addSubmission(t, js)
