@@ -6,6 +6,7 @@
 !assets.go
 !fw.json
 !fw.private.json
+!fw.watch.json
 !cmd/
 !content/
 !glyph/
@@ -13,10 +14,13 @@
 !public/
 !dist/.keep
 !dist-private/.keep
+!dist-watch/.keep
 !prerendered/.keep
 !pages/
 !blog/
 !cards/
 !chat/
+!jobs/
+!watch/
 !textdiff/
 **/*_test.go
