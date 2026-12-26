@@ -278,14 +278,18 @@ func (c *Chat) workSides(batch, hint string, jobs []sideJob) {
 }
 
 func (c *Chat) workSide(ctx context.Context, j sideJob) (status, msg string) {
-	if s, ok := c.Store.SideOf(ctx, j.conv.ID); !ok || s.Status != "waiting" {
-		return "stopped", ""
-	}
-	if err := c.Store.exec(ctx, `UPDATE side_chats SET status = 'running' WHERE conv_id = ? AND status = 'waiting'`, j.conv.ID); err != nil {
+	res, err := c.Store.db.ExecContext(ctx, `UPDATE side_chats SET status = 'running' WHERE conv_id = ? AND status = 'waiting'`, j.conv.ID)
+	if err != nil {
 		return "failed", ""
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return "stopped", ""
 	}
 	cv, err := c.Store.Conv(ctx, j.conv.ID) // the owner may have renamed or moved it
 	if err == nil {
+		if s, ok := c.Store.SideOf(ctx, j.conv.ID); !ok || s.Status != "running" {
+			return "stopped", ""
+		}
 		cv.skillOff, cv.alone = j.conv.skillOff, j.conv.alone
 		j.ask.Conv, j.ask.Parent = cv, cv.Leaf
 		cv, err = c.Send(ctx, j.ask)
@@ -293,6 +297,12 @@ func (c *Chat) workSide(ctx context.Context, j sideJob) (status, msg string) {
 	if err != nil {
 		c.Log.Warn("chat side not started", "conv", j.conv.ID, "err", err)
 		return "failed", ""
+	}
+	// If StopSides ran while c.Send was starting up (after status became
+	// 'running' but before c.runs registered cv.ID), stop the run now.
+	if s, ok := c.Store.SideOf(ctx, j.conv.ID); !ok || s.Status != "running" {
+		c.Stop(cv.ID)
+		return "stopped", ""
 	}
 	c.Tell(Event{Kind: "side", Conv: j.conv.ID})
 	r := c.Running(cv.ID)
@@ -401,7 +411,7 @@ func (c *Chat) StopSides(ctx context.Context, batch string) {
 	if err != nil {
 		return
 	}
-	_ = c.Store.exec(ctx, `UPDATE side_chats SET status = 'stopped' WHERE batch = ? AND status = 'waiting'`, batch)
+	_ = c.Store.exec(ctx, `UPDATE side_chats SET status = 'stopped' WHERE batch = ? AND status IN ('waiting', 'running')`, batch)
 	for _, s := range l {
 		if s.Status == "running" {
 			c.Stop(s.Conv)

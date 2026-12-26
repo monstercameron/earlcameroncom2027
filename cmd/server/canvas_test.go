@@ -165,11 +165,15 @@ func TestCanvasAccess(t *testing.T) {
 	}
 	var busy atomic.Int32
 	var wg sync.WaitGroup
-	for range 8 {
+	for range 16 {
 		wg.Go(func() {
-			for range 50 {
+			for range 150 {
+				if busy.Load() > 0 {
+					return
+				}
 				if do(false, "POST", a+"/db", list).Code == 429 {
 					busy.Add(1)
+					return
 				}
 			}
 		})
