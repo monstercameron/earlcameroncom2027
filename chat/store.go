@@ -500,6 +500,12 @@ func (s *Store) LockedCount(ctx context.Context) (n int) {
 	return n
 }
 
+// ActiveConvCount returns the number of non-temporary, unlocked, unarchived conversations.
+func (s *Store) ActiveConvCount(ctx context.Context) (n int, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM conversations WHERE temporary = 0 AND locked = 0 AND archived = 0`).Scan(&n)
+	return n, err
+}
+
 // Keep makes a temporary chat an ordinary one.
 func (s *Store) Keep(ctx context.Context, id string) error { return s.set(ctx, id, "temporary", false) }
 

@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/monstercameron/GoWebFrameWerks/web/push"
+	"github.com/monstercameron/earlcameroncom2027/jobs"
 	_ "golang.org/x/image/webp"
 )
 
@@ -33,9 +34,10 @@ type Chat struct {
 	Model *Glimmer
 	Web   *Web
 
-	Google  *Google  // the owner's calendars and mail
-	Library *Library // or nil
-	Speech  *Speech  // or nil
+	Google  *Google     // the owner's calendars and mail
+	Library *Library    // or nil
+	Speech  *Speech     // or nil
+	Jobs    *jobs.Store // or nil; passive Job Search OS tools
 	Log     *slog.Logger
 
 	tokens sync.Map // connector ID to the lock on its token

@@ -22,6 +22,15 @@ Don't remove a workaround until its issue is fixed. "Fixed" means the framework 
 | Werks #282 (fixed) | `ui/style.go` uses `css.DeclsFallback` to keep the `100vh`/`100dvh` fallback pair on `shellStyle` |
 | Werks #283 (fixed) | `ui/blog_style.go` uses the new typed CSS helpers (`MinInlineSize`, `PaddingBlockStart`, `BorderBlockEnd`, `FontVariantNumeric`, etc.) |
 | Werks #287 (fixed) | `rpc.StreamDef.Subscribe` now auto-reconnects on `js/wasm` with `Last-Event-ID` and `online` wakeup. `ui/chat.go` (`watch`) and `ui/chat_live.go` (`listen`) pass `rpc.SingleAttempt()` because their server streams replay from top / live pub-sub without `LastEventID` cursors |
+| Werks #290 | `css.Decls` doesn't know `font-synthesis-weight`, so `ui/workspace_style.go` uses `font-synthesis: style` |
+| Werks #291 | `rc.Navigate` in an event handler hangs the tab when the target page has a loader. `goPage` in `ui/workspace_header.go` calls it on a goroutine |
+| Werks #294 | `css.Decls` doesn't know `-webkit-box-decoration-break`, which Safari needs. `watchCloneOld` in `ui/watch_style.go` uses `css.RawDecl`, and `TestEveryStyleBuilds` builds every style once, because such a panic otherwise waits until the style is first used |
+| Widgets #347 | `widgets.CommandPalette` without a trigger leaves an empty line in the flow. `wsOverlays` in `ui/workspace_style.go` holds the palette and the drawer out of it |
+| Widgets #348 | `charts.RangeBand` has no categorical axis. `jobsVariants` in `ui/jobs_metrics.go` gives each résumé version a short series of its own, and leaves the names to the legend |
+| Widgets #349 | `widgets.Table` warns in development that `Rows` is nil when `RowsFn` is set. `jobsRows` in `ui/jobs_metrics.go` passes a signal as `Rows` |
+| Widgets #350 | `widgets.Tabs` without `KeepMounted` fades the open panel in again at hydration. `JobsListPage` in `ui/jobs_list.go` keeps its panels mounted |
+| Widgets #351 | A sortable heading in a ruled `widgets.Table` is larger than its neighbours. A rule in `watchGlobals` (`ui/watch_style.go`) lets it inherit their size |
+| Widgets #352 | `kit.Button` keeps its `AriaLabel` while it shows its `ConfirmLabel`. `button` in `ui/watch_admin.go` puts the row's name in `title` on buttons that ask first |
 | Widgets #260 (fixed) | Removed the dialog row-limit global rule from `ui/chat_style.go`: `widgets.Dialog` now sets `grid-template-rows: minmax(0, 1fr)` natively |
 | Widgets #261 (fixed) | `widgets.Menu` now closes parent menus on child selection; `kids` in `ui/chat_pop.go` remains only to keep checked/radio submenu rows open |
 | Widgets #325, #345 | `kit.Segmented` `optionContent` now wraps the row in flex, keeping the glyph alignment/tone rule in `ui/blog_style.go` for the inner `span[aria-hidden="true"]` and `--st` colour |

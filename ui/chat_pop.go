@@ -183,14 +183,28 @@ func (c *chatState) chatMenu(it ChatItem, rename func(), naming func(bool)) []wi
 	return append(items, widgets.MenuEntry{Separator: true}, widgets.MenuEntry{Label: kit.Lit("Delete"), Tone: widgets.ToneDanger, OnSelect: func() { c.askCut(it.ID, nil) }})
 }
 
-func (c *chatState) bar(ctx context.Context, mode *widgets.ModeToggle) h.Node {
-	talk := func(t *rx.Track) bool { return c.rc.Query(t, "view") == "" }
-	return h.Header(chatBar.Sheet(),
-		h.Span(chatOnlyNarrow.Sheet(), kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Chats"), IconOnly: true, Leading: cue("menu"), Variant: kit.Ghost, OnClick: func() { c.drawer.Set(true) }})),
-		h.Span(chatOnlyWide.Sheet(), h.Attr("data-ec", "show-list"), kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Show chats"), IconOnly: true, Leading: cue("menu"), Variant: kit.Ghost,
-			OnClick: func() { c.hideList(false) }, Common: kit.Common{Attrs: []h.Item{h.Ref(c.showBtn)}}})),
-		h.Div(chatTitleBox.Sheet(), h.Attr("data-ec", "title-box"),
-			h.H1(chatTitle.Sheet(), h.Text(func(t *rx.Track) string {
+func (c *chatState) talking(t *rx.Track) bool { return c.rc.Query(t, "view") == "" }
+
+// trail is the chat's part of the Workspace header that says where one is: the
+// conversation, or a panel with the way back to it.
+func (c *chatState) trail(ctx context.Context) h.Node {
+	talk := c.talking
+	return h.Div(chatTitleBox.Sheet(), h.Attr("data-ec", "title-box"),
+		h.OnKeyDown(func(e h.Event) {
+			if e.Key() == "Escape" {
+				c.drawer.Set(false)
+			}
+		}),
+		h.Span(chatOnlyNarrow.Sheet(), kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Show chats"), IconOnly: true, Leading: cue("panel"), Variant: kit.Ghost, Common: kit.Common{Size: kit.SizeSm}, OnClick: func() { c.drawer.Set(true) }})),
+		h.Span(chatOnlyWide.Sheet(), h.Attr("data-ec", "show-list"), h.BindAttr("data-list", func(t *rx.Track) string { return c.rc.Query(t, "list") }), kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Show chats"), IconOnly: true, Leading: cue("panel"), Variant: kit.Ghost,
+			OnClick: func() { c.hideList(false) }, Common: kit.Common{Size: kit.SizeSm, Attrs: []h.Item{h.Ref(c.showBtn), h.Attr("title", "Show chats")}}})),
+		h.Div(h.If(func(t *rx.Track) bool { v := c.rc.Query(t, "view"); return v != "" && v != "notebook" }, func(ctx context.Context) h.Node {
+			return h.Div(wsCrumbs.Sheet(),
+				h.Button(wsBack.Sheet(), h.Attr("type", "button"), h.Data("ec", "ws-back"), h.Data("ws-accent", "chat"), h.OnClick(func(h.Event) { c.nav("view", "", "s", "") }),
+					cue("arrow-left")(ctx), h.Span(h.Span(ds.SrOnly, h.T("Back to ")), h.T("Chat"))),
+				h.Span(wsSlash.Sheet(), h.Attr("aria-hidden", "true"), h.T("/")))
+		})),
+		h.H1(wsHere.Sheet(), h.Text(func(t *rx.Track) string {
 				if v := c.rc.Query(t, "view"); v != "" {
 					return panelTitle(v)
 				}
@@ -224,13 +238,14 @@ func (c *chatState) bar(ctx context.Context, mode *widgets.ModeToggle) h.Node {
 					}
 				})...)
 				return widgets.Menu(ctx, widgets.MenuOpts{Label: kit.Lit("Chat options"), Leading: cue("chevron"), IconOnly: true, NoCaret: true, Variant: kit.Ghost, Items: items, Common: kit.Common{Size: kit.SizeSm}})
-			}))),
-		h.Div(chatBarActs.Sheet(), h.Attr("data-ec", "chat-bar-acts"),
-			h.Div(h.If(func(t *rx.Track) bool { return !talk(t) }, func(ctx context.Context) h.Node {
-				return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Back to chat"), Leading: cue("arrow-left"), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeSm, Attrs: []h.Item{h.Attr("data-ec", "act-back")}}, OnClick: func() {
-					c.nav("view", "", "s", "")
-				}})
 			})),
+	)
+}
+
+// acts are the conversation's own controls, in the Workspace header.
+func (c *chatState) acts(ctx context.Context) h.Node {
+	talk := c.talking
+	return h.Div(chatBarActs.Sheet(), h.Attr("data-ec", "chat-bar-acts"),
 			h.Div(h.If(func(t *rx.Track) bool { return c.rc.Query(t, "c") != "" && talk(t) && c.temp.Get(t) }, func(ctx context.Context) h.Node {
 				return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Keep this chat"), Leading: cue("check-circle"), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeSm, Attrs: []h.Item{h.Attr("data-ec", "act-keep")}}, OnClick: func() {
 					c.edit(ChatEditIn{Do: "keep", ID: c.conv})()
@@ -247,8 +262,6 @@ func (c *chatState) bar(ctx context.Context, mode *widgets.ModeToggle) h.Node {
 					}
 				}})
 			})),
-		),
-		mode.Node(ctx),
 	)
 }
 

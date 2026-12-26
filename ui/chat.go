@@ -166,23 +166,70 @@ type chatState struct {
 
 func never[T any](a, b T) bool { return false }
 
-// ChatPage sends the page's frame from the server and draws the chat in the
-// browser: a private page needs no HTML for search engines. (It needs Werks
-// 1.19: on 1.18 the nested live lists broke the page after a full load.)
+// ChatPage sends the page's frame and the Workspace header from the server and
+// draws the chat in the browser: a private page needs no HTML for search
+// engines. (It needs Werks 1.19: on 1.18 the nested live lists broke the page
+// after a full load.) The header holds the chat's name and controls, so there
+// is no second bar; they come with the chat.
 func ChatPage(ctx context.Context, rc *router.Context) h.Node {
-	ready := rx.New(false)
+	ready, chat := rx.New(false), rx.New[*chatState](nil)
+	open := func(t *rx.Track) bool { return chat.Get(t) != nil }
 	mode, theme := newMode(ctx)
 	m := pageMeta{Path: "/chat", Title: "Chat", Extra: []h.Item{head.Robots("noindex, nofollow")}}
-	return h.Div(shellStyle.Sheet(), h.BindAttr("data-theme", theme), chatFrame.Sheet(),
+	overlays, header := workspaceHeader(ctx, rc, wsHeaderOpts{
+		Active: func(t *rx.Track) string {
+			if rc.Query(t, "view") == "notebook" {
+				return "notebook"
+			}
+			return "chat"
+		},
+		Trail: func(ctx context.Context) h.Node {
+			return h.Div(chatTrail.Sheet(), h.Span(wsSep.Sheet(), h.Attr("aria-hidden", "true")), h.IfElse(open, func(ctx context.Context) h.Node { return chat.Peek().trail(ctx) }, func(context.Context) h.Node {
+				return h.Span(wsHere.Sheet(), h.T(panelTitleOf(rc.PeekQuery("view"))))
+			}))
+		},
+		Actions: func(ctx context.Context) h.Node {
+			return h.Div(h.If(open, func(ctx context.Context) h.Node { return chat.Peek().acts(ctx) }))
+		},
+		// Chat and Notebook are one page: going between them keeps the
+		// conversation.
+		Go: func(key string) bool {
+			c := chat.Peek()
+			switch {
+			case c == nil:
+				return false
+			case key == "notebook":
+				c.nav("view", "notebook", "s", "", "a", "", "v", "")
+			case key == "chat" && rc.PeekQuery("view") != "":
+				c.nav("view", "", "s", "")
+			default:
+				return false
+			}
+			return true
+		},
+		Mode: mode, Theme: theme, Palette: rx.New(false),
+	})
+	return h.Div(shellStyle.Sheet(), h.BindAttr("data-theme", theme), chatFrame.Sheet(), h.Data("ec", "chat-frame"),
 		h.Group(m.items(ctx)...),
 		h.Div(bootBar.Sheet(), h.Attr("data-ec", "boot"), h.Attr("aria-hidden", "true"), h.Div(bootFill.Sheet())),
+		h.A(skipLink.Sheet(), h.Href("#main"), h.T("Skip to the conversation")),
 		h.Div(ds.SrOnly, h.Attr("data-fw-a11y-live", "polite"), h.Attr("aria-live", "polite"), h.Attr("aria-atomic", "true")),
+		overlays,
+		header,
 		h.OnMount(func(context.Context, *h.ElRef) { ready.Set(true) }),
-		h.If(ready.Get, func(ctx context.Context) h.Node { return chatPage(ctx, rc, mode, theme) }),
+		h.Div(chatFill.Sheet(), h.If(ready.Get, func(ctx context.Context) h.Node { return chatPage(ctx, rc, mode, theme, chat) })),
 	)
 }
 
-func chatPage(ctx context.Context, rc *router.Context, mode *widgets.ModeToggle, theme rx.Getter[string]) h.Node {
+// panelTitleOf is what the header says until the chat is there.
+func panelTitleOf(view string) string {
+	if view != "" {
+		return panelTitle(view)
+	}
+	return "Chat"
+}
+
+func chatPage(ctx context.Context, rc *router.Context, mode *widgets.ModeToggle, theme rx.Getter[string], chat *rx.Signal[*chatState]) h.Node {
 	c := &chatState{
 		ctx: ctx, rc: rc, bell: rx.NewEqual([]ChatEvent{}, never), items: rx.NewEqual([]ChatItem{}, never), shelf: rx.NewEqual(ChatLibrary{}, never), query: rx.New(rc.PeekQuery("q")),
 		conv: "\x00", title: rx.New(""), turns: rx.NewEqual([]ChatTurn{}, never), live: rx.New(false), steps: rx.NewEqual([]ChatStep{}, never),
@@ -267,6 +314,7 @@ func chatPage(ctx context.Context, rc *router.Context, mode *widgets.ModeToggle,
 	look := func(attr, key string) h.Item {
 		return h.BindAttr(attr, func(t *rx.Track) string { return c.shelf.Get(t).Prefs.Look[key] })
 	}
+	rx.AfterCommit(ctx, func() { chat.Set(c) }) // the header's part of it
 	return h.Div(chatShell.Sheet(), h.Attr("data-ec", "chat"), flag("list", "hidden", "data-list"),
 		look("data-font", "font"), look("data-size", "size"), look("data-accent", "accent"),
 		h.On("dragover", func(e h.Event) { e.PreventDefault() }), h.On("drop", c.dropFiles),
@@ -301,7 +349,7 @@ func chatPage(ctx context.Context, rc *router.Context, mode *widgets.ModeToggle,
 			}
 			return ""
 		}),
-		h.A(skipLink.Sheet(), h.Href("#main"), h.T("Skip to the conversation")), micMold(),
+		micMold(),
 		h.Delegate("click", picSelector, c.openProse),
 		h.Delegate("click", `a[data-file]`, c.openPlace),
 		h.Delegate("click", blockSelector, c.blockDo),
@@ -317,7 +365,6 @@ func chatPage(ctx context.Context, rc *router.Context, mode *widgets.ModeToggle,
 		c.sidebar(ctx),
 		h.Div(chatVeil.Sheet(), h.Attr("data-ec", "veil"), h.Attr("aria-hidden", "true"), h.OnClick(func(h.Event) { c.drawer.Set(false) })),
 		h.Div(chatMain.Sheet(),
-			c.bar(ctx, mode),
 			h.Main(chatCol.Sheet(), h.ID("main"), h.TabIndex(-1),
 				h.Key(func(t *rx.Track) string { return rc.Query(t, "view") }, func(ctx context.Context, view string) h.Node {
 					if view != "" {
@@ -1289,12 +1336,11 @@ func (c *chatState) sidebar(ctx context.Context) h.Node {
 	}
 	return h.Nav(chatSide.Sheet(), h.Attr("data-ec", "chats"), h.Attr("aria-label", "Chats"),
 		h.Div(chatSideTop.Sheet(),
-			h.A(chatBrand.Sheet(), h.Href("/"), h.T("Earl Cameron")),
+			kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("New chat"), Leading: cue("plus"), Variant: kit.Secondary, Block: true, OnClick: func() { c.newChat() }}),
 			h.Span(chatOnlyNarrow.Sheet(), kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Close the list"), IconOnly: true, Leading: cue("close"), Variant: kit.Ghost, OnClick: func() { c.drawer.Set(false) }})),
-			h.Span(chatOnlyWide.Sheet(), kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Hide chats"), IconOnly: true, Leading: cue("arrow-left"), Variant: kit.Ghost,
-				OnClick: func() { c.hideList(true) }, Common: kit.Common{Attrs: []h.Item{h.Ref(c.hideBtn)}}})),
+			h.Span(chatOnlyWide.Sheet(), kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Hide chats"), IconOnly: true, Leading: cue("panel"), Variant: kit.Ghost,
+				OnClick: func() { c.hideList(true) }, Common: kit.Common{Attrs: []h.Item{h.Ref(c.hideBtn), h.Attr("title", "Hide chats")}}})),
 		),
-		kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("New chat"), Leading: cue("plus"), Variant: kit.Secondary, Block: true, OnClick: func() { c.newChat() }}),
 		h.Div(h.Attr("data-ec", "chat-find"), kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Search chats"), HideLabel: true, Name: "q", Kind: kit.KindSearch, Value: c.query, Placeholder: kit.Lit("Search chats"), Clearable: true,
 			Common: kit.Common{Attrs: []h.Item{h.Ref(c.findBox)}}, OnInput: func(string) { c.refresh() },
 			OnChange: func(s string) { c.tidy("q", s); c.refresh() }})),
@@ -1332,8 +1378,7 @@ func (c *chatState) sidebar(ctx context.Context) h.Node {
 				return ""
 			}
 			return "hidden"
-		})), place("Files", "files"), place("Memory", "memory"), place("Settings", "settings"),
-			h.Li(h.A(chatPlace.Sheet(), h.Attr("data-ec", "place"), hue(red), h.Href("/admin/posts"), h.T("Blog editor")))),
+		})), place("Files", "files"), place("Memory", "memory"), place("Settings", "settings")),
 	)
 }
 

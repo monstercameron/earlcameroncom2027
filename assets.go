@@ -14,6 +14,9 @@ var distEmbed embed.FS
 //go:embed all:dist-private
 var distPrivateEmbed embed.FS
 
+//go:embed all:dist-watch
+var distWatchEmbed embed.FS
+
 //go:embed public
 var publicEmbed embed.FS
 
@@ -29,6 +32,9 @@ func Dist() fs.FS { return sub(distEmbed, "dist") }
 
 // DistPrivate returns the editor and chat client (empty in a dev build).
 func DistPrivate() fs.FS { return sub(distPrivateEmbed, "dist-private") }
+
+// DistWatch returns the Screening Room client (empty in a dev build).
+func DistWatch() fs.FS { return sub(distWatchEmbed, "dist-watch") }
 
 // Public returns the fonts, images and licences served at the site root.
 func Public() fs.FS { return sub(publicEmbed, "public") }

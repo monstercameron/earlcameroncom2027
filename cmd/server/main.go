@@ -58,6 +58,7 @@ import (
 	"github.com/monstercameron/GoWebFrameWidgets/widgets"
 
 	assets "github.com/monstercameron/earlcameroncom2027"
+	"github.com/monstercameron/earlcameroncom2027/chat"
 	"github.com/monstercameron/earlcameroncom2027/pages"
 	"github.com/monstercameron/earlcameroncom2027/ui"
 )
@@ -170,17 +171,35 @@ func run(c config, logger *slog.Logger) error {
 	defer posts.Close()
 	chatCtx, stopChat := context.WithCancel(context.Background())
 	defer stopChat()
-	closeChat, err := openChat(chatCtx, c.dataDir, logger)
+	chatSvc, closeChat, err := openChat(chatCtx, c.dataDir, logger)
 	if err != nil {
 		return fmt.Errorf("chat: %w", err)
 	}
 	defer closeChat()
+	jobStore, err := openJobs(context.Background(), c.dataDir, chatSvc, logger)
+	if err != nil {
+		return fmt.Errorf("jobs: %w", err)
+	}
+	defer jobStore.Close()
+	var watchGlimmer *chat.Glimmer
+	if chatSvc != nil {
+		watchGlimmer = chatSvc.Model
+	}
+	watchStore, err := openWatch(chatCtx, c.dataDir, watchGlimmer, logger)
+	if err != nil {
+		return fmt.Errorf("watch: %w", err)
+	}
+	defer watchStore.Close()
 	opts := []app.HandlerOption{
 		app.WithAssets(assets.Dist()),
 		app.WithHealthChecks("/healthz", "/readyz"),
 		// Not ready while the database can't answer: the pages would load
 		// but the blog and the editor would fail.
-		app.WithReadinessChecks(app.ReadinessCheck{Name: "blog", Required: true, Check: posts.Ping}),
+		app.WithReadinessChecks(
+			app.ReadinessCheck{Name: "blog", Required: true, Check: posts.Ping},
+			app.ReadinessCheck{Name: "jobs", Required: true, Check: jobStore.Ping},
+			app.ReadinessCheck{Name: "watch", Required: true, Check: watchStore.Ping},
+		),
 	}
 	opts = append(append(opts, ws.HealthOptions()...), contentPolicy()...)
 
@@ -188,7 +207,8 @@ func run(c config, logger *slog.Logger) error {
 	// cap on concurrent renders; in front of it the pages prerendered at build
 	// time and the public files, both served from precompressed files; cache
 	// headers over all; a styled 500 if anything panics.
-	live := newShedder(c.maxInFlight, c.queueTimeout, logger).Wrap(requestMode(ui.AdminSession(ui.ChatFiles(apps(opts)))))
+	// JobsMCPMiddleware runs outside AdminSession so Bearer jobs:mcp clients do not redirect to /admin/login.
+	live := newShedder(c.maxInFlight, c.queueTimeout, logger).Wrap(requestMode(ui.JobsMCPMiddleware(ui.AdminSession(ui.WatchFiles(ui.JobsHTTPMiddleware(ui.ChatFiles(apps(opts))))))))
 	pre := assets.Prerendered()
 	manifest, prerendered, err := pages.Load(pre)
 	if err != nil {
@@ -367,8 +387,8 @@ func isLivePath(p string) bool {
 	case p == "/healthz", p == "/readyz", strings.HasPrefix(p, "/_fw/"):
 		return true
 	}
-	// The blog and the editor read the database on every request.
-	for _, prefix := range []string{"/blog", "/es/blog", "/admin", "/chat", "/share", "/canvas"} {
+	// The blog, workspace, and Screening Room are served live on every request.
+	for _, prefix := range []string{"/blog", "/es/blog", "/hub", "/admin", "/chat", "/jobs", "/watch", "/es/watch", "/share", "/canvas"} {
 		if p == prefix || strings.HasPrefix(p, prefix+"/") {
 			return true
 		}

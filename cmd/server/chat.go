@@ -31,20 +31,20 @@ func secret(name string, logger *slog.Logger) string {
 // RAG_URL and RAG_KEY (or RAG_KEY_FILE) are the store of documents it can
 // search. Without GLIMMER_URL the page says chat isn't set up and everything
 // else works as before.
-func openChat(ctx context.Context, dir string, logger *slog.Logger) (func(), error) {
+func openChat(ctx context.Context, dir string, logger *slog.Logger) (*chat.Chat, func(), error) {
 	base, key := strings.TrimSpace(os.Getenv("GLIMMER_URL")), secret("GLIMMER_KEY", logger)
 	if base == "" || key == "" {
 		logger.Info("chat off: GLIMMER_URL and GLIMMER_KEY_FILE aren't set")
-		return func() {}, nil
+		return nil, func() {}, nil
 	}
 	s, err := chat.Open(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	c, err := chat.New(ctx, s, chat.NewGlimmer(base, key, env("GLIMMER_MODEL", "muse-glimmer-1.5")), chat.NewWeb(secret("BRAVE_API_KEY", logger)), logger)
 	if err != nil {
 		s.Close()
-		return nil, err
+		return nil, nil, err
 	}
 	if base, key := strings.TrimSpace(os.Getenv("SPEECH_URL")), secret("SPEECH_KEY", logger); base != "" && key != "" {
 		c.UseSpeech(chat.NewSpeech(base, key, logger))
@@ -58,5 +58,5 @@ func openChat(ctx context.Context, dir string, logger *slog.Logger) (func(), err
 	ui.UseChat(c)
 	go c.RunTasks(ctx)
 	logger.Info("chat on", "model", c.Model.Model, "web_search", c.Web.BraveKey != "", "speech", c.Speech != nil, "library", c.Library != nil)
-	return func() { _ = s.Close() }, nil
+	return c, func() { _ = s.Close() }, nil
 }

@@ -87,8 +87,9 @@ var messages = map[string]map[string]string{
 
 		"foot.built":  "Built in Go with ",
 		"foot.and":    " and ",
-		"foot.login":  "Sign in",
-		"foot.editor": "Editor",
+		"foot.login":     "Sign in",
+		"foot.editor":    "Editor",
+		"foot.workspace": "Workspace",
 
 		"score.label":  "Commits from June to December 2026, one note per week, for the four projects below",
 		"score.head":   "The score, June to December 2026",
@@ -137,6 +138,7 @@ var messages = map[string]map[string]string{
 		"nf.home":  "Go to the home page",
 
 		"nav.blog":        "Blog",
+		"nav.workspace":   "Workspace",
 		"nav.editor":      "Editor",
 		"nav.chat":        "Chat",
 		"blog.role":       "Blog",
@@ -356,8 +358,9 @@ var messages = map[string]map[string]string{
 
 		"foot.built":  "Hecho en Go con ",
 		"foot.and":    " y ",
-		"foot.login":  "Iniciar sesión",
-		"foot.editor": "Editor",
+		"foot.login":     "Iniciar sesión",
+		"foot.editor":    "Editor",
+		"foot.workspace": "Espacio",
 
 		"score.label":  "Commits de junio a diciembre de 2026, una nota por semana, de los cuatro proyectos de abajo",
 		"score.head":   "La partitura, de junio a diciembre de 2026",
@@ -406,6 +409,7 @@ var messages = map[string]map[string]string{
 		"nf.home":  "Ir a la página de inicio",
 
 		"nav.blog":        "Blog",
+		"nav.workspace":   "Espacio",
 		"nav.editor":      "Editor",
 		"nav.chat":        "Chat",
 		"blog.role":       "Blog",

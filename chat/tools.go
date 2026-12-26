@@ -95,6 +95,7 @@ var ToolNames = []struct{ Name, Label, About string }{
 	{"memory", "Remember things", "Save facts about you for later chats"},
 	{"past_chats", "Look through past chats", "Find what you talked about before"},
 	{"notebook", "Keep your notebook", "Notes, journal, to-dos, plans, trips and people"},
+	{"jobs", "Search your job tracker", "Leads, pipeline stages, follow-ups, skill gaps and résumés"},
 	{"cards", "Show cards", "Questions to tap, quizzes, flashcards, recipes and translations"},
 	{"lookups", "Look things up", "Weather, places on a map, pictures, exchange rates and the time anywhere"},
 	{"calendar", "See your calendar", "Read your Google calendars"},
@@ -155,6 +156,7 @@ func (t *toolSet) defs() []ToolDef {
 	}
 	t.googleDefs(add)
 	t.bookDefs(add)
+	t.jobsDefs(add)
 	if on("library") && t.c.HasPapers(context.Background()) {
 		add("search_library", "Search the owner's own documents by meaning and by words. Use it when an answer may be in what they have kept: notes, papers, manuals, code. It returns passages as numbered sources.",
 			`{"type":"object","properties":{"query":{"type":"string","description":"a question or a few words"}},"required":["query"]}`)
@@ -407,6 +409,8 @@ func label(name string, a map[string]any) string {
 		return "Wrote in your notebook"
 	case "delete_from_notebook":
 		return "Deleted from your notebook"
+	case "jobs_summary", "jobs_search", "jobs_get", "jobs_followups", "jobs_profile_gaps", "jobs_compare_resume", "jobs_update":
+		return jobsToolLabel(name, s)
 	case "search_mail":
 		return "Searched your mail for “" + s("query") + "”"
 	case "read_mail":
@@ -616,6 +620,9 @@ func (t *toolSet) do(ctx context.Context, call *Call, args map[string]any) error
 	str := func(k string) string { v, _ := args[k].(string); return v }
 	c := t.c
 	if mine, err := t.notebook(ctx, call, args); mine {
+		return err
+	}
+	if mine, err := t.jobsCall(ctx, call, args); mine {
 		return err
 	}
 	switch call.Name {

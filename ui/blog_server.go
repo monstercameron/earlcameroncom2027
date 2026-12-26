@@ -93,8 +93,8 @@ func AdminSession(next http.Handler) http.Handler {
 			sess.lost = err != nil
 		}
 		r = r.WithContext(context.WithValue(r.Context(), adminKey{}, sess))
-		// The chat page is private in the same way.
-		if p := r.URL.Path; p == "/admin" || strings.HasPrefix(p, "/admin/") || p == "/chat" || strings.HasPrefix(p, "/chat/") {
+		// Owner-gated workspace paths share the single ec_admin session.
+		if p := r.URL.Path; PrivatePath(p) {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 			w.Header().Set("Referrer-Policy", "no-referrer")
@@ -107,8 +107,11 @@ func AdminSession(next http.Handler) http.Handler {
 			case !sess.ok && !open:
 				http.Redirect(w, r, "/admin/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
 				return
-			case sess.ok && (p == "/admin" || p == "/admin/login"):
+			case sess.ok && p == "/admin":
 				http.Redirect(w, r, "/admin/posts", http.StatusSeeOther)
+				return
+			case sess.ok && p == "/admin/login":
+				http.Redirect(w, r, safeNext(r.URL.Query().Get("next")), http.StatusSeeOther)
 				return
 			}
 			w = lockPrivateHeaders{ResponseWriter: w}
@@ -177,6 +180,12 @@ func ownerCookieFor(r *http.Request, age int) *http.Cookie {
 func sessionOf(ctx context.Context) adminSession {
 	s, _ := ctx.Value(adminKey{}).(adminSession)
 	return s
+}
+
+// IsOwner reports whether the request context carries a verified owner session
+// (ec_admin cookie). Future jobs and watch handlers reuse this check directly.
+func IsOwner(ctx context.Context) bool {
+	return sessionOf(ctx).ok
 }
 
 var errSignedOut = rpc.Error(http.StatusUnauthorized, "signed_out", "Your session has ended. Sign in again.")

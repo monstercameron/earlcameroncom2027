@@ -3,6 +3,8 @@
 !/dist/.keep
 /dist-private/*
 !/dist-private/.keep
+/dist-watch/*
+!/dist-watch/.keep
 /prerendered/*
 !/prerendered/.keep
 /bin/

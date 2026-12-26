@@ -104,6 +104,16 @@ var migrations = []string{
 		created_at INTEGER NOT NULL
 	);`,
 	`CREATE TABLE sign_ins (at INTEGER NOT NULL, ok INTEGER NOT NULL, agent TEXT NOT NULL);`,
+	`CREATE TABLE api_tokens (
+		id           INTEGER PRIMARY KEY AUTOINCREMENT,
+		name         TEXT NOT NULL,
+		prefix       TEXT NOT NULL,
+		token_hash   BLOB NOT NULL UNIQUE,
+		scopes       TEXT NOT NULL,
+		created_at   INTEGER NOT NULL,
+		last_used_at INTEGER NOT NULL DEFAULT 0,
+		expires_at   INTEGER NOT NULL DEFAULT 0
+	);`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

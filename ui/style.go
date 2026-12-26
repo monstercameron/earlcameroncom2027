@@ -13,13 +13,24 @@ import (
 // movement headings. Every value is a design token or a ratio of one.
 // Each is a class, built once on first use.
 func sheet(decls string, narrow ...string) *ds.Lazy {
-	return &ds.Lazy{Build: func() css.Sheet {
+	return lazySheet(func() css.Sheet {
 		rules := []css.Rule{css.Decls(decls)}
 		if len(narrow) > 0 {
 			rules = append(rules, css.Media(ds.BelowMD, css.Decls(narrow[0])))
 		}
 		return css.Style(rules...)
-	}}
+	})
+}
+
+// lazySheets are all of them, so that a test can build each one: css.Decls
+// panics on a property it doesn't know, and on the page that happens only when
+// the style is first needed.
+var lazySheets []*ds.Lazy
+
+func lazySheet(build func() css.Sheet) *ds.Lazy {
+	l := &ds.Lazy{Build: build}
+	lazySheets = append(lazySheets, l)
+	return l
 }
 
 // yellow is the signature's third primary, the same in both themes. Widgets'
@@ -33,7 +44,10 @@ var pageReset = css.Global(css.LayerReset, "body", css.Decls("margin: 0"))
 // paints) is the theme's background too, never the browser's white.
 var (
 	// Not in the reset layer: Widgets sets a :root background there too.
-	rootDark  = css.Global(css.LayerBaseState, ":root", css.Decls("background: "+bgDark+"; color-scheme: dark"))
+	// overflow-x: clip stops Chromium view-transitions from allowing a transient
+	// 15px sideways swipe while a vertical scrollbar is shown, without breaking
+	// position: sticky.
+	rootDark  = css.Global(css.LayerBaseState, ":root", css.Decls("background: "+bgDark+"; color-scheme: dark; overflow-x: clip"))
 	rootLight = css.Global(css.LayerBaseState, `:root:has([data-theme="light"])`, css.Decls("background: "+bgLight+"; color-scheme: light"))
 )
 

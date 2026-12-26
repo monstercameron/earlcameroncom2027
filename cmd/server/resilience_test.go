@@ -95,8 +95,14 @@ func TestShedderQueuesThenRejects(t *testing.T) {
 		rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("over the cap: %d %v", rec.Code, rec.Header())
 	}
-	// Probes and assets never wait.
-	for _, p := range []string{"/readyz", "/healthz", "/_fw/assets/app.wasm"} {
+	// Probes, assets, and long-lived Watch streams/media/uploads never wait on render slots.
+	for _, p := range []string{
+		"/readyz", "/healthz", "/_fw/assets/app.wasm",
+		"/watch/api/open", "/watch/api/upload",
+		"/watch/api/rooms/movie-night/events",
+		"/watch/api/rooms/movie-night/media/abc/file",
+		"/watch/api/rooms/movie-night/library/upload",
+	} {
 		done := make(chan struct{})
 		go func() {
 			s.Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", p, nil))

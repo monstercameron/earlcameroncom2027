@@ -61,10 +61,13 @@ func fontFace(family, file, weight, style string) css.GlobalRule {
 
 // globalCSS is the reset, the tokens and the font faces. It is the only
 // stylesheet the site has.
-func globalCSS(private bool) []css.GlobalRule {
+func globalCSS(private, includeWatch bool) []css.GlobalRule {
 	extra := []css.GlobalRule{}
 	if private {
-		extra = slices.Concat(chatGlobals, cutGlobals, seekGlobals, mapGlobals, hueRules)
+		extra = slices.Concat(chatGlobals, cutGlobals, seekGlobals, mapGlobals, hueRules, workspaceGlobals, jobsGlobals)
+	}
+	if includeWatch {
+		extra = append(append(extra, wsTokens...), watchGlobals...)
 	}
 	return append(append([]css.GlobalRule{
 		pageReset, rootDark, rootLight, partLight, partDark, brandWeight, brandNarrow, brandSmall, barSmall, brandTight, navTight, navTightest, navOwnerSnug, navOwner, navLine, navHover, navCurrent, shotBadgeHover, shotBadgeLift, scoreRowHover, scoreRowCount, revealHide, revealHead, revealBody, revealLine, revealRise, revealFade, liftReady, liftHover, newTabFirst, servicesBtn, servicesCue, cvRule, cvDates, darkShots,

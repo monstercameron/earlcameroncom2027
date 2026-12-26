@@ -197,8 +197,16 @@ func contentPolicy() []app.HandlerOption {
 		Media: []string{"'self'", "https:"},
 		Img:   []string{"'self'", "https:", "data:"},
 	}
+	watchCSP := app.CSPSources{
+		Script: []string{"'self'", "https://www.youtube.com", "https://s.ytimg.com"},
+		Frame:  []string{"https://www.youtube.com", "https://www.youtube-nocookie.com"},
+		Media:  []string{"'self'", "blob:", "https:"},
+		Img:    []string{"'self'", "https:", "data:", "blob:"},
+		Worker: []string{"'self'", "blob:"},
+	}
 	return []app.HandlerOption{
 		app.CSPForPath("/blog", media), app.CSPForPath("/es/blog", media), app.CSPForPath("/admin", media),
+		app.CSPForPath("/watch", watchCSP), app.CSPForPath("/es/watch", watchCSP),
 		app.CSPForPath("/chat", app.CSPSources{Media: []string{"'self'", "blob:"}}),
 	}
 }

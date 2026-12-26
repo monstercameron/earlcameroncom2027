@@ -12,29 +12,43 @@ import (
 	"github.com/monstercameron/earlcameroncom2027/ui"
 )
 
-// apps sends the editor and the chat their own client bundle, so visitors
-// never download it. A development build has one bundle for everything.
+// apps sends each area its own client bundle: public visitors download only
+// cmd/client, the owner workspace uses cmd/private, and the Screening Room
+// uses cmd/watch. A development build has one bundle for everything.
 func apps(opts []app.HandlerOption) http.Handler {
 	private := assets.DistPrivate()
-	if m, _ := fs.Glob(private, "*.wasm"); len(m) == 0 {
+	watch := assets.DistWatch()
+	pm, _ := fs.Glob(private, "*.wasm")
+	wm, _ := fs.Glob(watch, "*.wasm")
+	if len(pm) == 0 || len(wm) == 0 {
 		return ui.NewApp().Handler(opts...)
 	}
 	pub := ui.NewPublicApp().Handler(opts...)
 	// The private pages go uncompressed: they show text from the address
 	// (?q=, ?next=) beside the owner's own, which is what BREACH needs.
 	own := ui.NewPrivateApp().Handler(append(append([]app.HandlerOption{}, opts...), app.WithAssets(private), app.WithoutCompression())...)
+	wt := ui.NewWatchApp().Handler(append(append([]app.HandlerOption{}, opts...), app.WithAssets(watch))...)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		if name, ok := strings.CutPrefix(p, "/_fw/assets/"); ok {
 			// Names carry a content hash, so a file is in one bundle or the
-			// same in both.
-			if _, err := fs.Stat(private, path.Clean(name)); err == nil {
+			// same across bundles.
+			clean := path.Clean(name)
+			if _, err := fs.Stat(private, clean); err == nil {
 				own.ServeHTTP(w, r)
+				return
+			}
+			if _, err := fs.Stat(watch, clean); err == nil {
+				wt.ServeHTTP(w, r)
 				return
 			}
 		}
 		if ui.PrivatePath(p) {
 			own.ServeHTTP(w, r)
+			return
+		}
+		if ui.WatchPath(p) {
+			wt.ServeHTTP(w, r)
 			return
 		}
 		pub.ServeHTTP(w, r)

@@ -171,7 +171,7 @@ var blogGlobals = []css.GlobalRule{
 const adminSplashBar = "linear-gradient(90deg, var(--fw-emerald) 0 25%, var(--ec-cobalt) 25% 50%, var(--fw-amber) 50% 75%, var(--ec-red) 75% 100%) no-repeat left top / 100% var(--fw-border-width-accent)"
 
 func typedSheet(rules ...css.Rule) *ds.Lazy {
-	return &ds.Lazy{Build: func() css.Sheet { return css.Style(rules...) }}
+	return lazySheet(func() css.Sheet { return css.Style(rules...) })
 }
 
 // The editor.

@@ -11,11 +11,12 @@ import (
 // carry over; the four notes of the signature play while the model thinks.
 var (
 	chatFrame      = sheet("block-size: 100dvh; overflow: hidden")
-	chatShell      = sheet("display: grid; grid-template-columns: 17.5rem minmax(0, 1fr); block-size: 100dvh; min-block-size: 0; overflow: hidden", "grid-template-columns: minmax(0, 1fr)")
-	chatSide       = sheet("display: grid; grid-template-rows: auto auto auto minmax(0, 1fr) auto; gap: var(--fw-space-sm); min-block-size: 0; padding: var(--fw-space-sm) var(--fw-space-sm) var(--fw-space-md); background: var(--fw-surface); border-inline-end: var(--fw-border-width) solid var(--fw-border)", "position: fixed; inset-block: 0; inset-inline-start: 0; z-index: 30; inline-size: min(19rem, 86vw); visibility: hidden; transform: translateX(-100%)")
+	chatFill       = sheet("flex: 1 1 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); min-block-size: 0; overflow: hidden")
+	chatTrail      = sheet("display: flex; align-items: center; gap: var(--fw-space-xs); min-inline-size: 0")
+	chatShell      = sheet("display: grid; grid-template-columns: 17.5rem minmax(0, 1fr); block-size: 100%; min-block-size: 0; overflow: hidden", "grid-template-columns: minmax(0, 1fr)")
+	chatSide       = sheet("display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; gap: var(--fw-space-sm); min-block-size: 0; padding: var(--fw-space-sm) var(--fw-space-sm) var(--fw-space-md); background: var(--fw-surface); border-inline-end: var(--fw-border-width) solid var(--fw-border)", "position: fixed; inset-block: var(--ws-bar) 0; inset-inline-start: 0; z-index: 30; inline-size: min(19rem, 86vw); visibility: hidden; transform: translateX(-100%)")
 	chatVeil       = sheet("display: none", "position: fixed; inset: 0; z-index: 20; background: rgb(0 0 0 / 0.5); display: none")
-	chatSideTop    = sheet("display: flex; align-items: center; justify-content: space-between; min-block-size: 2.75rem; padding-inline: var(--fw-space-xs)")
-	chatBrand      = sheet("font-family: var(--fw-font-display); font-size: 1.5rem; color: var(--fw-fg); text-decoration: none")
+	chatSideTop    = sheet("display: flex; align-items: center; gap: var(--fw-space-xs)")
 	chatList       = sheet("min-block-size: 0; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-width: thin; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 0.1rem")
 	chatDay        = sheet("margin: var(--fw-space-md) 0 var(--fw-space-2xs, 0.25rem); padding-inline: var(--fw-space-sm); font-size: var(--fw-text-sm); font-weight: 400; font-style: italic; color: var(--fw-fg-soft)")
 	chatNaming     = sheet("display: flex; align-items: center; gap: 0.6rem; margin: 0; padding: 0.35rem 0.6rem; min-block-size: 2.25rem; font-style: italic; color: var(--fw-fg-soft)")
@@ -33,10 +34,8 @@ var (
 	chatDot        = sheet("display: inline-block; inline-size: 0.5rem; block-size: 0.5rem; margin-inline-start: 0.5rem; border-radius: 50%; background: var(--part, var(--fw-emerald))")
 	chatSideEnd    = sheet("padding: var(--fw-space-xs) var(--fw-space-sm) 0; border-block-start: var(--fw-border-width) solid var(--fw-border); font-size: var(--fw-text-sm)")
 
-	chatMain       = sheet("display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); min-inline-size: 0; min-block-size: 0")
+	chatMain       = sheet("display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); min-inline-size: 0; min-block-size: 0")
 	chatCol        = sheet("display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; min-inline-size: 0; min-block-size: 0; outline: none")
-	chatBar        = sheet("display: flex; align-items: center; gap: var(--fw-space-sm); min-block-size: 3.5rem; padding-inline: var(--fw-space-md)", "min-block-size: 3.25rem; padding-inline: var(--fw-space-sm)")
-	chatTitle      = sheet("flex: 0 1 auto; min-inline-size: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fw-text-base); font-weight: 500; color: var(--fw-fg-soft)")
 	chatOnlyNarrow = sheet("display: none", "display: contents")
 	chatOnlyWide   = sheet("display: contents", "display: none")
 	chatScroll     = sheet("min-block-size: 0; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-gutter: stable both-edges; outline: none")
@@ -102,7 +101,7 @@ var (
 	chatFact     = sheet("display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--fw-space-sm); padding-block: 0.35rem; overflow-wrap: anywhere")
 	chatKeys     = sheet("margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0.3rem var(--fw-space-lg)")
 
-	chatSheet    = sheet("min-inline-size: 0; min-block-size: 0; display: grid", "position: fixed; inset: 0; z-index: 25; background: var(--fw-bg); visibility: hidden; transform: translateX(100%)")
+	chatSheet    = sheet("min-inline-size: 0; min-block-size: 0; display: grid", "position: fixed; inset: var(--ws-bar) 0 0; z-index: 25; background: var(--fw-bg); visibility: hidden; transform: translateX(100%)")
 	chatDocBox   = sheet("min-inline-size: 0; min-block-size: 0; display: grid; border-inline-start: var(--fw-border-width) solid var(--fw-border); background: var(--fw-surface)")
 	chatDocCol   = sheet("display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); gap: var(--fw-space-xs); min-inline-size: 0; min-block-size: 0; block-size: 100%; padding: var(--fw-space-sm) var(--fw-space-md) 0")
 	chatDocTop   = sheet("display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center")
@@ -251,8 +250,8 @@ var chatGlobals = []css.GlobalRule{
 	css.GlobalMedia(css.LayerBaseState, "(min-width: 48rem) and (width < 75rem)", `[data-doc="open"] > [data-ec="chats"]`, css.Decls("visibility: hidden; overflow: hidden; padding-inline: 0; border: 0")),
 	css.Global(css.LayerBaseState, `[data-ec="chats"] li a[aria-current]`, css.Decls("background: var(--fw-surface-alt); font-weight: 600")),
 	css.Global(css.LayerBaseState, `[data-ec="chats"] li a:hover`, css.Decls("background: var(--fw-surface-alt)")),
-	css.GlobalMedia(css.LayerBaseState, "print", `[data-ec="chats"], [data-ec="dock"], [data-ec="acts"], [data-ec="doc"], [data-ec="chat"] header`, css.Decls("display: none")),
-	css.GlobalMedia(css.LayerBaseState, "print", `[data-ec="chat"], [data-ec="chat"] main, [data-ec="chat"] main > div, [data-ec="chat"] main > div > div`, css.Decls("display: block; block-size: auto; overflow: visible")),
+	css.GlobalMedia(css.LayerBaseState, "print", `[data-ec="chats"], [data-ec="dock"], [data-ec="acts"], [data-ec="doc"]`, css.Decls("display: none")),
+	css.GlobalMedia(css.LayerBaseState, "print", `[data-ec="chat-frame"], [data-ec="chat"], [data-ec="chat"] main, [data-ec="chat"] main > div, [data-ec="chat"] main > div > div`, css.Decls("display: block; block-size: auto; overflow: visible")),
 	// The list slides in over the conversation on phones.
 	css.GlobalMedia(css.LayerBaseState, ds.BelowMD, `[data-drawer="open"] > [data-ec="chats"]`, css.Decls("visibility: visible; transform: none")),
 	css.GlobalMedia(css.LayerBaseState, ds.BelowMD, `[data-drawer="open"] > [data-ec="veil"]`, css.Decls("display: block")),
@@ -261,7 +260,7 @@ var chatGlobals = []css.GlobalRule{
 	css.GlobalMedia(css.LayerBaseState, wideScreen, `[data-ec="chat"][data-list="hidden"]`, css.Decls("--ec-doc: calc(100vw * 0.545)")),
 	css.GlobalMedia(css.LayerBaseState, wideScreen, `[data-ec="chat"][data-list="hidden"][data-doc="open"]`, css.Decls("grid-template-columns: 0px minmax(0, 1fr) var(--ec-doc)")),
 	css.GlobalMedia(css.LayerBaseState, wideScreen, `[data-list="hidden"] > [data-ec="chats"]`, css.Decls("visibility: hidden; overflow: hidden; padding-inline: 0; border: 0")),
-	css.GlobalMedia(css.LayerBaseState, wideScreen, `[data-ec="chat"]:not([data-list="hidden"]) [data-ec="show-list"]`, css.Decls("display: none")),
+	css.GlobalMedia(css.LayerBaseState, wideScreen, `[data-ec="show-list"]:not([data-list="hidden"])`, css.Decls("display: none")),
 	css.GlobalMedia(css.LayerBaseState, wideScreen, `[data-list="hidden"] [data-ec="thread"]`, css.Decls("max-inline-size: 54rem")),
 	css.GlobalMedia(css.LayerBaseState, wideScreen, `[data-list="hidden"] [data-ec="dock"]`, css.Decls("max-inline-size: 56rem")),
 	css.GlobalMedia(css.LayerBaseState, motionOK, `[data-ec="chat"]`, css.Decls("transition: grid-template-columns var(--fw-duration-long) var(--fw-ease-in-out)")),
@@ -293,10 +292,10 @@ var chatGlobals = []css.GlobalRule{
 
 	css.Global(css.LayerBaseState, `[data-ec="think"] > summary, [data-ec="wait"]`, css.Decls("display: inline-flex; align-items: center; gap: 0.6rem; min-block-size: 1.75rem; cursor: pointer; font-style: italic")),
 	css.Global(css.LayerBaseState, `[data-ec="think"] > summary:hover`, css.Decls("color: var(--fw-fg)")),
-	css.Global(css.LayerBaseState, `:is([data-ec="composer"], [data-ec="dock"], [data-ec="live"], [data-ec="thread"], [data-ec="title-box"], [data-ec="chat-bar-acts"]) > div:empty, [data-ec="chat"] header > div:empty`, css.Decls("display: none")),
-	// Top-bar right action cluster: uniform height/alignment matching the theme toggle,
+	css.Global(css.LayerBaseState, `:is([data-ec="composer"], [data-ec="dock"], [data-ec="live"], [data-ec="thread"], [data-ec="title-box"], [data-ec="chat-bar-acts"]) > div:empty`, css.Decls("display: none")),
+	// The chat's controls in the Workspace header: uniform height/alignment matching the theme toggle,
 	// with concert-palette glyph accents and soft hover tints.
-	css.Global(css.LayerBaseState, `[data-ec="chat-bar-acts"] button[data-size="sm"]`, css.Gap(css.Length("var(--fw-space-xs)")), css.PaddingX(css.Length("var(--fw-space-sm)")), css.Radius(css.Length("var(--fw-radius-sm)")), css.Decls("min-block-size: calc(var(--fw-control-icon-sm) + 0.125rem); white-space: nowrap; box-shadow: none; --act: var(--ec-cobalt)"), css.Transition("background-color var(--fw-duration-fast) var(--fw-ease-out), border-color var(--fw-duration-fast) var(--fw-ease-out), color var(--fw-duration-fast) var(--fw-ease-out)")),
+	css.Global(css.LayerBaseState, `[data-ec="chat-bar-acts"] button[data-size="sm"]`, css.Gap(css.Length("var(--fw-space-xs)")), css.PaddingX(css.Length("var(--fw-space-sm)")), css.Radius(css.Length("var(--fw-radius-sm)")), css.Decls("white-space: nowrap; box-shadow: none; --act: var(--ec-cobalt)"), css.Transition("background-color var(--fw-duration-fast) var(--fw-ease-out), border-color var(--fw-duration-fast) var(--fw-ease-out), color var(--fw-duration-fast) var(--fw-ease-out)")),
 	css.Global(css.LayerBaseState, `[data-ec="chat-bar-acts"] button[data-size="sm"] svg[data-glyph][data-inline]`, css.Color("var(--act)"), css.Decls("inline-size: 1em; block-size: 1em")),
 	css.Global(css.LayerBaseState, `[data-ec="chat-bar-acts"] button[data-ec="act-keep"]`, css.CustomProp("--act", "var(--fw-emerald)")),
 	css.Global(css.LayerBaseState, `[data-ec="chat-bar-acts"] button[data-ec="act-temp"]`, css.CustomProp("--act", "var(--fw-amber)")),

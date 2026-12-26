@@ -101,9 +101,9 @@ func ownerRef() (*rx.Signal[bool], h.Item) {
 	})
 }
 
-// siteNav is the menu. Where the owner is signed in it also has links to
-// the blog editor and private chat; everyone else's page has no trace of them.
-// The pages are rendered ahead of time, so the links are added once the page
+// siteNav is the menu. Where the owner is signed in it also has a single link
+// to the owner Workspace (/hub); everyone else's page has no trace of it.
+// The pages are rendered ahead of time, so the link is added once the page
 // is live.
 func siteNav(ctx context.Context, mode *widgets.ModeToggle, path string) h.Node {
 	owner, onOwner := ownerRef()
@@ -149,8 +149,7 @@ func navBar(ctx context.Context, mode *widgets.ModeToggle, path string, owner bo
 func ownerLinks(ctx context.Context, owner bool, links []widgets.NavLink) []widgets.NavLink {
 	if owner {
 		links = append(links,
-			widgets.NavLink{ID: "nav-editor", Label: msg(ctx, "nav.editor"), Href: "/admin/posts", Current: onAdmin(ctx)},
-			widgets.NavLink{ID: "nav-chat", Label: msg(ctx, "nav.chat"), Href: "/chat"},
+			widgets.NavLink{ID: "nav-workspace", Label: msg(ctx, "nav.workspace"), Href: "/hub", Current: onHub(ctx)},
 		)
 	}
 	return links
@@ -482,7 +481,7 @@ func engagements(ctx context.Context) h.Node {
 func siteFooter(ctx context.Context, path string) h.Node {
 	owner, onOwner := ownerRef()
 	adminLink := h.WithContext(ctx, h.IfElse(owner.Get, func(ctx context.Context) h.Node {
-		return router.Link("/admin/posts", footerLink.Sheet(), h.T(t(ctx, "foot.editor")))
+		return router.Link("/hub", footerLink.Sheet(), h.T(t(ctx, "foot.workspace")))
 	}, func(ctx context.Context) h.Node {
 		return router.Link("/admin/login", footerLink.Sheet(), h.T(t(ctx, "foot.login")))
 	}))

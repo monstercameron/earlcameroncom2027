@@ -65,7 +65,7 @@ COPY . .
 # Werks and Widgets development checks from the server as fw does for the
 # client.
 RUN --mount=type=cache,target=/root/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    fw build --profile release && fw --config fw.private.json build --profile release \
+    fw build --profile release && fw --config fw.private.json build --profile release && fw --config fw.watch.json build --profile release \
  && go run -tags=production ./cmd/prebuild \
  && test -s prerendered/pages.json && test -s prerendered/index.html.br \
  && ls -l dist \

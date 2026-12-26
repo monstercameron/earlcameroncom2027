@@ -54,14 +54,14 @@ func onBlog(ctx context.Context) rx.Getter[bool] {
 	}
 }
 
-// onAdmin marks Editor as current on every admin page.
-func onAdmin(ctx context.Context) rx.Getter[bool] {
+// onHub marks Workspace as current on every signed-in workspace page.
+func onHub(ctx context.Context) rx.Getter[bool] {
 	rc := router.From(ctx)
 	return func(t *rx.Track) bool {
 		if rc == nil {
 			return false
 		}
 		_, p := splitLang(rc.Path(t))
-		return p == "/admin" || strings.HasPrefix(p, "/admin/")
+		return PrivatePath(p)
 	}
 }

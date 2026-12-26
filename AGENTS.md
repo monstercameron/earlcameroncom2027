@@ -25,7 +25,7 @@ The audience is recruiters (a 30-second skim on a phone), hiring managers and en
 | Path | What |
 |---|---|
 | `ui/` | The app: routes (`app.go`), pages (`home.go`, `encores.go`, `notfound.go`), the score chart (`score.go`), styles (`style.go`), theme tokens (`theme.go`), copy in both languages (`messages.go`), colour mode (`mode*.go`), images (`images.go`) |
-| `glyph/` | 47 SVG glyphs with animations (headed for Widgets as `widgets/glyph`) |
+| `glyph/` | 57 SVG glyphs with animations (headed for Widgets as `widgets/glyph`) |
 | `chat/`, `ui/chat*.go` | The private chat page (server side, and its page, API and styles) |
 | `cards/` | What the chat's cards and the notebook hold, shared by server and client |
 | `textdiff/` | Comparing two texts, shared by server and client |

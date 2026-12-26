@@ -3,7 +3,6 @@ package ui
 import (
 	"context"
 	"net/url"
-	"strings"
 
 	"github.com/monstercameron/GoWebFrameWerks/h"
 	"github.com/monstercameron/GoWebFrameWerks/head"
@@ -45,11 +44,11 @@ func ErrorPage(ctx context.Context, rc *router.Context, err error) h.Node {
 	}
 	l, rest := splitLang(p)
 	ctx = withLang(ctx, l)
-	signedOut := statusOf(err) == 401 && strings.HasPrefix(rest, "/admin")
+	signedOut := statusOf(err) == 401 && PrivatePath(rest)
 	m := pageMeta{Path: "/", Title: t(ctx, "err.title"), Desc: t(ctx, "err.body")}
 	role := t(ctx, "err.role")
 	if signedOut {
-		role = "Editor"
+		role = "Workspace"
 		m.Title = "Signed out, Earl Cameron"
 		m.Desc = messageOf(err)
 	}

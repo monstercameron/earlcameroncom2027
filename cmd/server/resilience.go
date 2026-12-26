@@ -52,7 +52,20 @@ func newShedder(max int, wait time.Duration, logger *slog.Logger) *app.Concurren
 }
 
 func exemptFromShedding(path string) bool {
-	return path == "/healthz" || path == "/readyz" || strings.HasPrefix(path, "/_fw/")
+	if path == "/healthz" || path == "/readyz" || strings.HasPrefix(path, "/_fw/") {
+		return true
+	}
+	// Watch SSE streams, range media chunks, and streaming uploads are long-lived
+	// I/O (not SSR renders) and have their own room/quota/auth guards.
+	if path == "/watch/api/open" || path == "/watch/api/upload" {
+		return true
+	}
+	if strings.HasPrefix(path, "/watch/api/rooms/") {
+		return strings.HasSuffix(path, "/events") ||
+			strings.Contains(path, "/media/") ||
+			strings.HasSuffix(path, "/library/upload")
+	}
+	return false
 }
 
 // --- panics ----------------------------------------------------------------

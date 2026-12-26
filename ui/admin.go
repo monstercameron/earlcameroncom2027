@@ -54,12 +54,18 @@ func problem(msg *rx.Signal[string]) h.Node {
 	}))
 }
 
-// safeNext is where to go after signing in: an editor page, never elsewhere.
+// safeNext is where to go after signing in: an owner page, never elsewhere.
 func safeNext(next string) string {
-	if (strings.HasPrefix(next, "/admin/") || next == "/chat" || strings.HasPrefix(next, "/chat/") || strings.HasPrefix(next, "/canvas/")) && !strings.HasPrefix(next, "/admin/login") && !strings.ContainsAny(next, "\\\r\n\x00") && !strings.HasPrefix(next, "//") {
+	if next == "" || strings.ContainsAny(next, "\\\r\n\x00") || strings.HasPrefix(next, "//") {
+		return "/hub"
+	}
+	pathOnly, _, _ := strings.Cut(next, "?")
+	pathOnly, _, _ = strings.Cut(pathOnly, "#")
+	if (PrivatePath(pathOnly) || strings.HasPrefix(pathOnly, "/canvas/")) &&
+		!strings.HasPrefix(pathOnly, "/admin/login") {
 		return next
 	}
-	return "/admin/posts"
+	return "/hub"
 }
 
 // AdminLoginPage asks for the password and the authenticator's code.
@@ -154,7 +160,7 @@ func AdminSetupPage(ctx context.Context, rc *router.Context, data rx.Read[setupD
 				return
 			}
 			rememberOwner()
-			rc.Navigate("/admin/posts", router.WithReplace())
+			rc.Navigate("/hub", router.WithReplace())
 		})
 	}
 	fieldErr := func(name string) (rx.Getter[bool], kit.Text) {
@@ -214,24 +220,6 @@ func postState(p AdminPost) string {
 		return "Scheduled"
 	}
 	return "Published"
-}
-
-// signOut ends the session and goes to the sign-in page.
-func signOut(ctx context.Context) slot {
-	return func(ctx context.Context) h.Node {
-		rc := router.From(ctx)
-		return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Sign out"), Leading: cue("logout"), Variant: kit.Ghost, Common: kit.Common{Size: kit.SizeMd, Attrs: []h.Item{h.Data("ec", "act-signout")}}, OnClick: func() {
-			app.Go(ctx, func(ctx context.Context) {
-				_, _ = AdminSignOut.Call(ctx, struct{}{})
-				forgetOwner()
-				forgetLocal(draftKey)
-				forgetLocal(notesKey)
-				if rc != nil {
-					rc.Navigate("/admin/login", router.WithReplace())
-				}
-			})
-		}})
-	}
 }
 
 // postSortTime returns the RFC 3339 timestamp shown and sorted in the table.
@@ -435,7 +423,9 @@ func filterAdminPosts(posts []AdminPost, q, status string) []AdminPost {
 func AdminPostsPage(ctx context.Context, rc *router.Context, data rx.Read[[]AdminPost]) h.Node {
 	posts := data.Peek()
 	initState := parseAdminPostsQuery(rc)
-	return adminPage(ctx, "Posts", func(ctx context.Context) h.Node {
+	return workspaceShell(ctx, wsPage{Key: "editor", Title: "Posts", Actions: func(ctx context.Context) h.Node {
+		return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("New post"), Href: "/admin/posts/new", Leading: cue("plus"), Common: kit.Common{Size: kit.SizeSm, Attrs: []h.Item{cta.Sheet()}}})
+	}}, func(ctx context.Context) h.Node {
 		var body h.Node
 		if len(posts) == 0 {
 			body = widgets.EmptyState(ctx, widgets.EmptyOpts{
@@ -776,15 +766,11 @@ func AdminPostsPage(ctx context.Context, rc *router.Context, data rx.Read[[]Admi
 		}
 		return h.Section(adminWide.Sheet(), h.Data("ec", "admin-posts"), h.Attr("aria-labelledby", "posts-title"),
 			h.Header(adminTop.Sheet(),
-				h.Div(h.P(heroRole.Sheet(), signature(ctx), h.Span(h.T("Editor"))), h.H1(adminTitle.Sheet(), h.ID("posts-title"), h.T("Posts"))),
+				h.H1(adminTitle.Sheet(), h.ID("posts-title"), h.T("Posts")),
 				row(ctx,
-					func(ctx context.Context) h.Node {
-						return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("New post"), Href: "/admin/posts/new", Leading: cue("plus"), Common: kit.Common{Size: kit.SizeMd, Attrs: []h.Item{cta.Sheet()}}})
-					},
 					func(ctx context.Context) h.Node {
 						return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("View the blog"), Href: "/blog", Leading: cue("eye"), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeMd, Attrs: []h.Item{h.Data("ec", "act-view")}}})
 					},
-					signOut(ctx),
 				)),
 			body)
 	})
@@ -1346,7 +1332,7 @@ func AdminEditorPage(ctx context.Context, rc *router.Context, data rx.Read[edito
 			e.save(ctx, e.saved.Peek().Published, "Saved")
 		}
 	})
-	return adminPage(ctx, title, e.toast.Node, func(ctx context.Context) h.Node {
+	return workspaceShell(ctx, wsPage{Key: "editor", Title: title, Crumb: title}, func(ctx context.Context) h.Node {
 		actions := []slot{
 			func(ctx context.Context) h.Node {
 				return h.Span(saveState.Sheet(), h.Attr("aria-live", "polite"), h.Text(func(t *rx.Track) string {
@@ -1367,7 +1353,7 @@ func AdminEditorPage(ctx context.Context, rc *router.Context, data rx.Read[edito
 						return "Save draft"
 					}
 					return "Save"
-				}), Leading: cue("check"), Shortcut: "Control+S", Variant: kit.Secondary, Busy: e.busy.Get,
+				}), Leading: cue("check"), Shortcut: "Ctrl+S", Variant: kit.Secondary, Busy: e.busy.Get,
 					Common:  kit.Common{Size: kit.SizeMd},
 					OnClick: func() { e.save(ctx, e.saved.Peek().Published, "Saved") }})
 			},
@@ -1383,13 +1369,12 @@ func AdminEditorPage(ctx context.Context, rc *router.Context, data rx.Read[edito
 				})
 			},
 		}
-		return h.Div(editorWrap.Sheet(), saveKey,
-			h.Header(adminTop.Sheet(),
-				h.Div(h.P(heroRole.Sheet(), signature(ctx), router.Link("/admin/posts", backLink.Sheet(), h.T("Posts"))),
-					h.H1(adminTitle.Sheet(), h.T(title))),
+		return h.Div(editorWrap.Sheet(), h.Data("ec", "editor-wrap"), saveKey, e.toast.Node(ctx),
+			h.Header(adminTop.Sheet(), h.Data("ec", "editor-top"),
+				h.H1(adminTitle.Sheet(), h.T(title)),
 				row(ctx, actions...)),
 			problem(e.failed),
-			h.Div(editorMeta.Sheet(),
+			h.Div(editorMeta.Sheet(), h.Data("ec", "editor-meta"),
 				kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Title"), Name: "title", Required: true, MaxLength: 200, Value: e.title,
 					OnInput: func(v string) {
 						if !e.slugTouched {
@@ -1409,7 +1394,7 @@ func AdminEditorPage(ctx context.Context, rc *router.Context, data rx.Read[edito
 						return kit.Text{}
 					}}),
 			),
-			h.Div(editorPanes.Sheet(),
+			h.Div(editorPanes.Sheet(), h.Data("ec", "editor-panes"),
 				h.Div(editorPane.Sheet(),
 					kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Post, in Markdown"), Name: "body", Multiline: true, Rows: 24, AutoGrow: true, Value: e.body, Selection: e.caret,
 						Common:  kit.Common{Attrs: []h.Item{bodyField.Sheet(), h.OnFocus(func(h.Event) { e.entered = true })}},
