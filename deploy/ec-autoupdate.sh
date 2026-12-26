@@ -34,7 +34,7 @@ if [ -z "$latest" ]; then
     exit 0
 fi
 
-current=$(grep -oE 'earlcameroncom2027:[^[:space:}]+' "$APP/compose.yaml" | head -n1 | sed 's/^.*://' || true)
+current=$(grep -oE 'earlcameroncom2027:[^[:space:]]+' "$APP/compose.yaml" | head -n1 | sed 's/^.*://; s/}$//' || true)
 if [ "$current" = "$latest" ]; then
     log "up to date ($current)"
     exit 0

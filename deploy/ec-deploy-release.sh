@@ -34,7 +34,7 @@ COMPOSE_FILE="$APP_DIR/compose.yaml"
 cd "$APP_DIR"
 log "deploying tag: $TAG"
 
-prev=$(grep -oE 'earlcameroncom2027:[^[:space:}]+' "$COMPOSE_FILE" | head -n1 | sed 's/^.*://' || true)
+prev=$(grep -oE 'earlcameroncom2027:[^[:space:]]+' "$COMPOSE_FILE" | head -n1 | sed 's/^.*://; s/}$//' || true)
 if [ -n "$prev" ] && [ "$prev" != "$TAG" ]; then
     echo "$prev" > "$APP_DIR/.previous-tag"
     log "recorded previous tag for rollback: $prev"
