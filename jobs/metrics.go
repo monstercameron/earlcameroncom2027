@@ -164,6 +164,7 @@ func mergeReqKinds(list []*ReqCount) []ReqCount {
 		return list[i].Kind < list[j].Kind
 	})
 	at := map[string]int{}
+	var seen []map[int64]bool // the jobs of each line that has more than one kind
 	var out []ReqCount
 	for _, rc := range list {
 		key := strings.ToLower(rc.Name)
@@ -172,12 +173,19 @@ func mergeReqKinds(list []*ReqCount) []ReqCount {
 			at[key] = len(out)
 			c := *rc
 			c.JobIDs = slices.Clone(rc.JobIDs)
-			out = append(out, c)
+			out, seen = append(out, c), append(seen, nil)
 			continue
 		}
 		m := &out[i]
+		if seen[i] == nil {
+			seen[i] = make(map[int64]bool, len(m.JobIDs))
+			for _, id := range m.JobIDs {
+				seen[i][id] = true
+			}
+		}
 		for _, id := range rc.JobIDs {
-			if !slices.Contains(m.JobIDs, id) {
+			if !seen[i][id] {
+				seen[i][id] = true
 				m.JobIDs = append(m.JobIDs, id)
 			}
 		}
@@ -234,6 +242,7 @@ type AnalyticsReport struct {
 	TopRequirements   []ReqCount            `json:"topRequirements"`
 	RequirementsByKnd map[string][]ReqCount `json:"requirementsByKind"`
 	ProfileGaps       []ReqCount            `json:"profileGaps"`
+	OutcomeGroups     []OutcomeGroup        `json:"outcomeGroups"`
 }
 
 // ComputeAnalytics computes all funnel, response, A/B, market, geography, and skills insights.
@@ -308,6 +317,14 @@ func (s *Store) ComputeAnalytics(ctx context.Context) (AnalyticsReport, error) {
 		return rep, err
 	}
 	aRows.Close()
+
+	outcomes := make(map[int64]outcomeApp, len(apps))
+	for _, a := range apps {
+		outcomes[a.JobID] = outcomeApp{applied: a.Applied, interviewed: a.Reached >= rankInterview}
+	}
+	if rep.OutcomeGroups, err = s.outcomeGroups(ctx, outcomes); err != nil {
+		return rep, err
+	}
 
 	// 3. Load all jobs
 	type jRow struct {
@@ -868,6 +885,13 @@ func (s *Store) computeGeographyAndReqs(ctx context.Context, rep *AnalyticsRepor
 	}
 	rep.TopRequirements = allReqs
 	rep.ProfileGaps = gaps
+	// A common skill is in thousands of postings. Jobs counts them; a few are
+	// enough to look at.
+	for _, list := range append(slices.Collect(maps.Values(rep.RequirementsByKnd)), allReqs, gaps) {
+		for i := range list {
+			list[i].JobIDs = list[i].JobIDs[:min(len(list[i].JobIDs), maxTwins)]
+		}
+	}
 }
 
 func mapToSortedCounts(m map[string]int, limit int) []CountRow {
@@ -906,6 +930,28 @@ type CompanyIn struct {
 }
 
 func (s *Store) SaveCompany(ctx context.Context, in CompanyIn) (string, int, error) {
+	for _, f := range []struct {
+		label string
+		text  **string
+		max   int
+	}{
+		{"The city", &in.HQCity, maxLine}, {"The region", &in.HQRegion, maxLine}, {"The size", &in.SizeBand, maxLine}, {"The ownership", &in.Ownership, maxLine},
+		{"The website", &in.Website, maxURL}, {"The notes", &in.Notes, maxProse},
+	} {
+		if *f.text != nil {
+			v := **f.text
+			if err := cleanFields(textIn{f.label, &v, f.max}); err != nil {
+				return "", 0, err
+			}
+			*f.text = &v
+		}
+	}
+	if err := cleanFields(textIn{"The company", &in.Company, maxLine}); err != nil {
+		return "", 0, err
+	}
+	if in.FoundedYear != nil && (*in.FoundedYear < 0 || *in.FoundedYear > s.now().Year()+1) {
+		return "", 0, InputError("The founding year is not a year that has been.")
+	}
 	name := strings.Join(strings.Fields(in.Company), " ")
 	if name == "" {
 		return "", 0, InputError("Company name is required.")
@@ -993,6 +1039,15 @@ func (s *Store) SaveJobProfile(ctx context.Context, in JobProfileIn) error {
 	if in.JobID < 1 {
 		return InputError("Invalid job_id.")
 	}
+	if in.YearsMin != nil && *in.YearsMin > maxYears {
+		return InputError("The years of experience must be 80 or fewer.")
+	}
+	if in.Locations != nil && len(*in.Locations) > 200 || in.Requirements != nil && len(*in.Requirements) > 500 {
+		return InputError("A job can have at most 200 locations and 500 requirements.")
+	}
+	if err := cleanFields(textIn{"The degree", in.Degree, maxLine}, textIn{"The seniority", in.Seniority, maxLine}); err != nil {
+		return err
+	}
 	tx, err := s.conn().BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1007,6 +1062,9 @@ func (s *Store) SaveJobProfile(ctx context.Context, in JobProfileIn) error {
 			return err
 		}
 		for _, l := range *in.Locations {
+			if err := cleanFields(textIn{"The country", &l.Country, maxLine}, textIn{"The region", &l.Region, maxLine}, textIn{"The city", &l.City, maxLine}); err != nil {
+				return err
+			}
 			k := strings.ToLower(strings.TrimSpace(l.Kind))
 			if k != "remote" && k != "office" {
 				return InputError("Location kind must be remote or office.")
@@ -1027,6 +1085,15 @@ func (s *Store) SaveJobProfile(ctx context.Context, in JobProfileIn) error {
 				req = 0
 			}
 			var yrs any
+			if r.Years > maxYears {
+				return InputError("The years for a requirement must be 80 or fewer.")
+			}
+			if err := cleanFields(textIn{"The kind", &r.Kind, maxLine}, textIn{"The requirement", &r.Name, maxLine}, textIn{"Whether it is met", &r.OwnerHas, maxLine}); err != nil {
+				return err
+			}
+			if strings.TrimSpace(r.Name) == "" {
+				return InputError("Each requirement needs a name.")
+			}
 			if r.Years > 0 {
 				yrs = r.Years
 			}
@@ -1087,9 +1154,10 @@ func (s *Store) ListProfileGaps(ctx context.Context, limit int) (map[string]any,
 	_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE profiled_at IS NULL`).Scan(&totalUnprofiled)
 
 	var comps []map[string]any
+	// The names are compared in the same form on both sides, which no index
+	// covers. NOT IN builds its own once; a join would try every pair.
 	crows, err := db.QueryContext(ctx, `SELECT j.company, COUNT(*) FROM jobs j
-		LEFT JOIN companies c ON lower(trim(c.name)) = lower(trim(j.company))
-		WHERE COALESCE(c.hq_country,'') = ''
+		WHERE lower(trim(j.company)) NOT IN (SELECT lower(trim(name)) FROM companies WHERE hq_country<>'')
 		GROUP BY lower(trim(j.company)) ORDER BY COUNT(*) DESC, j.company LIMIT ?`, limit)
 	if err == nil {
 		for crows.Next() {

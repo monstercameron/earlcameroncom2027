@@ -4,10 +4,11 @@ package jobs
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -67,20 +68,127 @@ func (s *Store) MCPHandler(blogStore *blog.Store, isOwner func(*http.Request) bo
 	})
 }
 
+// auditRedacted is an input that holds text read off someone else's page: what a
+// form filled in, or an employer's preview. The checks compare it and forget it,
+// so the audit log must not keep it either.
+type auditRedacted interface{ forAudit() any }
+
+func auditSummary(in any) string {
+	if r, ok := in.(auditRedacted); ok {
+		in = r.forAudit()
+	}
+	if b, err := json.Marshal(in); err == nil && len(b) > 2 {
+		return string(b)
+	}
+	return "ok"
+}
+
 func addAuditedTool[In any, Out any](s *mcp.Server, store *Store, tool *mcp.Tool, fn func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error)) {
 	mcp.AddTool(s, tool, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		start := time.Now()
 		res, out, err := fn(ctx, req, in)
 		dur := time.Since(start)
-		summary := "ok"
+		summary := auditSummary(in)
 		if err != nil {
 			summary = err.Error()
-		} else if b, merr := json.Marshal(in); merr == nil && len(b) > 2 {
-			summary = string(b)
 		}
 		store.RecordMCPCall(ctx, tokenPrefixFrom(ctx), tool.Name, err == nil, dur, summary)
 		return res, out, err
 	})
+}
+
+type mcpUploadIn struct {
+	JobID         int64  `json:"job_id,omitempty" jsonschema:"Saved job; its newest saved résumé is used, or the base résumé when it has none"`
+	DocumentID    int64  `json:"document_id,omitempty" jsonschema:"A specific saved résumé"`
+	Accept        string `json:"accept,omitempty" jsonschema:"Comma-separated extensions or MIME types on the résumé field, for example .pdf,.docx. Leave blank if unspecified."`
+	MaxSize       string `json:"max_size,omitempty" jsonschema:"Maximum size shown for this field, for example 500 KB, 2 MiB, or a byte count. Prefix with < for a strict limit."`
+	Instructions  string `json:"instructions,omitempty" jsonschema:"Exact instructions beside the résumé field, excluding other attachments"`
+	PreviewFormat string `json:"preview_format,omitempty" jsonschema:"Format of the earlier upload that produced the employer preview: pdf, docx or txt"`
+	PreviewText   string `json:"preview_text,omitempty" jsonschema:"Full résumé text from that employer preview"`
+}
+
+func (in mcpUploadIn) forAudit() any {
+	in.PreviewText = ""
+	return in
+}
+
+type mcpPreviewIn struct {
+	JobID      int64  `json:"job_id,omitempty"`
+	DocumentID int64  `json:"document_id,omitempty" jsonschema:"A specific saved résumé; omit for the job's newest"`
+	Text       string `json:"text" jsonschema:"Full text shown in the employer's résumé preview"`
+}
+
+type mcpAutofillIn struct {
+	JobID       int64   `json:"job_id,omitempty"`
+	DocumentID  int64   `json:"document_id,omitempty" jsonschema:"A specific saved résumé; omit for the job's newest"`
+	Name        *string `json:"name,omitempty" jsonschema:"Name shown on the form. An empty string means the field is blank; omit a field the form lacks."`
+	Email       *string `json:"email,omitempty"`
+	Phone       *string `json:"phone,omitempty"`
+	CallingCode *string `json:"calling_code,omitempty" jsonschema:"Country code from the form's own menu, for example +1"`
+}
+
+type mcpEducationIn struct {
+	JobID      int64   `json:"job_id,omitempty"`
+	DocumentID int64   `json:"document_id,omitempty" jsonschema:"A specific saved résumé; omit for the job's newest"`
+	Entry      int     `json:"entry,omitempty" jsonschema:"One-based education entry from the list; omit to match the closest"`
+	School     *string `json:"school,omitempty" jsonschema:"School shown on the form. An empty string means the field is blank; omit a field the form lacks."`
+	Credential *string `json:"credential,omitempty" jsonschema:"Full degree or program field"`
+	Dates      *string `json:"dates,omitempty" jsonschema:"Complete dates as shown"`
+}
+
+type mcpEmploymentIn struct {
+	JobID      int64   `json:"job_id,omitempty"`
+	DocumentID int64   `json:"document_id,omitempty" jsonschema:"A specific saved résumé; omit for the job's newest"`
+	Entry      int     `json:"entry,omitempty" jsonschema:"One-based work entry from the list; omit to match the closest"`
+	JobTitle   *string `json:"job_title,omitempty" jsonschema:"Title shown on the form. An empty string means the field is blank; omit a field the form lacks."`
+	Employer   *string `json:"employer,omitempty" jsonschema:"Employer shown on the same form row"`
+	Dates      *string `json:"dates,omitempty" jsonschema:"Complete dates as shown"`
+}
+
+// The forAudit methods keep which résumé was checked, and nothing observed.
+func (in mcpPreviewIn) forAudit() any { return resumeRef(in.JobID, in.DocumentID, 0) }
+
+func (in mcpAutofillIn) forAudit() any { return resumeRef(in.JobID, in.DocumentID, 0) }
+
+func (in mcpEducationIn) forAudit() any { return resumeRef(in.JobID, in.DocumentID, in.Entry) }
+
+func (in mcpEmploymentIn) forAudit() any { return resumeRef(in.JobID, in.DocumentID, in.Entry) }
+
+func resumeRef(jobID, documentID int64, entry int) any {
+	return struct {
+		JobID      int64 `json:"job_id,omitempty"`
+		DocumentID int64 `json:"document_id,omitempty"`
+		Entry      int   `json:"entry,omitempty"`
+	}{jobID, documentID, entry}
+}
+
+// submittedFileLink describes a file sent to an employer and where the owner,
+// signed in, can download it. Its bytes never go through MCP.
+type submittedFileLink struct {
+	SubmissionID int64  `json:"submission_id"`
+	JobID        int64  `json:"job_id"`
+	Kind         string `json:"kind"`
+	Filename     string `json:"filename"`
+	ContentType  string `json:"content_type,omitempty"`
+	SizeBytes    int    `json:"size_bytes"`
+	Download     string `json:"download"`
+}
+
+func submittedFilePath(submissionID int64, kind string) string {
+	return fmt.Sprintf("/jobs/workflow/file?submission=%d&kind=%s", submissionID, kind)
+}
+
+// checkResumeFor checks a résumé against a job, or with no job against the
+// profile and the general rules alone.
+func (s *Store) checkResumeFor(ctx context.Context, jobID int64, text string) (ResumeCheck, error) {
+	if jobID != 0 {
+		return s.CheckJobResume(ctx, jobID, text)
+	}
+	prof, err := s.ReadProfile(ctx)
+	if err != nil {
+		return ResumeCheck{}, err
+	}
+	return CheckResume(text, prof, "", ""), nil
 }
 
 // NewMCPServer builds the full Job Search OS MCP server with all review-app tools.
@@ -89,7 +197,7 @@ func (s *Store) NewMCPServer() *mcp.Server {
 		Name:    "job-search-os",
 		Version: "2.0.0",
 	}, &mcp.ServerOptions{
-		Instructions: "Job Search OS for one person. Use get_application_kit before tailoring a résumé, save_tailored_resume to validate/save/export PDF+DOCX+TXT, and track_application to record Preparing or Applied status. Use set_company and set_job_profile to populate structured company HQ and posting requirements. Never invent facts, never claim a degree not on the Profile, never enter X/Twitter, and let the owner submit applications themselves.",
+		Instructions: "Job Search OS for one person. Use get_application_kit before tailoring a résumé, save_tailored_resume to validate/save/export PDF+DOCX+TXT, and track_application to record Preparing or Applied status. Start the day with get_today_actions and mark items with update_today_action; list_application_readiness shows which leads are ready to send, need answers or are blocked. On an employer's form, choose the file with select_resume_upload, then check what the site read or filled in with compare_resume_preview, compare_resume_autofill, compare_resume_education and compare_resume_employment. Reuse answers from list_screening_questions, and save only answers the owner confirmed. list_employer_messages, list_application_logs, get_interview_prep and get_outcome_breakdown cover what happens after applying. Use set_company and set_job_profile to populate structured company HQ and posting requirements. Never invent facts, never claim a degree not on the Profile, never enter X/Twitter, and let the owner submit applications themselves.",
 	})
 
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
@@ -97,22 +205,28 @@ func (s *Store) NewMCPServer() *mcp.Server {
 	// 1. search_jobs
 	type mcpSearchIn struct {
 		Query       string `json:"query,omitempty"`
-		Status      string `json:"status,omitempty"`
-		Stage       string `json:"stage,omitempty"`
-		Priority    string `json:"priority,omitempty"`
-		Arrangement string `json:"arrangement,omitempty"`
+		Status      string `json:"status,omitempty" jsonschema:"Exact application status, such as Preparing or Applied"`
+		Stage       string `json:"stage,omitempty" jsonschema:"leads, preparing, applied, screening, interviewing or closed"`
+		Priority    string `json:"priority,omitempty" jsonschema:"High, Medium or Low"`
+		Arrangement string `json:"arrangement,omitempty" jsonschema:"remote, hybrid or office"`
 		Industry    string `json:"industry,omitempty"`
-		MinScore    int    `json:"min_score,omitempty"`
-		FollowUp    string `json:"follow_up,omitempty"`
-		Sort        string `json:"sort,omitempty"`
-		Direction   string `json:"direction,omitempty"`
+		MinScore    int    `json:"min_score,omitempty" jsonschema:"Lowest match score, 0 to 100"`
+		FollowUp    string `json:"follow_up,omitempty" jsonschema:"overdue, or week for due within seven days"`
+		Sort        string `json:"sort,omitempty" jsonschema:"score (default), salary, priority, posted, found, updated, deadline or followup"`
+		Direction   string `json:"direction,omitempty" jsonschema:"asc or desc"`
 		Page        int    `json:"page,omitempty"`
+		PageSize    int    `json:"page_size,omitempty" jsonschema:"Jobs per page, up to 100"`
+		Brief       bool   `json:"brief,omitempty" jsonschema:"One short record per job instead of every stored field"`
 	}
 	addAuditedTool(srv, s, &mcp.Tool{
 		Name:        "search_jobs",
 		Annotations: readOnly,
-		Description: "Search and filter saved jobs (25 per page).",
+		Description: "Search and filter saved jobs, 25 per page unless page_size says otherwise. Set brief to get one short record per job, which is enough to pick from; get_job has the rest.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpSearchIn) (*mcp.CallToolResult, map[string]any, error) {
+		size := 25
+		if in.PageSize > 0 {
+			size = min(in.PageSize, 100)
+		}
 		res, err := s.QueryJobs(ctx, FilterQuery{
 			Q:               in.Query,
 			Status:          in.Status,
@@ -125,17 +239,16 @@ func (s *Store) NewMCPServer() *mcp.Server {
 			Sort:            in.Sort,
 			Direction:       in.Direction,
 			Page:            max(1, in.Page),
-			PageSize:        25,
+			PageSize:        size,
 		})
 		if err != nil {
 			return nil, nil, err
 		}
-		return nil, map[string]any{
-			"count":       res.Total,
-			"page":        res.Page,
-			"total_pages": res.TotalPages,
-			"jobs":        res.Jobs,
-		}, nil
+		out := map[string]any{"count": res.Total, "page": res.Page, "total_pages": res.TotalPages, "jobs": res.Jobs}
+		if in.Brief {
+			out["jobs"] = BriefJobs(res.Jobs)
+		}
+		return nil, out, nil
 	})
 
 	// 2. get_job
@@ -276,8 +389,13 @@ func (s *Store) NewMCPServer() *mcp.Server {
 		Description: "Log or edit an interview (local date-time YYYY-MM-DDTHH:MM).",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpInterviewIn) (*mcp.CallToolResult, map[string]any, error) {
 		var w, t, p, o, n string
+		tx, err := s.conn().BeginTx(ctx, nil) // nobody changes the record between reading and saving it
+		if err != nil {
+			return nil, nil, err
+		}
+		defer tx.Rollback()
 		if in.RecordID > 0 {
-			_ = s.conn().QueryRowContext(ctx, `SELECT COALESCE(scheduled_at,''), COALESCE(kind,''), COALESCE(interviewer,''), COALESCE(outcome,''), COALESCE(notes,'') FROM interviews WHERE id=?`, in.RecordID).Scan(&w, &t, &p, &o, &n)
+			_ = tx.QueryRowContext(ctx, `SELECT COALESCE(scheduled_at,''), COALESCE(kind,''), COALESCE(interviewer,''), COALESCE(outcome,''), COALESCE(notes,'') FROM interviews WHERE id=?`, in.RecordID).Scan(&w, &t, &p, &o, &n)
 		}
 		if in.When != nil {
 			w = *in.When
@@ -294,8 +412,11 @@ func (s *Store) NewMCPServer() *mcp.Server {
 		if in.Notes != nil {
 			n = *in.Notes
 		}
-		id, err := s.SaveInterview(ctx, in.JobID, in.RecordID, w, t, p, o, n)
+		id, err := s.saveInterviewTx(ctx, tx, in.JobID, in.RecordID, w, t, p, o, n)
 		if err != nil {
+			return nil, nil, err
+		}
+		if err := tx.Commit(); err != nil {
 			return nil, nil, err
 		}
 		return nil, map[string]any{"saved": true, "job_id": in.JobID, "record_id": id, "kind": "interview"}, nil
@@ -316,8 +437,13 @@ func (s *Store) NewMCPServer() *mcp.Server {
 		Description: "Log or edit a communication note (never sends email or messages).",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpCommIn) (*mcp.CallToolResult, map[string]any, error) {
 		var w, ch, dir, p, n string
+		tx, err := s.conn().BeginTx(ctx, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer tx.Rollback()
 		if in.RecordID > 0 {
-			_ = s.conn().QueryRowContext(ctx, `SELECT COALESCE(occurred_at,''), COALESCE(channel,''), COALESCE(direction,''), COALESCE(contact,''), COALESCE(notes,'') FROM communications WHERE id=?`, in.RecordID).Scan(&w, &ch, &dir, &p, &n)
+			_ = tx.QueryRowContext(ctx, `SELECT COALESCE(occurred_at,''), COALESCE(channel,''), COALESCE(direction,''), COALESCE(contact,''), COALESCE(notes,'') FROM communications WHERE id=?`, in.RecordID).Scan(&w, &ch, &dir, &p, &n)
 		}
 		if in.When != nil {
 			w = *in.When
@@ -334,8 +460,11 @@ func (s *Store) NewMCPServer() *mcp.Server {
 		if in.Notes != nil {
 			n = *in.Notes
 		}
-		id, err := s.SaveCommunication(ctx, in.JobID, in.RecordID, w, ch, dir, p, n)
+		id, err := s.saveCommunicationTx(ctx, tx, in.JobID, in.RecordID, w, ch, dir, p, n)
 		if err != nil {
+			return nil, nil, err
+		}
+		if err := tx.Commit(); err != nil {
 			return nil, nil, err
 		}
 		return nil, map[string]any{"saved": true, "job_id": in.JobID, "record_id": id, "kind": "communication"}, nil
@@ -354,8 +483,13 @@ func (s *Store) NewMCPServer() *mcp.Server {
 		Description: "Create or update a local Resume or Cover letter draft for a job.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpDocIn) (*mcp.CallToolResult, map[string]any, error) {
 		var kind, title, content string
+		tx, err := s.conn().BeginTx(ctx, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer tx.Rollback()
 		if in.RecordID > 0 {
-			_ = s.conn().QueryRowContext(ctx, `SELECT kind, title, content FROM application_documents WHERE id=?`, in.RecordID).Scan(&kind, &title, &content)
+			_ = tx.QueryRowContext(ctx, `SELECT kind, title, content FROM application_documents WHERE id=?`, in.RecordID).Scan(&kind, &title, &content)
 		}
 		if in.Type != nil {
 			kind = *in.Type
@@ -366,8 +500,11 @@ func (s *Store) NewMCPServer() *mcp.Server {
 		if in.Content != nil {
 			content = *in.Content
 		}
-		id, err := s.SaveDocument(ctx, in.JobID, in.RecordID, kind, title, content)
+		id, err := s.saveDocumentTx(ctx, tx, in.JobID, in.RecordID, kind, title, content)
 		if err != nil {
+			return nil, nil, err
+		}
+		if err := tx.Commit(); err != nil {
 			return nil, nil, err
 		}
 		return nil, map[string]any{"saved": true, "job_id": in.JobID, "document_id": id, "kind": "document"}, nil
@@ -390,38 +527,31 @@ func (s *Store) NewMCPServer() *mcp.Server {
 
 	// 11. compare_resume
 	type mcpCompareIn struct {
-		JobID  int64   `json:"job_id"`
+		JobID  int64   `json:"job_id,omitempty" jsonschema:"Omit to check the text against the profile and the general ATS rules only"`
 		Resume *string `json:"resume,omitempty"`
 	}
 	addAuditedTool(srv, s, &mcp.Tool{
 		Name:        "compare_resume",
 		Annotations: readOnly,
-		Description: "Compare a job's recorded skills with supplied or base résumé text, returning full ATS check and evidence.",
+		Description: "Check supplied or base résumé text against a job's recorded skills, minimum years and certifications, returning the full ATS check and evidence.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpCompareIn) (*mcp.CallToolResult, map[string]any, error) {
-		d, err := s.GetJobDetail(ctx, in.JobID)
-		if err != nil {
-			return nil, nil, err
-		}
-		prof, err := s.LoadProfile(ctx)
-		if err != nil {
-			return nil, nil, err
-		}
-		text := d.BaseResume
+		var text string
 		if in.Resume != nil {
 			text = *in.Resume
-		}
-		reqStr, prefStr := d.Job.SkillsRequired, d.Job.SkillsPreferred
-		for _, r := range d.Requirements {
-			if r.Required {
-				reqStr = strings.TrimSpace(reqStr + "\n" + r.Name)
-			} else {
-				prefStr = strings.TrimSpace(prefStr + "\n" + r.Name)
+		} else {
+			prof, err := s.ReadProfile(ctx)
+			if err != nil {
+				return nil, nil, err
 			}
+			text = firstNonEmpty(prof.BaseResume, prof.GeneratedText)
 		}
-		chk := CheckResume(text, prof, reqStr, prefStr)
+		chk, err := s.checkResumeFor(ctx, in.JobID, text)
+		if err != nil {
+			return nil, nil, err
+		}
 		return nil, map[string]any{
 			"matched":  strings.Join(chk.MatchedSkills, ", "),
-			"missing":  strings.Join(append(chk.MissingInProfile, chk.MissingNotProfile...), ", "),
+			"missing":  strings.Join(slices.Concat(chk.MissingInProfile, chk.MissingNotProfile), ", "),
 			"check":    chk,
 			"evidence": chk.Evidence,
 		}, nil
@@ -437,7 +567,7 @@ func (s *Store) NewMCPServer() *mcp.Server {
 		if err != nil {
 			return nil, nil, err
 		}
-		prof, err := s.LoadProfile(ctx)
+		prof, err := s.ReadProfile(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -491,19 +621,14 @@ func (s *Store) NewMCPServer() *mcp.Server {
 		if err != nil {
 			return nil, nil, err
 		}
-		prof, err := s.LoadProfile(ctx)
+		prof, err := s.ReadProfile(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
-		reqStr, prefStr := d.Job.SkillsRequired, d.Job.SkillsPreferred
-		for _, r := range d.Requirements {
-			if r.Required {
-				reqStr = strings.TrimSpace(reqStr + "\n" + r.Name)
-			} else {
-				prefStr = strings.TrimSpace(prefStr + "\n" + r.Name)
-			}
+		chk, err := s.checkResumeFor(ctx, in.JobID, in.Content)
+		if err != nil {
+			return nil, nil, err
 		}
-		chk := CheckResume(in.Content, prof, reqStr, prefStr)
 		if !chk.OK {
 			return nil, map[string]any{"saved": false, "check": chk}, nil
 		}
@@ -612,10 +737,10 @@ func (s *Store) NewMCPServer() *mcp.Server {
 	addAuditedTool(srv, s, &mcp.Tool{
 		Name:        "list_application_readiness",
 		Annotations: readOnly,
-		Description: "List unsubmitted leads with browser/screening blockers and shared posting checks.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, map[string]any, error) {
-		rows, err := s.ListReadiness(ctx)
-		return nil, map[string]any{"jobs": rows}, err
+		Description: "Sort unsubmitted leads into ready, needsAnswers (open screening questions) and blocked (something to settle in the browser), each with its reasons and the form to resume, plus groups of jobs that share one form. Each list has the best 100; counts has the whole numbers.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, ReadinessReport, error) {
+		rep, err := s.ReadinessQueue(ctx)
+		return nil, rep.Top(100), err
 	})
 
 	// 21. link_screening_question
@@ -636,17 +761,30 @@ func (s *Store) NewMCPServer() *mcp.Server {
 
 	// 22. save_screening_answer
 	type mcpSaveScreenAns struct {
-		QuestionID int64  `json:"question_id"`
-		Answer     string `json:"answer"`
+		QuestionID int64  `json:"question_id,omitempty" jsonschema:"From list_screening_questions; or give prompt and scope instead"`
+		Prompt     string `json:"prompt,omitempty" jsonschema:"The question in its own words; it is added if it is new"`
+		Scope      string `json:"scope,omitempty" jsonschema:"With prompt: general (the default) for any employer, or one employer's name"`
+		Answer     string `json:"answer" jsonschema:"Owner-confirmed answer; blank marks it unanswered"`
 	}
 	addAuditedTool(srv, s, &mcp.Tool{
 		Name:        "save_screening_answer",
-		Description: "Save a reusable answer for a screening question.",
+		Description: "Save a confirmed reusable answer for every job that asks this question. Identify it with question_id, or with prompt and scope.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpSaveScreenAns) (*mcp.CallToolResult, map[string]any, error) {
-		if err := s.SaveScreeningAnswer(ctx, in.QuestionID, in.Answer); err != nil {
+		id := in.QuestionID
+		var err error
+		switch {
+		case id != 0 && strings.TrimSpace(in.Prompt) != "":
+			// They could name two different questions.
+			err = InputError("Give question_id or prompt, not both.")
+		case id != 0:
+			err = s.SaveScreeningAnswerByID(ctx, id, in.Answer)
+		default:
+			id, err = s.SaveScreeningAnswerByPrompt(ctx, in.Prompt, in.Scope, in.Answer)
+		}
+		if err != nil {
 			return nil, nil, err
 		}
-		return nil, map[string]any{"saved": true, "question_id": in.QuestionID}, nil
+		return nil, map[string]any{"saved": true, "question_id": id}, nil
 	})
 
 	// 23. record_application_answer
@@ -789,7 +927,284 @@ func (s *Store) NewMCPServer() *mcp.Server {
 		return nil, map[string]any{"credentials": list}, rows.Err()
 	})
 
-	// Keep sql referenced
-	var _ = sql.ErrNoRows
+	s.addResumeFormTools(srv)
+	s.addWorkflowTools(srv)
 	return srv
+}
+
+// addResumeFormTools registers the checks for the moment a résumé goes into an
+// employer's form. They read, compare and forget.
+func (s *Store) addResumeFormTools(srv *mcp.Server) {
+	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
+
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "select_resume_upload",
+		Annotations: readOnly,
+		Description: "Choose the résumé format (PDF, DOCX or TXT) that fits an employer's upload field, from its written instructions, accepted types and size limit. Returns every format with its real size, the instruction the choice rests on, and warnings. An earlier employer preview can steer a retry away from a format that came out damaged.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpUploadIn) (*mcp.CallToolResult, ResumeUploadChoice, error) {
+		out, err := s.SelectResumeUpload(ctx, ResumeUploadIn{
+			JobID: in.JobID, DocumentID: in.DocumentID, Accept: in.Accept, MaxSize: in.MaxSize,
+			Instructions: in.Instructions, PreviewFormat: in.PreviewFormat, PreviewText: in.PreviewText,
+		})
+		return nil, out, err
+	})
+
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "compare_resume_preview",
+		Annotations: readOnly,
+		Description: "Compare the full text shown in an employer's résumé preview with the saved résumé. Returns changed or missing lines, omitted sections or jobs, and character encoding damage. The preview is not stored.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpPreviewIn) (*mcp.CallToolResult, ResumePreview, error) {
+		out, err := s.CompareResumePreview(ctx, ResumePreviewIn{JobID: in.JobID, DocumentID: in.DocumentID, Text: in.Text})
+		return nil, out, err
+	})
+
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "compare_resume_autofill",
+		Annotations: readOnly,
+		Description: "Check the name, email, phone and calling code an employer's form filled in against the résumé, or the profile where the résumé has none. Observed values are not stored.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpAutofillIn) (*mcp.CallToolResult, ResumeAutofill, error) {
+		out, err := s.CompareResumeAutofill(ctx, ResumeAutofillIn{
+			JobID: in.JobID, DocumentID: in.DocumentID, Name: in.Name, Email: in.Email, Phone: in.Phone, CallingCode: in.CallingCode,
+		})
+		return nil, out, err
+	})
+
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "compare_resume_education",
+		Annotations: readOnly,
+		Description: "List the résumé's education entries, or check one education row of an employer's form (school, credential, dates) against them. Coursework is told apart from a degree. Observed values are not stored.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpEducationIn) (*mcp.CallToolResult, ResumeEducationCheck, error) {
+		out, err := s.CompareResumeEducation(ctx, ResumeEducationIn{
+			JobID: in.JobID, DocumentID: in.DocumentID, Entry: in.Entry, School: in.School, Credential: in.Credential, Dates: in.Dates,
+		})
+		return nil, out, err
+	})
+
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "compare_resume_employment",
+		Annotations: readOnly,
+		Description: "List the résumé's work entries, or check one work row of an employer's form (job_title, employer, dates) against them. Observed values are not stored.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpEmploymentIn) (*mcp.CallToolResult, ResumeEmploymentCheck, error) {
+		out, err := s.CompareResumeEmployment(ctx, ResumeEmploymentIn{
+			JobID: in.JobID, DocumentID: in.DocumentID, Entry: in.Entry, JobTitle: in.JobTitle, Employer: in.Employer, Dates: in.Dates,
+		})
+		return nil, out, err
+	})
+}
+
+// addWorkflowTools registers the daily list, the question bank, the records of
+// what was sent and heard, and the saved employer searches.
+func (s *Store) addWorkflowTools(srv *mcp.Server) {
+	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
+
+	type todayIn struct {
+		IncludeDone bool `json:"include_done,omitempty" jsonschema:"Also return done and snoozed items, which update_today_action can reopen"`
+	}
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "get_today_actions",
+		Annotations: readOnly,
+		Description: "List what needs doing now, most pressing first: interviews to arrange or attend, closing deadlines, and follow-ups or employer replies that are due. Lists up to 200 of total.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in todayIn) (*mcp.CallToolResult, map[string]any, error) {
+		items, err := s.ListTodayActions(ctx, in.IncludeDone)
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, map[string]any{"total": len(items), "actions": items[:min(len(items), 200)]}, nil
+	})
+
+	type todayActionIn struct {
+		ActionKey   string `json:"action_key" jsonschema:"actionKey from get_today_actions"`
+		Action      string `json:"action" jsonschema:"done, snooze or reopen"`
+		SnoozeUntil string `json:"snooze_until,omitempty" jsonschema:"Future date YYYY-MM-DD; required to snooze"`
+	}
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "update_today_action",
+		Description: "Mark one item from get_today_actions done, snooze it until a future date, or reopen it. A done follow-up clears the job's follow-up date and a snoozed one moves it.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in todayActionIn) (*mcp.CallToolResult, map[string]any, error) {
+		if err := s.UpdateTodayAction(ctx, in.ActionKey, in.Action, in.SnoozeUntil); err != nil {
+			return nil, nil, err
+		}
+		return nil, map[string]any{"saved": true, "action_key": in.ActionKey, "action": in.Action}, nil
+	})
+
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "list_screening_questions",
+		Annotations: readOnly,
+		Description: "List the reusable screening questions of every job with their answers and the jobs that ask them, unanswered ones first.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, map[string]any, error) {
+		list, err := s.ListScreeningQuestions(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		for i := range list { // jobCount has the whole number
+			list[i].LinkedJobs = list[i].LinkedJobs[:min(len(list[i].LinkedJobs), maxTwins)]
+		}
+		return nil, map[string]any{"total": len(list), "questions": list[:min(len(list), 300)]}, nil
+	})
+
+	type messagesIn struct {
+		Kind  string `json:"kind,omitempty" jsonschema:"Receipt, Recruiter reply, Interview or Rejection; omit for all"`
+		Limit int    `json:"limit,omitempty" jsonschema:"100 unless given, 500 at most"`
+	}
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "list_employer_messages",
+		Annotations: readOnly,
+		Description: "List imported employer emails, newest first: when each came, what kind it was, its job, and any promised reply date. Message text is not kept.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in messagesIn) (*mcp.CallToolResult, map[string]any, error) {
+		list, err := s.ListEmployerMessages(ctx, in.Kind, in.Limit)
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, map[string]any{"messages": list}, nil
+	})
+
+	type logsIn struct {
+		Query string `json:"query,omitempty" jsonschema:"Words that all have to appear in the names or the log"`
+		Sort  string `json:"sort,omitempty" jsonschema:"applied (the default), missing, recent or company"`
+		Limit int    `json:"limit,omitempty" jsonschema:"50 unless given, 200 at most"`
+	}
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "list_application_logs",
+		Annotations: readOnly,
+		Description: "List submitted applications with their private logs. missing is true where no log was written yet; fill it with save_application_log.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in logsIn) (*mcp.CallToolResult, map[string]any, error) {
+		list, err := s.ListApplicationLogs(ctx, in.Query, in.Sort)
+		if err != nil {
+			return nil, nil, err
+		}
+		if in.Limit <= 0 {
+			in.Limit = 50
+		}
+		return nil, map[string]any{"total": len(list), "logs": list[:min(len(list), in.Limit, 200)]}, nil
+	})
+
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "get_outcome_breakdown",
+		Annotations: readOnly,
+		Description: "Compare how submitted applications turned out by Lead source, Role type and Fit score: sent, replies, interviews and their rates in percent.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, map[string]any, error) {
+		rep, err := s.ComputeAnalytics(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, map[string]any{"groups": rep.OutcomeGroups}, nil
+	})
+
+	type prepIn struct {
+		JobID        int64  `json:"job_id"`
+		Round        string `json:"round,omitempty" jsonschema:"Recruiter screen, Coding, System design or Behavioral; omit to follow the next interview"`
+		SubmissionID int64  `json:"submission_id,omitempty" jsonschema:"Which submission the interviewer has; omit for the newest"`
+	}
+	type prepOut struct {
+		Prep  InterviewPrep       `json:"prep"`
+		Files []submittedFileLink `json:"files"`
+	}
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "get_interview_prep",
+		Annotations: readOnly,
+		Description: "Prepare one interview round for a job: likely questions, matching examples from the profile, and exactly what was submitted (résumé, letter and answers) with links to the files.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in prepIn) (*mcp.CallToolResult, prepOut, error) {
+		prep, err := s.BuildInterviewPrep(ctx, in.JobID, in.Round, in.SubmissionID)
+		if err != nil {
+			return nil, prepOut{}, err
+		}
+		out := prepOut{Prep: prep, Files: []submittedFileLink{}}
+		if sub := prep.Submission; sub != nil {
+			for _, f := range sub.Files {
+				out.Files = append(out.Files, submittedFileLink{SubmissionID: sub.ID, JobID: sub.JobID, Kind: f.Kind, Filename: f.Filename, SizeBytes: f.SizeBytes, Download: submittedFilePath(sub.ID, f.Kind)})
+			}
+		}
+		return nil, out, nil
+	})
+
+	type fileIn struct {
+		SubmissionID int64  `json:"submission_id"`
+		Kind         string `json:"kind,omitempty" jsonschema:"resume or letter; omit for both"`
+	}
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "get_submitted_file_info",
+		Annotations: readOnly,
+		Description: "Describe the files sent with one submission (name, type, size) and the path where the signed-in owner can download them. File contents are not returned.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in fileIn) (*mcp.CallToolResult, map[string]any, error) {
+		kinds := []string{"resume", "letter"}
+		if in.Kind != "" {
+			kinds = []string{in.Kind}
+		}
+		files := []submittedFileLink{}
+		for _, kind := range kinds {
+			f, err := s.GetSubmittedFile(ctx, in.SubmissionID, kind)
+			if errors.Is(err, ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, nil, err
+			}
+			files = append(files, submittedFileLink{SubmissionID: f.SubmissionID, JobID: f.JobID, Kind: f.Kind, Filename: f.Filename, ContentType: f.ContentType, SizeBytes: len(f.Content), Download: submittedFilePath(f.SubmissionID, f.Kind)})
+		}
+		if len(files) == 0 {
+			return nil, nil, ErrNotFound
+		}
+		return nil, map[string]any{"files": files}, nil
+	})
+
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "list_employer_searches",
+		Annotations: readOnly,
+		Description: "List the saved employer board searches with their filters, last check and matching postings.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, map[string]any, error) {
+		list, err := s.ListEmployerSearches(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, map[string]any{"searches": append([]EmployerSearch{}, list...)}, nil
+	})
+
+	type searchIn struct {
+		SearchID int64   `json:"search_id,omitempty" jsonschema:"Edit this saved search; omit to add one"`
+		Name     *string `json:"name,omitempty"`
+		Company  *string `json:"company,omitempty"`
+		BoardURL *string `json:"board_url,omitempty" jsonschema:"Public Greenhouse or Ashby board"`
+		Keywords *string `json:"keywords,omitempty" jsonschema:"Separated by commas; one has to be in the title"`
+		Location *string `json:"location,omitempty"`
+		Levels   *string `json:"levels,omitempty" jsonschema:"Any of 1, 2 and 3, for example 2,3; blank for every level"`
+		Remote   *bool   `json:"remote,omitempty" jsonschema:"Only remote postings"`
+		Days     *int    `json:"days,omitempty" jsonschema:"Oldest posting to show, 0 to 365; 0 shows every age"`
+	}
+	addAuditedTool(srv, s, &mcp.Tool{
+		Name:        "save_employer_search",
+		Description: "Add or edit a saved search of an employer's Greenhouse or Ashby board. A new one needs name, company and board_url; on an edit, omitted fields are preserved. The server checks saved boards on its own every few hours.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in searchIn) (*mcp.CallToolResult, map[string]any, error) {
+		save := EmployerSearchIn{ID: in.SearchID}
+		if in.SearchID != 0 {
+			list, err := s.ListEmployerSearches(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			i := slices.IndexFunc(list, func(es EmployerSearch) bool { return es.ID == in.SearchID })
+			if i < 0 {
+				return nil, nil, ErrNotFound
+			}
+			es := list[i]
+			save = EmployerSearchIn{ID: es.ID, Name: es.Name, Company: es.Company, BoardURL: es.BoardURL, Keywords: es.Keywords, Location: es.Location, Levels: es.Levels, Remote: es.Remote, Days: es.Days}
+		}
+		setIf(&save.Name, in.Name)
+		setIf(&save.Company, in.Company)
+		setIf(&save.BoardURL, in.BoardURL)
+		setIf(&save.Keywords, in.Keywords)
+		setIf(&save.Location, in.Location)
+		setIf(&save.Levels, in.Levels)
+		setIf(&save.Remote, in.Remote)
+		setIf(&save.Days, in.Days)
+		id, err := s.SaveEmployerSearchIn(ctx, save)
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, map[string]any{"saved": true, "search_id": id}, nil
+	})
+}
+
+func setIf[T any](dst *T, v *T) {
+	if v != nil {
+		*dst = *v
+	}
 }

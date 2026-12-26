@@ -15,6 +15,7 @@ import (
 	"github.com/monstercameron/GoWebFrameWidgets/kit"
 	"github.com/monstercameron/GoWebFrameWidgets/widgets"
 
+	"github.com/monstercameron/earlcameroncom2027/glyph"
 	"github.com/monstercameron/earlcameroncom2027/watch"
 )
 
@@ -30,6 +31,9 @@ type watchLobby struct {
 
 	joinCode, joinName, joinPin, joinErr *rx.Signal[string]
 	joinBusy, askPin                     *rx.Signal[bool]
+	invited                              bool   // the address brought a room's code
+	filled                               string // the name the page put in the field, not the visitor
+	toaster                              *widgets.Toaster
 
 	refresh func()
 }
@@ -40,6 +44,16 @@ func (l *watchLobby) enter(roomID string) {
 	if l.rc != nil {
 		goPage(l.rc, watchPathFor(l.lang, roomID))
 	}
+}
+
+// fillName puts the name last used here in the field, the owner's or a guest's,
+// unless someone has typed there.
+func (l *watchLobby) fillName(owner bool) {
+	if l.joinName.Peek() != l.filled {
+		return
+	}
+	l.filled = watchNameFor(owner)
+	l.joinName.Set(l.filled)
 }
 
 // watchLobbyPoll is how often the list of rooms is asked for again.
@@ -67,9 +81,11 @@ func WatchLobbyPage(ctx context.Context, rc *router.Context) h.Node {
 		lang: lang, rc: rc,
 		loaded: rx.New(false), locked: rx.New(false), owner: owner, lockBusy: rx.New(false), err: rx.New(""),
 		rooms:    rx.NewKeyedList(nil, func(r watch.OwnedRoom) string { return r.ID }),
-		joinCode: rx.New(invite), joinName: rx.New(watchSavedName()), joinPin: rx.New(""), joinErr: rx.New(""),
-		joinBusy: rx.New(false), askPin: rx.New(false),
+		joinCode: rx.New(invite), joinName: rx.New(""), joinPin: rx.New(""), joinErr: rx.New(""),
+		joinBusy: rx.New(false), askPin: rx.New(false), invited: invite != "",
+		toaster: watchToaster(ctx, lang, theme, widgets.ToastBottomEnd),
 	}
+	l.fillName(owner.Peek())
 
 	gone := false
 	focused := false
@@ -82,7 +98,7 @@ func WatchLobbyPage(ctx context.Context, rc *router.Context) h.Node {
 	}
 	rx.OnCleanup(ctx, func() { gone = true; stopWait() })
 	l.refresh = func() {
-		watchFetchStatus(func(st watch.LobbyStatus, err error) {
+		watchFetchStatus(watch.NormalizeRoomID(l.joinCode.Peek()), func(st watch.LobbyStatus, err error) {
 			if gone {
 				return
 			}
@@ -94,6 +110,10 @@ func WatchLobbyPage(ctx context.Context, rc *router.Context) h.Node {
 				l.locked.Set(st.SiteLocked)
 				l.owner.Set(st.IsOwner)
 				l.rooms.SetAll(st.Rooms)
+				l.fillName(st.IsOwner)
+				if st.NeedsPin && !st.IsOwner {
+					l.askPin.Set(true)
+				}
 				l.loaded.Set(true)
 			})
 			// If a prefilled invite link points to a room this browser already belongs to, enter it directly.
@@ -109,11 +129,7 @@ func WatchLobbyPage(ctx context.Context, rc *router.Context) h.Node {
 				stopWait()
 				if !st.IsOwner && !focused {
 					focused = true
-					if invite != "" {
-						watchFocus(`[name="display_name"]`)
-					} else {
-						watchFocus(`[name="room_code"]`)
-					}
+					watchFocus(watchDoorFocus(l.joinCode.Peek(), l.joinName.Peek(), l.askPin.Peek()))
 				}
 			} else if stopWaiting == nil {
 				stopWaiting = watchOpenWaitingSSE(func() {
@@ -160,6 +176,7 @@ func WatchLobbyPage(ctx context.Context, rc *router.Context) h.Node {
 				)
 			},
 		}),
+		l.toaster.Node(ctx),
 		// Only the owner's page has this; a guest's has no trace of it.
 		h.If(l.owner.Get, l.ownerStrip),
 		h.Main(h.ID("main"), h.TabIndex(-1), mainFocus.Sheet(), widgets.Container(ctx, widgets.ContainerOpts{
@@ -185,7 +202,7 @@ func WatchLobbyPage(ctx context.Context, rc *router.Context) h.Node {
 							),
 						),
 						h.If(func(t *rx.Track) bool { return l.rooms.Len(t) > 0 && !waiting(t) }, func(ctx context.Context) h.Node {
-							return l.roomList(ctx, "yourRooms")
+							return h.Div(watchStack.Sheet(), watchErr(lang, l.err.Get), l.roomList(ctx, "yourRooms"))
 						}),
 					)
 				})
@@ -203,7 +220,10 @@ func (l *watchLobby) waitingRoom(ctx context.Context) h.Node {
 		}),
 		h.Div(watchRow.Sheet(),
 			kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit(l.t("checkAgain")), Leading: cue("refresh"), Variant: kit.Secondary, OnClick: l.refresh}),
-			h.A(watchQuietLink.Sheet(), h.Href("/admin/login?next="+watchPathFor(l.lang, "")), h.T(l.t("ownerSignIn"))),
+			// Whoever came by an invite is a guest, and has no use for a sign-in.
+			h.If(func(*rx.Track) bool { return !l.invited }, func(context.Context) h.Node {
+				return h.A(watchQuietLink.Sheet(), h.Href("/admin/login?next="+watchPathFor(l.lang, "")), h.T(l.t("ownerSignIn")))
+			}),
 		),
 	)
 }
@@ -215,27 +235,29 @@ func (l *watchLobby) join() {
 	code := watch.NormalizeRoomID(l.joinCode.Peek())
 	if !watch.IsRoomID(code) {
 		l.joinErr.Set("invalid_code")
+		watchFocus(watchCodeField)
 		return
 	}
 	l.joinBusy.Set(true)
 	l.joinErr.Set("")
-	watchLobbyJoin(code, l.joinName.Peek(), l.joinPin.Peek(), func(roomID, errCode string) {
+	name := l.joinName.Peek()
+	watchLobbyJoin(code, name, l.joinPin.Peek(), func(roomID, errCode string) {
 		if errCode == "" {
+			watchSaveName(l.owner.Peek(), name)
 			l.enter(roomID) // stays busy: the next page is on its way
 			return
 		}
 		l.joinBusy.Set(false)
 		switch errCode {
 		case "pin_required":
-			if l.askPin.Peek() {
-				errCode = "pin_wrong"
-			}
 			l.askPin.Set(true)
-			watchFocus(`[name="room_pin"]`)
 		case "site_locked":
 			l.refresh()
 		}
 		l.joinErr.Set(errCode)
+		if field := watchErrField(errCode); field != "" {
+			watchFocus(field)
+		}
 	})
 }
 
@@ -288,6 +310,10 @@ func (l *watchLobby) roomList(ctx context.Context, title string) h.Node {
 func (l *watchLobby) roomCard(ctx context.Context, row rx.Read[watch.OwnedRoom]) h.Node {
 	id := row.Peek().ID
 	copied, mark := watchCopied(ctx)
+	send, icon := "copyLinkBtn", "copy"
+	if watchCanShare() {
+		send, icon = "inviteFriends", "share"
+	}
 	return h.Li(watchRoomCard.Sheet(), h.Data("ec", "watch-room-card"),
 		h.Div(watchRoomHead.Sheet(),
 			h.H3(watchRoomCode.Sheet(), h.Attr("title", id), h.T(id)),
@@ -319,10 +345,10 @@ func (l *watchLobby) roomCard(ctx context.Context, row rx.Read[watch.OwnedRoom])
 					if copied.Get(t) {
 						return l.t("copied")
 					}
-					return l.t("copyLinkBtn")
+					return l.t(send)
 				}),
-				Leading: cue("copy"), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeSm},
-				OnClick: func() { watchCopyText(watchInviteURL(l.lang, id), mark) },
+				Leading: cue(glyph.Name(icon)), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeSm},
+				OnClick: func() { watchInvite(l.lang, id, l.toaster, mark) },
 			}),
 			h.If(func(t *rx.Track) bool { return row.Get(t).Owned }, func(ctx context.Context) h.Node {
 				return kit.Button(ctx, kit.ButtonOpts{
@@ -373,13 +399,8 @@ func (l *watchLobby) ownerView(ctx context.Context) h.Node {
 }
 
 func (l *watchLobby) createForm(ctx context.Context) h.Node {
-	name := rx.New(watchSavedName())
-	if name.Peek() == "" {
-		name.Set("Earl") // this view is only ever the owner's
-		if l.joinName.Peek() == "" {
-			l.joinName.Set("Earl")
-		}
-	}
+	name := rx.New(watchNameFor(true)) // this view is only ever the owner's
+	l.fillName(true)
 	code, pin, mode, failed := rx.New(""), rx.New(""), rx.New(string(watch.ControlDefault)), rx.New("")
 	approval, busy := rx.New(false), rx.New(false)
 	submit := func() {
@@ -399,6 +420,7 @@ func (l *watchLobby) createForm(ctx context.Context) h.Node {
 				failed.Set(errCode)
 				return
 			}
+			watchSaveName(true, name.Peek())
 			l.enter(roomID)
 		})
 	}

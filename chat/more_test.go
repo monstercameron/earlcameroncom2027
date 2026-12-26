@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -357,19 +358,39 @@ func TestTasks(t *testing.T) {
 		return turn{Text: answer}
 	})
 	ctx := context.Background()
-	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
-	c.Store.now = func() time.Time { return now }
+	// A run still looks at the clock while it winds down, so setting it has to
+	// be safe.
+	var clock atomic.Int64
+	clock.Store(time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC).UnixMilli())
+	c.Store.now = func() time.Time { return time.UnixMilli(clock.Load()).UTC() }
 	_ = c.Store.SetSetting(ctx, "tz", "America/New_York")
 	_, m := put(t, c, Conv{}, `save_task {"title":"Price","prompt":"What does it cost?","every":"day","time":"09:00","times":4,"watch":true}`)
 	if !strings.Contains(m.Plain(), "next on Tuesday 22 December 2026 at 09:00") {
 		t.Fatal(m.Plain())
 	}
+	soon := func(what string, ok func() bool) {
+		t.Helper()
+		for range 1000 {
+			if ok() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal(what)
+	}
+	ran := 0
 	due := func() Schedule {
-		now = now.Add(24 * time.Hour)
+		t.Helper()
+		clock.Add((24 * time.Hour).Milliseconds())
 		c.dueTasks(ctx)
 		l, _ := c.Store.Schedules(ctx)
 		wait(t, c, l[0].ConvID)
-		time.Sleep(20 * time.Millisecond)
+		ran++
+		// The chat is free a moment before the run is written down.
+		soon("the run was never recorded", func() bool {
+			runs, _ := c.Store.TaskRuns(ctx, l[0].ID)
+			return len(runs) == ran && runs[0].Status != "running"
+		})
 		return l[0]
 	}
 	s := due()
@@ -393,9 +414,10 @@ func TestTasks(t *testing.T) {
 	}
 	answer = "It is 12 now."
 	due()
-	if cv, _ = c.Store.Conv(ctx, s.ConvID); cv.Leaf == leaf || !cv.Unread {
-		t.Error("a change should be told")
-	}
+	soon("a change should be told", func() bool { // marked after the run is recorded
+		cv, _ = c.Store.Conv(ctx, s.ConvID)
+		return cv.Leaf != leaf && cv.Unread
+	})
 	if s = due(); s.Enabled {
 		t.Error("it had only so many runs")
 	}

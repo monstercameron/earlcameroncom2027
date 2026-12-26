@@ -94,10 +94,8 @@ func TestJobsWords(t *testing.T) {
 			t.Errorf("got %q, want %q", c.got, c.want)
 		}
 	}
-	// Jobs without a value come last, whichever way the column is sorted. The
-	// table turns the order round when it goes down.
-	if jobsBlankLast("", "2026-01-01", false) <= 0 || -jobsBlankLast("", "2026-01-01", true) <= 0 {
-		t.Error("a blank sorts before a date")
+	if got := jobsMissing(JobCardOut{MissingSkills: []string{"Go", "SQL"}, MissingSkillsCount: 5}); got != "Missing Go, SQL and 3 more" {
+		t.Errorf("%q", got)
 	}
 	if jobsPages(12, 12) != 0 || jobsPages(13, 12) != 12 {
 		t.Error("a table that fits has pages, or one that does not has none")

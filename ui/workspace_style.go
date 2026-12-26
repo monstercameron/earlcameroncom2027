@@ -59,8 +59,9 @@ var (
 	wsMenuRow  = typedSheet(css.DisplayFlex(), css.ItemsCenter(), css.JustifyBetween(), css.Gap(css.Length("var(--fw-space-sm)")))
 
 	// The owner's way back from the guests' side of Watch: as high as the
-	// workspace's bar, and in line with the page's own column.
-	wsReturn    = typedSheet(css.Decls("display: flex; flex-wrap: wrap; align-items: center; gap: var(--fw-space-xs) var(--fw-space-md); box-sizing: border-box; min-block-size: var(--ws-bar); padding: var(--fw-space-xs) max(clamp(1rem, 4vw, 2.5rem), calc((100% - 75rem) / 2)); background: color-mix(in srgb, var(--ws-watch) 12%, var(--fw-surface)); border-block-end: var(--fw-border-width) solid var(--ws-watch)"))
+	// workspace's bar, and in line with the page's own column. A stronger tint
+	// takes the switch's soft text under 4.5:1 in the dark theme.
+	wsReturn    = typedSheet(css.Decls("display: flex; flex-wrap: wrap; align-items: center; gap: var(--fw-space-xs) var(--fw-space-md); box-sizing: border-box; min-block-size: var(--ws-bar); padding: var(--fw-space-xs) max(clamp(1rem, 4vw, 2.5rem), calc((100% - 75rem) / 2)); background: color-mix(in srgb, var(--ws-watch) 8%, var(--fw-surface)); border-block-end: var(--fw-border-width) solid var(--ws-watch)"))
 	wsReturnGap = typedSheet(css.Decls("flex: 1 1 0"))
 
 	// Security & Tokens.
@@ -96,6 +97,10 @@ var wsTokens = []css.GlobalRule{
 }
 
 var workspaceGlobals = append(wsAccentRules(), []css.GlobalRule{
+	// What takes the focus, or what a link leads to, stops clear of the sticky
+	// header and, on phones, of the bar at the bottom. The first is the header's
+	// 3.5rem (--ws-bar, which :root can't see) and room to breathe.
+	css.Global(css.LayerBaseState, `:root:has([data-ec="ws-header"])`, css.Decls("scroll-padding-top: 4.5rem; scroll-padding-bottom: calc(var(--w-bottom-bar-space, 0px) + var(--fw-space-sm))")),
 	css.Global(css.LayerBaseState, `[data-ec="ws-link"] svg[data-glyph], [data-ec="ws-back"] svg[data-glyph]`, css.Color("var(--ws-accent)")),
 	// The label keeps the room of its semibold form, so the current section
 	// doesn't move the others.
@@ -114,10 +119,10 @@ var workspaceGlobals = append(wsAccentRules(), []css.GlobalRule{
 	css.Global(css.LayerBaseState, `[role="option"][data-active="true"] [data-ws-accent]`, css.Color("currentColor")),
 	// On a phone a chat's name needs the room more than the word Share does.
 	css.GlobalMedia(css.LayerBaseState, "(width < 40rem)", `[data-ec="ws-end"] [data-ec="act-share"] > span:not([aria-hidden])`, css.Decls("position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap")),
-	// Where room is short, Jump loses its key hint, then its word; the
-	// switcher keeps its words and drops its glyphs.
+	// Where room is short, Jump loses its key hint, then its word, which stays
+	// as its name; the switcher keeps its words and drops its glyphs.
 	css.GlobalMedia(css.LayerBaseState, "(width < 88rem)", `[data-ec="ws-jump"] button > :last-child`, css.Decls("display: none")),
-	css.GlobalMedia(css.LayerBaseState, "(width < 80rem)", `[data-ec="ws-jump"] button > :not(:first-child)`, css.Decls("display: none")),
+	css.GlobalMedia(css.LayerBaseState, "(width < 80rem)", `[data-ec="ws-jump"] button > :not(:first-child):not(:last-child)`, css.Decls("position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap")),
 	css.GlobalMedia(css.LayerBaseState, "(min-width: 64rem) and (width < 88rem)", `[data-ec="ws-nav"] svg[data-glyph]`, css.Decls("display: none")),
 	css.GlobalMedia(css.LayerBaseState, "(min-width: 64rem) and (width < 76rem)", `[data-ec="ws-nav"] [data-ec="ws-link"]`, css.Decls("padding-inline: 0.45rem")),
 	css.GlobalMedia(css.LayerBaseState, "print", `[data-ec="ws-header"], [data-bottom-bar]`, css.Decls("display: none")),

@@ -35,6 +35,8 @@ const jobsMCPConfig = `{
   }
 }`
 
+const jobsMCPCommand = `claude mcp add --transport http jobs ` + jobsMCPAddress + ` --header "Authorization: Bearer YOUR_TOKEN"`
+
 func jobsBytes(n int64) string {
 	if n < 1<<20 {
 		return strconv.FormatInt(n>>10, 10) + " KB"
@@ -155,6 +157,8 @@ func JobsDataPage(ctx context.Context, _ *router.Context, data rx.Read[JobDataSu
 					h.Li(h.T("Add this to the assistant's settings, with your token in place of "), h.Code(wsMono.Sheet(), h.T("YOUR_TOKEN")), h.T(".")),
 				),
 				widgets.CodeBlock(ctx, widgets.CodeBlockOpts{Code: jobsMCPConfig, Language: "json", Label: kit.Lit("MCP settings"), Wrap: true}),
+				h.P(jobsNote.Sheet(), h.T("In Claude Code, this command does the same:")),
+				widgets.CopyField(ctx, widgets.CopyFieldOpts{Value: jobsMCPCommand, Label: kit.Lit("Command for Claude Code"), NoSigil: true}),
 				h.P(jobsNote.Sheet(), h.T("Some assistants only ask for the address:")),
 				widgets.CopyField(ctx, widgets.CopyFieldOpts{Value: jobsMCPAddress, Label: kit.Lit("MCP address"), NoSigil: true}),
 			),
@@ -164,22 +168,29 @@ func JobsDataPage(ctx context.Context, _ *router.Context, data rx.Read[JobDataSu
 					h.H2(jobsPanelTitle.Sheet(), h.T("What assistants did")),
 					kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Refresh"), Leading: cue("refresh"), Variant: kit.Ghost, Common: kit.Common{Size: kit.SizeSm}, OnClick: refresh}),
 				),
-				widgets.Table(ctx, widgets.TableOpts[MCPAuditOut]{
-					Common: kit.Common{AriaLabel: kit.Lit("Calls over MCP")}, Rows: audit, Key: func(r MCPAuditOut) string { return strconv.FormatInt(r.ID, 10) },
-					Dense: true, Ruled: true, Stack: true, PageSize: jobsPages(len(data.Peek().MCPAudit), 20), Empty: kit.Lit("No assistant has called yet."),
-					Columns: []widgets.Column[MCPAuditOut]{
-						{ID: "at", Title: kit.Lit("When (UTC)"), NoWrap: true, Value: func(r MCPAuditOut) string { return jobsDay(r.At) }},
-						{ID: "tool", Title: kit.Lit("Tool"), RowHeader: true, Look: widgets.LookCode, Value: func(r MCPAuditOut) string { return r.Tool }},
-						{ID: "ok", Title: kit.Lit("Result"), NoWrap: true, Value: func(r MCPAuditOut) string { return strconv.FormatBool(r.OK) }, Cell: func(_ context.Context, r MCPAuditOut) h.Node {
-							if r.OK {
-								return jobsSignalNode("good", "Done")
-							}
-							return jobsSignalNode("poor", "Failed")
-						}},
-						{ID: "ms", Title: kit.Lit("Took"), Numeric: true, NoWrap: true, Value: func(r MCPAuditOut) string { return fmt.Sprintf("%d ms", r.DurationMs) }},
-						{ID: "token", Title: kit.Lit("Token"), NoWrap: true, Look: widgets.LookCode, Value: func(r MCPAuditOut) string { return firstNonEmptyUI(r.TokenPrefix, "–") }},
-						{ID: "summary", Title: kit.Lit("Details"), Value: func(r MCPAuditOut) string { return firstNonEmptyUI(r.Summary, "–") }},
-					},
+				// An empty stacked table has a row without cells, which a screen reader
+				// cannot make sense of.
+				h.Key(func(t *rx.Track) int { return jobsPages(len(audit.Get(t)), 20) + min(len(audit.Get(t)), 1) }, func(ctx context.Context, _ int) h.Node {
+					if len(audit.Peek()) == 0 {
+						return h.P(jobsNote.Sheet(), h.T("No assistant has called yet."))
+					}
+					return widgets.Table(ctx, widgets.TableOpts[MCPAuditOut]{
+						Common: kit.Common{AriaLabel: kit.Lit("Calls over MCP")}, Rows: audit, Key: func(r MCPAuditOut) string { return strconv.FormatInt(r.ID, 10) },
+						Dense: true, Ruled: true, Stack: true, PageSize: jobsPages(len(audit.Peek()), 20),
+						Columns: []widgets.Column[MCPAuditOut]{
+							{ID: "at", Title: kit.Lit("When (UTC)"), NoWrap: true, Value: func(r MCPAuditOut) string { return jobsDay(r.At) }},
+							{ID: "tool", Title: kit.Lit("Tool"), RowHeader: true, Look: widgets.LookCode, Value: func(r MCPAuditOut) string { return r.Tool }},
+							{ID: "ok", Title: kit.Lit("Result"), NoWrap: true, Value: func(r MCPAuditOut) string { return strconv.FormatBool(r.OK) }, Cell: func(_ context.Context, r MCPAuditOut) h.Node {
+								if r.OK {
+									return jobsSignalNode("good", "Done")
+								}
+								return jobsSignalNode("poor", "Failed")
+							}},
+							{ID: "ms", Title: kit.Lit("Took"), Numeric: true, NoWrap: true, Value: func(r MCPAuditOut) string { return fmt.Sprintf("%d ms", r.DurationMs) }},
+							{ID: "token", Title: kit.Lit("Token"), NoWrap: true, Look: widgets.LookCode, Value: func(r MCPAuditOut) string { return firstNonEmptyUI(r.TokenPrefix, "–") }},
+							{ID: "summary", Title: kit.Lit("Details"), Value: func(r MCPAuditOut) string { return firstNonEmptyUI(r.Summary, "–") }},
+						},
+					})
 				}),
 			),
 		)

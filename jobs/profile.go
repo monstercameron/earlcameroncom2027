@@ -93,8 +93,30 @@ var validProfileSections = map[string]string{
 	"education":  "education entry",
 }
 
-// LoadProfile reads profile_fields, profile_entries, and base_resume.
+// LoadProfile is ReadProfile with BaseCheck, the audit of the base résumé. The
+// audit costs far more than the reading, so only a caller that shows it asks.
 func (s *Store) LoadProfile(ctx context.Context) (Profile, error) {
+	p, err := s.ReadProfile(ctx)
+	if err != nil {
+		return p, err
+	}
+	if text := p.BaseText(); strings.TrimSpace(text) != "" {
+		p.BaseCheck = CheckResume(text, p, "", "")
+	}
+	return p, nil
+}
+
+// BaseText is the saved base résumé, or without one the profile's own text.
+func (p Profile) BaseText() string {
+	if strings.TrimSpace(p.BaseResume) == "" {
+		return p.GeneratedText
+	}
+	return p.BaseResume
+}
+
+// ReadProfile reads profile_fields, profile_entries, and base_resume. It leaves
+// BaseCheck empty.
+func (s *Store) ReadProfile(ctx context.Context) (Profile, error) {
 	db := s.conn()
 	p := Profile{Fields: map[string]string{}}
 	rows, err := db.QueryContext(ctx, `SELECT key, value FROM profile_fields`)
@@ -160,13 +182,6 @@ func (s *Store) LoadProfile(ctx context.Context) (Profile, error) {
 		return p, err
 	}
 	p.BaseResume = base
-	checkText := base
-	if strings.TrimSpace(checkText) == "" {
-		checkText = p.GeneratedText
-	}
-	if strings.TrimSpace(checkText) != "" {
-		p.BaseCheck = CheckResume(checkText, p, "", "")
-	}
 	return p, nil
 }
 
@@ -186,6 +201,9 @@ func (s *Store) SaveProfileFields(ctx context.Context, values map[string]string)
 		if !allowed[k] {
 			continue
 		}
+		if err := cleanFields(textIn{"That answer", &v, maxProse}); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO profile_fields(key, value) VALUES(?, ?)
 			ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP`, k, strings.TrimSpace(v)); err != nil {
 			return err
@@ -199,6 +217,9 @@ func (s *Store) SaveProfileEntry(ctx context.Context, e ProfileEntry) (int64, er
 	noun := validProfileSections[e.Section]
 	if noun == "" {
 		return 0, InputError("Unknown profile section.")
+	}
+	if err := cleanFields(textIn{"The title", &e.Title, maxLine}, textIn{"The organization", &e.Org, maxLine}, textIn{"The place", &e.Place, maxLine}, textIn{"The link", &e.URL, maxURL}, textIn{"The text", &e.Bullets, maxProse}); err != nil {
+		return 0, err
 	}
 	e.Title = strings.TrimSpace(e.Title)
 	if e.Title == "" {
@@ -303,6 +324,9 @@ func (s *Store) GetBaseResume(ctx context.Context) (string, error) {
 
 // SetBaseResume replaces the saved base résumé in tracker_settings.
 func (s *Store) SetBaseResume(ctx context.Context, content string) error {
+	if err := cleanFields(textIn{"The résumé", &content, maxProse}); err != nil {
+		return err
+	}
 	_, err := s.conn().ExecContext(ctx, `INSERT INTO tracker_settings(key, value) VALUES('base_resume', ?)
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP`, strings.TrimSpace(content))
 	return err
@@ -310,7 +334,7 @@ func (s *Store) SetBaseResume(ctx context.Context, content string) error {
 
 // ProfileToBaseResume renders the structured profile and saves it as base_resume.
 func (s *Store) ProfileToBaseResume(ctx context.Context) (string, error) {
-	p, err := s.LoadProfile(ctx)
+	p, err := s.ReadProfile(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -456,10 +480,10 @@ func splitItems(s string) []string {
 
 func parseMonth(s string) (time.Time, bool, bool) {
 	s = strings.TrimSpace(s)
-	if t, err := time.Parse("2006-01", s); err == nil {
+	if t, err := time.Parse("2006-01", s); err == nil && plausibleYear(t) {
 		return t, true, true
 	}
-	if t, err := time.Parse("2006", s); err == nil {
+	if t, err := time.Parse("2006", s); err == nil && plausibleYear(t) {
 		return t, false, true
 	}
 	return time.Time{}, false, false

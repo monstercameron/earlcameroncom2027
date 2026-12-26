@@ -1,0 +1,76 @@
+#!/bin/sh
+# ec-deploy-release.sh — pin an immutable v* image tag for earlcameron.com and
+# roll it out with a blocking healthcheck gate.
+#
+# Records the previous tag in .previous-tag so rollback is just another release:
+#   sh /opt/earlcameron2027/src/deploy/ec-deploy-release.sh "$(cat /opt/earlcameron2027/.previous-tag)"
+#
+# Usage:
+#   sh ec-deploy-release.sh v1.0.0 [/opt/earlcameron2027]
+set -eu
+
+TAG="${1:-}"
+APP_DIR="${2:-/opt/earlcameron2027}"
+HEALTH_RETRIES="${EC_HEALTH_RETRIES:-30}"
+HEALTH_INTERVAL="${EC_HEALTH_INTERVAL:-5}"
+CONTAINER_NAME="${EC_CONTAINER_NAME:-earlcameron2027}"
+IMAGE_REPO="ghcr.io/monstercameron/earlcameroncom2027"
+
+log() { printf '[ec-deploy-release] %s\n' "$1"; }
+die() { printf '[ec-deploy-release] ERROR: %s\n' "$1" >&2; exit 1; }
+
+[ -n "$TAG" ] || die "usage: ec-deploy-release.sh <vX.Y.Z> [app-dir] — no tag given"
+case "$TAG" in
+    latest) die "refusing to deploy 'latest' — pin an immutable v<semver> tag" ;;
+    v*) ;;
+    *) die "refusing non-version tag '$TAG' — expected v<semver>" ;;
+esac
+
+COMPOSE_FILE="$APP_DIR/compose.yaml"
+[ -f "$COMPOSE_FILE" ] || die "$COMPOSE_FILE missing"
+
+cd "$APP_DIR"
+log "deploying tag: $TAG"
+
+prev=$(grep -oE 'earlcameroncom2027:[^[:space:}]+' "$COMPOSE_FILE" | head -n1 | sed 's/^.*://' || true)
+if [ -n "$prev" ] && [ "$prev" != "$TAG" ]; then
+    echo "$prev" > "$APP_DIR/.previous-tag"
+    log "recorded previous tag for rollback: $prev"
+fi
+
+# Pin the immutable tag directly on the image: line (handles both plain and ${IMAGE:-...} forms).
+sed -i -E "s|^([[:space:]]*image:[[:space:]]*).*earlcameroncom2027:.*|\1${IMAGE_REPO}:${TAG}|" "$COMPOSE_FILE"
+grep -q "${IMAGE_REPO}:${TAG}" "$COMPOSE_FILE" \
+    || die "failed to write ${IMAGE_REPO}:${TAG} into $COMPOSE_FILE — check the image: line format"
+log "compose.yaml now pins $TAG"
+
+log "pulling ${IMAGE_REPO}:${TAG}..."
+docker compose -f "$COMPOSE_FILE" pull
+
+log "recreating container..."
+docker compose -f "$COMPOSE_FILE" up -d --remove-orphans
+
+# SQLite has one writer, so compose's stop-then-start recreate gap is intentional.
+log "waiting for healthy (up to $((HEALTH_RETRIES * HEALTH_INTERVAL))s)..."
+i=0
+while [ "$i" -lt "$HEALTH_RETRIES" ]; do
+    status=$(docker inspect -f '{{.State.Health.Status}}' "$CONTAINER_NAME" 2>/dev/null || echo "starting")
+    case "$status" in
+        healthy)
+            log "healthy after $((i * HEALTH_INTERVAL))s"
+            log "deploy of $TAG complete"
+            exit 0
+            ;;
+        unhealthy)
+            log "container reported UNHEALTHY — last 50 log lines:"
+            docker compose -f "$COMPOSE_FILE" logs --tail=50 || true
+            die "release $TAG never became healthy (unhealthy) — roll back with: sh $0 \$(cat $APP_DIR/.previous-tag)"
+            ;;
+    esac
+    i=$((i + 1))
+    sleep "$HEALTH_INTERVAL"
+done
+
+log "timed out waiting for healthy — last 50 log lines:"
+docker compose -f "$COMPOSE_FILE" logs --tail=50 || true
+die "release $TAG never became healthy within $((HEALTH_RETRIES * HEALTH_INTERVAL))s — roll back with: sh $0 \$(cat $APP_DIR/.previous-tag)"

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/monstercameron/earlcameroncom2027/chat"
 	"github.com/monstercameron/earlcameroncom2027/jobs"
@@ -27,4 +28,20 @@ func openJobs(ctx context.Context, dir string, chatSvc *chat.Chat, logger *slog.
 		logger.Info("jobs on", "db", s.DBPath(), "leads", st.TotalLeads, "active", st.ActivePipeline, "overdue", st.OverdueFollowUps)
 	}
 	return s, nil
+}
+
+// watchBoards keeps the saved employer searches fresh until ctx ends. The
+// returned stop ends the watch and waits for a check in progress, so the
+// database can be closed after it.
+func watchBoards(ctx context.Context, s *jobs.Store) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.MonitorEmployerSearches(ctx, time.Hour)
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }

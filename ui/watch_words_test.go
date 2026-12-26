@@ -35,7 +35,15 @@ func TestWatchWords(t *testing.T) {
 		}
 	}
 
-	need := map[string]string{}
+	// A Spanish text that reads like the English one was most likely forgotten.
+	same := []string{"auto", "hasPin", "hubBtn", "watchAdminBtn", "createPinLabel", "tabChat", "subsColor", "font_sans", "font_serif", "font_mono"}
+	for key, v := range watchStrings["en"] {
+		if watchStrings["es"][key] == v && !slices.Contains(same, key) {
+			t.Errorf("%q reads %q in both languages", key, v)
+		}
+	}
+
+	need := map[string]string{"skipSecond": "watchSkip", "skipSeconds": "watchSkip"}
 	for _, m := range watchModes {
 		need["mode_"+m], need["mode_"+m+"_note"] = "watchModes", "watchModes"
 	}
@@ -88,7 +96,7 @@ func TestWatchWords(t *testing.T) {
 // The server's errors have their own words in both languages. Those that only
 // the owner's API or a script can meet are allowed to read as the general one.
 func TestWatchErrorWords(t *testing.T) {
-	for _, code := range []string{"room_not_found", "pin_required", "site_locked", "youtube_failed", "enrich_failed", "media_network"} {
+	for _, code := range []string{"room_not_found", "pin_required", "site_locked", "youtube_failed", "enrich_failed", "media_network", "pin_wrong", "pin_throttled", "kicked", "denied_wait", "name_taken", "media_busy", "file_exists", "chat_slow_down"} {
 		for _, lang := range []string{"en", "es"} {
 			if watchErrText(lang, code) == wt(lang, "err_failed") {
 				t.Errorf("%s has no words for %s", lang, code)

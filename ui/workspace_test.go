@@ -343,6 +343,7 @@ func TestWorkspaceHeaderIsTheSameEverywhere(t *testing.T) {
 		for hook, want := range map[string]int{
 			`data-ec="ws-header"`: 1, `data-ec="ws-brand"`: 1, `data-ec="ws-link"`: len(workspaceDests), `data-ec="ws-jump"`: 1,
 			`data-ec="act-signout"`: 1, `data-testid="mode-toggle"`: 1, `id="main"`: 1, `data-ec="ws-bar"`: 0,
+			`aria-label="Jump`: 0, // its name is its visible word
 		} {
 			if strings.HasPrefix(path, "/chat") && hook == `id="main"` {
 				continue // the browser draws it

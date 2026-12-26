@@ -3,7 +3,6 @@
 package ui
 
 import (
-	"strings"
 	"syscall/js"
 
 	"github.com/monstercameron/GoWebFrameWerks/h"
@@ -47,13 +46,9 @@ func jobsUploadFromInput(inputID, endpoint string, done func(body string, ok boo
 		resp.Call("text").Call("then", thenText)
 		return nil
 	})
-	onCatch = js.FuncOf(func(_ js.Value, args []js.Value) any {
+	onCatch = js.FuncOf(func(js.Value, []js.Value) any {
 		defer onCatch.Release()
-		msg := "Upload failed."
-		if len(args) > 0 {
-			msg = args[0].String()
-		}
-		done("", false, msg)
+		done("", false, "The file did not reach the server. Check the connection and try again.")
 		return nil
 	})
 	js.Global().Call("fetch", endpoint, opts).Call("then", thenResp).Call("catch", onCatch)
@@ -69,10 +64,13 @@ func jobsFocusByID(id string) {
 // jobsOpenTab opens a posting beside the page. Its address was typed or read
 // from a job board, so only a web address is followed.
 func jobsOpenTab(url string) {
-	if strings.HasPrefix(url, "https://") || strings.HasPrefix(url, "http://") {
+	if url = jobsWebURL(url); url != "" {
 		js.Global().Call("open", url, "_blank", "noopener,noreferrer")
 	}
 }
+
+// jobsConfirm asks at once: the router has to know whether to go on.
+func jobsConfirm(question string) bool { return js.Global().Call("confirm", question).Truthy() }
 
 // jobsBlur leaves the field that has the cursor.
 func jobsBlur() {
@@ -80,6 +78,31 @@ func jobsBlur() {
 	if !el.IsNull() && !el.IsUndefined() {
 		el.Call("blur")
 	}
+}
+
+// jobsFocusLost says that nothing has the focus. When the element that had it is
+// drawn again, the browser gives it to the page as a whole.
+func jobsFocusLost() bool {
+	el := js.Global().Get("document").Get("activeElement")
+	if el.IsNull() || el.IsUndefined() {
+		return true
+	}
+	tag := el.Get("tagName").String()
+	return tag == "BODY" || tag == "MAIN"
+}
+
+// jobsFocusFirst focuses the first match of the selector, if there is one.
+func jobsFocusFirst(selector string) {
+	if el := js.Global().Get("document").Call("querySelector", selector); !el.IsNull() {
+		el.Call("focus")
+	}
+}
+
+// jobsFocusIn says whether what has the focus is, or is inside, a match of the
+// selector.
+func jobsFocusIn(selector string) bool {
+	el := js.Global().Get("document").Get("activeElement")
+	return !el.IsNull() && !el.IsUndefined() && !el.Call("closest", selector).IsNull()
 }
 
 func jobsIsTypingTarget() bool {

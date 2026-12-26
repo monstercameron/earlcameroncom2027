@@ -409,7 +409,8 @@ func label(name string, a map[string]any) string {
 		return "Wrote in your notebook"
 	case "delete_from_notebook":
 		return "Deleted from your notebook"
-	case "jobs_summary", "jobs_search", "jobs_get", "jobs_followups", "jobs_profile_gaps", "jobs_compare_resume", "jobs_update":
+	case "jobs_summary", "jobs_search", "jobs_get", "jobs_followups", "jobs_profile_gaps", "jobs_compare_resume", "jobs_update",
+		"jobs_today", "jobs_workflow_readiness", "jobs_screening_questions", "jobs_employer_messages", "jobs_outcomes":
 		return jobsToolLabel(name, s)
 	case "search_mail":
 		return "Searched your mail for “" + s("query") + "”"

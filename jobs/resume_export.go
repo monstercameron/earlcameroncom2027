@@ -17,8 +17,37 @@ import (
 
 // RenderResumePDF produces a clean, single-column, ATS-friendly US Letter PDF using fpdf.
 func RenderResumePDF(text, title, author string) ([]byte, int, int, error) {
+	l, err := layoutResumePDF(text, title, author)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	var buf bytes.Buffer
+	if err := l.pdf.Output(&buf); err != nil {
+		return nil, 0, 0, err
+	}
+	return buf.Bytes(), l.pages, l.lastPageLines, nil
+}
+
+// resumeLayout is a drawn résumé before it becomes a file. The checks read it to
+// judge the page a recruiter sees instead of guessing from the text.
+type resumeLayout struct {
+	pdf                  *fpdf.Fpdf
+	pages, lastPageLines int
+	pageHeight           float64
+	lines                []drawnLine
+}
+
+// drawnLine is one line of the résumé text where it was drawn.
+type drawnLine struct {
+	ResumeLine
+	page int
+	top  float64  // points from the top of the page
+	rows []string // the text as it wrapped
+}
+
+func layoutResumePDF(text, title, author string) (*resumeLayout, error) {
 	if strings.TrimSpace(text) == "" {
-		return nil, 0, 0, InputError("Résumé text is empty.")
+		return nil, InputError("Résumé text is empty.")
 	}
 	pdf := fpdf.New("P", "pt", "Letter", "")
 	const margin = 54.0 // 0.75 in
@@ -35,7 +64,7 @@ func RenderResumePDF(text, title, author string) ([]byte, int, int, error) {
 		return tr(pdfSafeText(s))
 	}
 
-	pageWidth, _ := pdf.GetPageSize()
+	pageWidth, pageHeight := pdf.GetPageSize()
 	usableW := pageWidth - 2*margin
 	lastPageLines := 0
 	lastPage := 1
@@ -48,6 +77,21 @@ func RenderResumePDF(text, title, author string) ([]byte, int, int, error) {
 		lastPageLines += n
 	}
 
+	out := &resumeLayout{pdf: pdf, pageHeight: pageHeight}
+	// drawn records a line just before it is drawn at the current position. A
+	// line that no longer fits lands at the top of the next page.
+	drawn := func(l ResumeLine, width, height float64) {
+		page, top := pdf.PageNo(), pdf.GetY()
+		if top+height > pageHeight-margin {
+			page, top = page+1, margin
+		}
+		d := drawnLine{ResumeLine: l, page: page, top: top}
+		for _, row := range pdf.SplitLines([]byte(enc(l.Text)), width) {
+			d.rows = append(d.rows, string(row))
+		}
+		out.lines = append(out.lines, d)
+	}
+
 	section := ""
 	for _, l := range lines {
 		switch l.Kind {
@@ -56,18 +100,21 @@ func RenderResumePDF(text, title, author string) ([]byte, int, int, error) {
 		case "name":
 			pdf.SetFont("Helvetica", "B", 18)
 			pdf.SetTextColor(20, 20, 24)
+			drawn(l, usableW, 22)
 			pdf.MultiCell(usableW, 22, enc(l.Text), "", "L", false)
 			pdf.Ln(2)
 			trackLine(1)
 		case "headline":
 			pdf.SetFont("Helvetica", "", 11)
 			pdf.SetTextColor(55, 65, 81)
+			drawn(l, usableW, 14)
 			pdf.MultiCell(usableW, 14, enc(l.Text), "", "L", false)
 			pdf.Ln(2)
 			trackLine(1)
 		case "contact":
 			pdf.SetFont("Helvetica", "", 9.5)
 			pdf.SetTextColor(75, 85, 99)
+			drawn(l, usableW, 13)
 			pdf.MultiCell(usableW, 13, enc(l.Text), "", "L", false)
 			pdf.Ln(4)
 			trackLine(1)
@@ -79,6 +126,7 @@ func RenderResumePDF(text, title, author string) ([]byte, int, int, error) {
 			}
 			pdf.SetFont("Helvetica", "B", 11)
 			pdf.SetTextColor(17, 24, 39)
+			drawn(l, usableW, 15)
 			pdf.CellFormat(usableW, 15, enc(l.Text), "", 1, "L", false, 0, "")
 			y := pdf.GetY()
 			pdf.SetDrawColor(156, 163, 175)
@@ -92,12 +140,14 @@ func RenderResumePDF(text, title, author string) ([]byte, int, int, error) {
 			pdf.SetTextColor(17, 24, 39)
 			parts := strings.SplitN(l.Text, " | ", 2)
 			if len(parts) == 2 && pdf.GetStringWidth(enc(parts[0]))+pdf.GetStringWidth(enc(parts[1]))+16 <= usableW {
+				drawn(l, usableW*2, 14) // it fits on one line, title left and dates right
 				leftW := usableW - pdf.GetStringWidth(enc(parts[1])) - 8
 				pdf.CellFormat(leftW, 14, enc(parts[0]), "", 0, "L", false, 0, "")
 				pdf.SetFont("Helvetica", "", 9.5)
 				pdf.SetTextColor(75, 85, 99)
 				pdf.CellFormat(usableW-leftW, 14, enc(parts[1]), "", 1, "R", false, 0, "")
 			} else {
+				drawn(l, usableW, 14)
 				pdf.MultiCell(usableW, 14, enc(l.Text), "", "L", false)
 			}
 			trackLine(1)
@@ -105,6 +155,7 @@ func RenderResumePDF(text, title, author string) ([]byte, int, int, error) {
 			pdf.SetFont("Helvetica", "", 10)
 			pdf.SetTextColor(31, 41, 55)
 			const indent = 12.0
+			drawn(l, usableW-indent, 13)
 			x := pdf.GetX()
 			y := pdf.GetY()
 			pdf.CellFormat(indent, 13, enc("-"), "", 0, "L", false, 0, "")
@@ -118,6 +169,7 @@ func RenderResumePDF(text, title, author string) ([]byte, int, int, error) {
 			hasLabel = hasLabel && len(label) <= 32 && !strings.Contains(label, "http")
 			if hasLabel {
 				pdf.SetFont("Helvetica", "B", 10)
+				drawn(l, usableW, 13)
 				pdf.SetTextColor(17, 24, 39)
 				pdf.Write(13, enc(label+": "))
 				pdf.SetFont("Helvetica", "", 10)
@@ -129,11 +181,13 @@ func RenderResumePDF(text, title, author string) ([]byte, int, int, error) {
 				pdf.Ln(2)
 				pdf.SetFont("Helvetica", "B", 10.5)
 				pdf.SetTextColor(17, 24, 39)
+				drawn(l, usableW, 14)
 				pdf.MultiCell(usableW, 14, enc(l.Text), "", "L", false)
 				trackLine(1)
 			} else {
 				pdf.SetFont("Helvetica", "", 10)
 				pdf.SetTextColor(31, 41, 55)
+				drawn(l, usableW, 13)
 				wrapped := pdf.SplitLines([]byte(enc(l.Text)), usableW)
 				pdf.MultiCell(usableW, 13, enc(l.Text), "", "L", false)
 				trackLine(max(1, len(wrapped)))
@@ -141,20 +195,20 @@ func RenderResumePDF(text, title, author string) ([]byte, int, int, error) {
 		}
 	}
 
-	var buf bytes.Buffer
-	if err := pdf.Output(&buf); err != nil {
-		return nil, 0, 0, err
+	if err := pdf.Error(); err != nil {
+		return nil, err
 	}
-	return buf.Bytes(), pdf.PageNo(), lastPageLines, nil
+	out.pages, out.lastPageLines = pdf.PageNo(), lastPageLines
+	return out, nil
 }
 
 // EstimatePDFPages estimates PDF page count and line count on the last page.
 func EstimatePDFPages(text string) (int, int) {
-	_, pages, last, err := RenderResumePDF(text, "Résumé", "")
+	l, err := layoutResumePDF(text, "Résumé", "")
 	if err != nil {
 		return 0, 0
 	}
-	return pages, last
+	return l.pages, l.lastPageLines
 }
 
 // pdfSafeText transliterates common Unicode punctuation to clean ASCII/Latin-1
@@ -325,6 +379,9 @@ func companySlug(s string) string {
 		}
 	}
 	res := strings.Trim(b.String(), "-")
+	if len(res) > 80 { // a folder name has a limit, and so has the path it is in
+		res = strings.Trim(cutText(res, 80), "-…")
+	}
 	if res == "" {
 		return "job"
 	}
@@ -355,14 +412,12 @@ func ExportResumeFiles(appsDir, candidateName, company string, jobID int64, cont
 		"docx": filepath.Join(dir, stem+".docx"),
 		"txt":  filepath.Join(dir, stem+".txt"),
 	}
-	if err := os.WriteFile(paths["pdf"], pdfBytes, 0o640); err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(paths["docx"], docxBytes, 0o640); err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(paths["txt"], []byte(strings.TrimSpace(content)+"\n"), 0o640); err != nil {
-		return nil, err
+	appFilesMu.Lock()
+	defer appFilesMu.Unlock()
+	for ext, data := range map[string][]byte{"pdf": pdfBytes, "docx": docxBytes, "txt": []byte(strings.TrimSpace(content) + "\n")} {
+		if err := writeWhole(paths[ext], data); err != nil {
+			return nil, err
+		}
 	}
 	return paths, nil
 }

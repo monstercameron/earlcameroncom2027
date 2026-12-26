@@ -678,12 +678,12 @@ func TestPeopleHereAreCountedOnce(t *testing.T) {
 
 func TestNormalizeRoomIDLinks(t *testing.T) {
 	cases := map[string]string{
-		"movie-night":                                         "movie-night",
-		"https://www.earlcameron.com/watch?code=movie-night":  "movie-night",
+		"movie-night": "movie-night",
+		"https://www.earlcameron.com/watch?code=movie-night":   "movie-night",
 		"https://www.earlcameron.com/es/watch?room=cine-noche": "cine-noche",
-		"/watch?code=friday-film":                             "friday-film",
-		"https://www.earlcameron.com/watch/movie-night":       "movie-night",
-		"https://www.earlcameron.com/es/watch/cine-noche":     "cine-noche",
+		"/watch?code=friday-film":                              "friday-film",
+		"https://www.earlcameron.com/watch/movie-night":        "movie-night",
+		"https://www.earlcameron.com/es/watch/cine-noche":      "cine-noche",
 	}
 	for in, want := range cases {
 		if got := NormalizeRoomID(in); got != want {

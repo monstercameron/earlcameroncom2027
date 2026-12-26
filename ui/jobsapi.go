@@ -10,7 +10,7 @@ var (
 	JobsCreate             = rpc.Action[JobCreateIn, int64](API, "jobs.create")
 	JobsUpdate             = rpc.Action[JobUpdateIn, struct{}](API, "jobs.update")
 	JobsMoveStage          = rpc.Action[JobMoveIn, string](API, "jobs.moveStage")
-	JobsBulk               = rpc.Action[JobBulkIn, int](API, "jobs.bulk")
+	JobsBulk               = rpc.Action[JobBulkIn, JobBulkOut](API, "jobs.bulk")
 	JobsDismiss            = rpc.Action[JobDismissIn, struct{}](API, "jobs.dismiss")
 	JobsCheckPosting       = rpc.Action[JobCheckPostingIn, PostingCheckOut](API, "jobs.checkPosting")
 	JobsSaveInterview      = rpc.Action[JobInterviewIn, int64](API, "jobs.saveInterview")
@@ -41,6 +41,20 @@ var (
 	JobsSearchDelete       = rpc.Action[int64, struct{}](API, "jobs.searchDelete")
 	JobsSearchTrack        = rpc.Action[SearchTrackIn, int64](API, "jobs.searchTrack")
 	JobsResearchEnqueue    = rpc.Action[ResearchEnqueueIn, int](API, "jobs.researchEnqueue")
+
+	JobsToday       = rpc.Query[JobsTodayIn, JobsTodayOut](API, "jobs.today")
+	JobsTodayAction = rpc.Action[TodayActionIn, bool](API, "jobs.todayAction")
+
+	JobsPick                  = rpc.Query[JobsPickIn, JobsPickOut](API, "jobs.pick")
+	JobsWorkflow              = rpc.Query[JobsWorkflowIn, JobsWorkflowOut](API, "jobs.workflow")
+	JobsSaveScreeningAnswer   = rpc.Action[SaveScreeningAnswerIn, int64](API, "jobs.saveScreeningAnswer") // returns the question's ID
+	JobsLinkScreeningQuestion = rpc.Action[LinkScreeningQuestionIn, bool](API, "jobs.linkScreeningQuestion")
+	// JobsImportEmployerMail returns false when that message was already recorded.
+	JobsImportEmployerMail = rpc.Action[ImportEmployerMailIn, bool](API, "jobs.importEmployerMail")
+	// JobsCompleteAnswers returns the state it saved.
+	JobsCompleteAnswers = rpc.Action[JobCompleteAnswersIn, bool](API, "jobs.completeAnswers")
+
+	JobsPrep = rpc.Query[JobPrepIn, JobPrepOut](API, "jobs.prep")
 )
 
 // --- Shared Stages Metadata (WASM-safe) ---
@@ -82,6 +96,9 @@ type JobsFilterIn struct {
 	Direction       string `json:"direction,omitempty"`
 	Page            int    `json:"page,omitempty"`
 	PageSize        int    `json:"pageSize,omitempty"`
+	// StageRows, without a PageSize, is how many jobs to send of each stage. The
+	// Board asks for the cards it draws; nil sends every job.
+	StageRows map[string]int `json:"stageRows,omitempty"`
 }
 
 type JobsStatsOut struct {
@@ -96,37 +113,40 @@ type JobsStatsOut struct {
 	DueThisWeek       int `json:"dueThisWeek"`
 	UpcomingInterview int `json:"upcomingInterviews"`
 	UnreviewedLeads   int `json:"unreviewedLeads"`
+	TodayOpen         int `json:"todayOpen"` // what is open on Today; only the Board asks for it
 }
 
+// ScorePartOut is one part of a score. A card of the Board or the List has only
+// what its mark draws: every share, and the name of the lowest.
 type ScorePartOut struct {
-	Key   string `json:"key"`
-	Label string `json:"label"`
-	Got   int    `json:"got"`
-	Max   int    `json:"max"`
+	Key   string `json:"key,omitempty"`
+	Label string `json:"label,omitempty"`
+	Got   int    `json:"got,omitempty"`
+	Max   int    `json:"max,omitempty"`
 	Pct   int    `json:"pct"`
 }
 
 type JobCardOut struct {
 	ID                  int64          `json:"id"`
-	Company             string         `json:"company"`
-	Title               string         `json:"title"`
+	Company             string         `json:"company,omitempty"`
+	Title               string         `json:"title,omitempty"`
 	Category            string         `json:"category,omitempty"`
-	Industry            string         `json:"industry"`
-	Location            string         `json:"location"`
+	Industry            string         `json:"industry,omitempty"`
+	Location            string         `json:"location,omitempty"`
 	LocationEligibility string         `json:"locationEligibility,omitempty"`
-	URL                 string         `json:"url"`
-	Status              string         `json:"status"`
-	Stage               string         `json:"stage"`
-	Priority            string         `json:"priority"`
-	WorkArrangement     string         `json:"workArrangement"`
+	URL                 string         `json:"url,omitempty"`
+	Status              string         `json:"status,omitempty"`
+	Stage               string         `json:"stage,omitempty"`
+	Priority            string         `json:"priority,omitempty"`
+	WorkArrangement     string         `json:"workArrangement,omitempty"`
 	WorkBadges          []string       `json:"workBadges,omitempty"`
 	EmploymentType      string         `json:"employmentType,omitempty"`
 	Seniority           string         `json:"seniority,omitempty"`
-	SalaryDisplay       string         `json:"salaryDisplay"`
+	SalaryDisplay       string         `json:"salaryDisplay,omitempty"`
 	PayAnnual           int            `json:"payAnnual,omitempty"`
 	CompensationNotes   string         `json:"compensationNotes,omitempty"`
-	HasScore            bool           `json:"hasScore"`
-	Score               int            `json:"score"`
+	HasScore            bool           `json:"hasScore,omitempty"`
+	Score               int            `json:"score,omitempty"`
 	ScoreParts          []ScorePartOut `json:"scoreParts,omitempty"`
 	ScoreConfidence     string         `json:"scoreConfidence,omitempty"`
 	ScoreExplanation    string         `json:"scoreExplanation,omitempty"`
@@ -140,11 +160,12 @@ type JobCardOut struct {
 	FollowUpDate        string         `json:"followUpDate,omitempty"`
 	FollowUpState       string         `json:"followUpState,omitempty"`
 	FollowUpInDays      int            `json:"followUpInDays,omitempty"` // negative once it is overdue
+	DeadlineInDays      int            `json:"deadlineInDays,omitempty"` // negative once it has passed; 0 also without a deadline
 	Deadline            string         `json:"deadline,omitempty"`
 	UpdatedAt           string         `json:"updatedAt,omitempty"`
 	PostingStatus       string         `json:"postingStatus,omitempty"`
 	PostingState        string         `json:"postingState,omitempty"` // open, closed, or "" when unknown
-	NeedsCheck          bool           `json:"needsCheck"`
+	NeedsCheck          bool           `json:"needsCheck,omitempty"`
 	Source              string         `json:"source,omitempty"`
 	Contact             string         `json:"contact,omitempty"`
 	NextAction          string         `json:"nextAction,omitempty"`
@@ -159,17 +180,18 @@ type JobCardOut struct {
 	Benefits            string         `json:"benefits,omitempty"`
 	ExperienceRequired  string         `json:"experienceRequired,omitempty"`
 	EducationReq        string         `json:"educationReq,omitempty"`
-	MatchedSkillsCount  int            `json:"matchedSkillsCount"`
-	MissingSkillsCount  int            `json:"missingSkillsCount"`
+	MatchedSkillsCount  int            `json:"matchedSkillsCount,omitempty"`
+	MissingSkillsCount  int            `json:"missingSkillsCount,omitempty"`
 	MatchedSkills       []string       `json:"matchedSkills,omitempty"`
 	MissingSkills       []string       `json:"missingSkills,omitempty"`
-	HasTailoredResume   bool           `json:"hasTailoredResume"`
+	HasTailoredResume   bool           `json:"hasTailoredResume,omitempty"`
 	LatestResumeDocID   int64          `json:"latestResumeDocId,omitempty"`
-	InterviewCount      int            `json:"interviewCount"`
+	InterviewCount      int            `json:"interviewCount,omitempty"`
 	NextInterviewAt     string         `json:"nextInterviewAt,omitempty"`
-	Dismissed           bool           `json:"dismissed"`
+	Dismissed           bool           `json:"dismissed,omitempty"`
 }
 
+// JobsQueryOut has the cards a page draws, and the numbers of all the rest.
 type JobsQueryOut struct {
 	Jobs       []JobCardOut `json:"jobs"`
 	Total      int          `json:"total"`
@@ -177,19 +199,33 @@ type JobsQueryOut struct {
 	PageSize   int          `json:"pageSize"`
 	TotalPages int          `json:"totalPages"`
 	Stats      JobsStatsOut `json:"stats"`
-	Industries []string     `json:"industries"`
-	Priorities []string     `json:"priorities"`
+	// IDs, with a PageSize, are all that match, in order. The List counts, pages
+	// and selects by them, and asks for the cards of a page when it is opened.
+	IDs []int64 `json:"ids,omitempty"`
+	// StageCounts, with StageRows, is how many match in each stage.
+	StageCounts map[string]int `json:"stageCounts,omitempty"`
 }
 
 type JobsTriageIn struct {
-	Stage    string `json:"stage,omitempty"`
-	Q        string `json:"q,omitempty"`
-	MinScore int    `json:"minScore,omitempty"`
+	Stage       string `json:"stage,omitempty"` // "" or all, new, interested, preparing
+	Q           string `json:"q,omitempty"`
+	Arrangement string `json:"arrangement,omitempty"` // remote, hybrid, office, or none when not stated
+	Industry    string `json:"industry,omitempty"`
+	Priority    string `json:"priority,omitempty"`
+	MinScore    int    `json:"minScore,omitempty"`
+	Sort        string `json:"sort,omitempty"` // "" or score, posted, found, deadline, company, title
+	Limit       int    `json:"limit,omitempty"`
 }
 
 type JobsTriageOut struct {
-	Jobs   []JobCardOut   `json:"jobs"`
-	Counts map[string]int `json:"counts"`
+	Jobs   []JobCardOut   `json:"jobs"`   // the first of the stage, as many as Limit says
+	Total  int            `json:"total"`  // all of the stage
+	Counts map[string]int `json:"counts"` // after the filters: all, new, interested, preparing
+	// The values each filter can take, over the whole queue: choosing one
+	// doesn't empty the others.
+	Arrangements []string `json:"arrangements"`
+	Industries   []string `json:"industries"`
+	Priorities   []string `json:"priorities"`
 }
 
 // --- Detail Workspace DTOs ---
@@ -249,21 +285,28 @@ type JobLogOut struct {
 	UpdatedAt      string `json:"updatedAt"`
 }
 
-type JobSubFileOut struct {
-	Kind      string `json:"kind"`
-	Filename  string `json:"filename"`
-	SizeBytes int    `json:"sizeBytes"`
+// JobSubmittedFileOut is a file as it was sent to an employer. DownloadURL
+// works for the signed-in owner.
+type JobSubmittedFileOut struct {
+	SubmissionID int64  `json:"submissionId"`
+	Kind         string `json:"kind"` // resume or letter
+	Filename     string `json:"filename"`
+	SizeBytes    int    `json:"sizeBytes"`
+	DownloadURL  string `json:"downloadUrl"`
 }
 
+// JobSubmissionOut is what was sent, frozen at the time.
 type JobSubmissionOut struct {
-	ID            int64           `json:"id"`
-	SubmissionKey string          `json:"submissionKey"`
-	SubmittedAt   string          `json:"submittedAt"`
-	Confirmation  string          `json:"confirmation"`
-	ResumeName    string          `json:"resumeName"`
-	LetterName    string          `json:"letterName"`
-	Answers       string          `json:"answers"`
-	Files         []JobSubFileOut `json:"files,omitempty"`
+	ID            int64                 `json:"id"`
+	SubmissionKey string                `json:"submissionKey"`
+	SubmittedAt   string                `json:"submittedAt"`
+	Confirmation  string                `json:"confirmation"`
+	ResumeName    string                `json:"resumeName"`
+	ResumeText    string                `json:"resumeText,omitempty"`
+	LetterName    string                `json:"letterName"`
+	LetterText    string                `json:"letterText,omitempty"`
+	Answers       string                `json:"answers"`
+	Files         []JobSubmittedFileOut `json:"files,omitempty"`
 }
 
 type PostingCheckOut struct {
@@ -314,18 +357,45 @@ type JobPrepExampleOut struct {
 	Score  int    `json:"score"`
 }
 
+type JobPrepIn struct {
+	JobID        int64  `json:"jobId"`
+	Round        string `json:"round,omitempty"`        // from AvailableRounds; "" follows the next interview
+	SubmissionID int64  `json:"submissionId,omitempty"` // 0 picks the newest
+}
+
+// PrepSubmissionOut names one submission to choose from.
+type PrepSubmissionOut struct {
+	ID          int64  `json:"id"`
+	SubmittedAt string `json:"submittedAt"`
+	ResumeName  string `json:"resumeName,omitempty"`
+}
+
 type JobPrepOut struct {
 	Round     string              `json:"round"`
 	Scheduled string              `json:"scheduled,omitempty"`
 	Questions []string            `json:"questions"`
 	Examples  []JobPrepExampleOut `json:"examples"`
+
+	AvailableRounds []string            `json:"availableRounds"`
+	Submissions     []PrepSubmissionOut `json:"submissions"`          // newest first
+	Submission      *JobSubmissionOut   `json:"submission,omitempty"` // the chosen one; nil when nothing was sent
+}
+
+// SkillCountOut is for wording such as "two of Go, Rust and C++": how many of
+// them are asked for, and how many the résumé shows.
+type SkillCountOut struct {
+	Minimum int `json:"minimum"`
+	Matched int `json:"matched"`
 }
 
 type ReqEvidenceOut struct {
-	Requirement string `json:"requirement"`
-	Priority    string `json:"priority"`
-	Status      string `json:"status"`
-	Snippet     string `json:"snippet,omitempty"`
+	Requirement   string         `json:"requirement"`
+	Priority      string         `json:"priority"`
+	Status        string         `json:"status"`
+	Snippet       string         `json:"snippet,omitempty"`
+	Note          string         `json:"note,omitempty"` // why a person has to look
+	Count         *SkillCountOut `json:"count,omitempty"`
+	ContextFields []string       `json:"contextFields,omitempty"` // named there, which shows no experience with it
 }
 
 type ResumeCheckOut struct {
@@ -378,6 +448,7 @@ type JobDetailOut struct {
 	StandingAnswers map[string]string   `json:"standingAnswers"`
 	Prep            JobPrepOut          `json:"prep"`
 	DuplicateJobIDs []int64             `json:"duplicateJobIds,omitempty"`
+	DuplicateJobs   []LinkedJobOut      `json:"duplicateJobs,omitempty"` // the same, with their names
 }
 
 // --- Mutation Inputs ---
@@ -397,6 +468,7 @@ type JobCreateIn struct {
 	SkillsRequired  string `json:"skillsRequired,omitempty"`
 	Notes           string `json:"notes,omitempty"`
 	NextAction      string `json:"nextAction,omitempty"`
+	Deadline        string `json:"deadline,omitempty"` // YYYY-MM-DD
 }
 
 type JobUpdateIn struct {
@@ -411,6 +483,7 @@ type JobUpdateIn struct {
 	Feeling       *string `json:"feeling,omitempty"`
 	FeelingNotes  *string `json:"feelingNotes,omitempty"`
 	ResumeVariant *string `json:"resumeVariant,omitempty"`
+	Deadline      *string `json:"deadline,omitempty"` // YYYY-MM-DD; "" clears it
 }
 
 type JobMoveIn struct {
@@ -422,6 +495,13 @@ type JobBulkIn struct {
 	IDs    []int64 `json:"ids"`
 	Action string  `json:"action"` // stage, priority, dismiss, restore, followup (days from today)
 	Value  string  `json:"value"`
+}
+
+// JobBulkOut says how many jobs were changed and how they stood before: their
+// ID, status, priority, two dates, and whether they were dismissed.
+type JobBulkOut struct {
+	Changed int          `json:"changed"`
+	Before  []JobCardOut `json:"before"`
 }
 
 type JobDismissIn struct {
@@ -458,7 +538,7 @@ type JobCommIn struct {
 type JobDocIn struct {
 	JobID    int64  `json:"jobId"`
 	RecordID int64  `json:"recordId,omitempty"`
-	Kind     string `json:"kind"`
+	Kind     string `json:"kind"` // Resume (the default) or Cover letter
 	Title    string `json:"title"`
 	Content  string `json:"content"`
 	Variant  string `json:"variant,omitempty"`
@@ -466,12 +546,13 @@ type JobDocIn struct {
 
 type JobDocSavedOut struct {
 	DocumentID int64               `json:"documentId"`
-	Check      ResumeCheckOut      `json:"check"`
+	Check      ResumeCheckOut      `json:"check"` // OK and otherwise empty for a cover letter
 	Diff       []ResumeDiffItemOut `json:"diff"`
 }
 
 type JobAuditIn struct {
-	JobID   int64  `json:"jobId"`
+	JobID   int64  `json:"jobId"` // 0 checks against the profile alone
+	Kind    string `json:"kind,omitempty"`
 	Content string `json:"content"`
 }
 
@@ -630,6 +711,17 @@ type ReqCountOut struct {
 	OwnerNo     int    `json:"ownerNo"`
 }
 
+// OutcomeGroupOut counts what became of the applications that share one thing.
+type OutcomeGroupOut struct {
+	Dimension     string  `json:"dimension"` // Lead source, Role type or Fit score
+	Label         string  `json:"label"`
+	Sent          int     `json:"sent"`
+	Replies       int     `json:"replies"`
+	Interviews    int     `json:"interviews"`
+	ReplyRate     float64 `json:"replyRate"` // 0 to 100
+	InterviewRate float64 `json:"interviewRate"`
+}
+
 type JobAnalyticsOut struct {
 	TotalLeads       int                 `json:"totalLeads"`
 	OpenInTriage     int                 `json:"openInTriage"`
@@ -669,6 +761,7 @@ type JobAnalyticsOut struct {
 	CompanyOwnership []CountRowOut       `json:"companyOwnership"`
 	TopRequirements  []ReqCountOut       `json:"topRequirements"`
 	ProfileGaps      []ReqCountOut       `json:"profileGaps"`
+	OutcomeGroups    []OutcomeGroupOut   `json:"outcomeGroups"`
 }
 
 // --- Data & MCP DTOs ---
@@ -706,6 +799,7 @@ type WatchedListingOut struct {
 	Remote    bool   `json:"remote"`
 	Published string `json:"published"`
 	Repost    bool   `json:"repost"`
+	Level     string `json:"level,omitempty"` // 1, 2 or 3 when the title says so
 	JobID     int64  `json:"jobId,omitempty"`
 }
 
@@ -717,6 +811,8 @@ type EmployerSearchOut struct {
 	Slug        string              `json:"slug"`
 	Keywords    string              `json:"keywords"`
 	Location    string              `json:"location"`
+	Levels      string              `json:"levels"` // any of the digits 1, 2 and 3; "" for every level
+	BoardURL    string              `json:"boardUrl"`
 	Remote      bool                `json:"remote"`
 	Days        int                 `json:"days"`
 	LastChecked string              `json:"lastChecked"`
@@ -747,8 +843,9 @@ type EmployerSearchIn struct {
 	BoardURL string `json:"boardUrl"`
 	Keywords string `json:"keywords"`
 	Location string `json:"location"`
+	Levels   string `json:"levels,omitempty"` // "", or any of 1, 2 and 3: "23" or "2,3"
 	Remote   bool   `json:"remote"`
-	Days     int    `json:"days"`
+	Days     int    `json:"days"` // 0 to 365; 0 shows every age
 }
 
 type SearchTrackIn struct {
@@ -759,4 +856,190 @@ type SearchTrackIn struct {
 type ResearchEnqueueIn struct {
 	Batch   string   `json:"batch"`
 	Targets []string `json:"targets"`
+}
+
+// --- Today DTOs ---
+
+type JobsTodayIn struct {
+	IncludeDone bool   `json:"includeDone,omitempty"` // also the done and snoozed items
+	Kind        string `json:"kind,omitempty"`        // invite, interview, deadline or follow; "" for all
+	Limit       int    `json:"limit,omitempty"`       // how many items to send, jobsTodayFirst if 0
+	Offset      int    `json:"offset,omitempty"`
+}
+
+type TodayItemOut struct {
+	ActionKey    string `json:"actionKey"`
+	Kind         string `json:"kind"`     // invite, interview, deadline or follow
+	Priority     int    `json:"priority"` // 0 comes first
+	JobID        int64  `json:"jobId"`
+	Company      string `json:"company"`
+	Title        string `json:"title"`
+	Status       string `json:"status"`
+	Summary      string `json:"summary"`
+	Detail       string `json:"detail,omitempty"`
+	DueDate      string `json:"dueDate"` // YYYY-MM-DD, or YYYY-MM-DDTHH:MM for an interview
+	Done         bool   `json:"done"`
+	SnoozedUntil string `json:"snoozedUntil,omitempty"` // set only while the snooze runs
+	URL          string `json:"url,omitempty"`          // the posting, if its address is safe to link to
+}
+
+// JobsTodayOut is a part of the day's list: kind by kind, the open items of each
+// first. The counts cover every item, of every kind, however few Items has; a
+// snoozed item is neither open nor done.
+type JobsTodayOut struct {
+	Items     []TodayItemOut `json:"items"`
+	OpenCount int            `json:"openCount"`
+	DoneCount int            `json:"doneCount"`
+	Snoozed   int            `json:"snoozed,omitempty"`
+	OpenOf    map[string]int `json:"openOf,omitempty"` // the open ones by kind
+	Total     int            `json:"total"`            // how many items the question matches
+}
+
+type TodayActionIn struct {
+	ActionKey   string `json:"actionKey"`
+	Action      string `json:"action"`                // done, snooze or reopen
+	SnoozeUntil string `json:"snoozeUntil,omitempty"` // a future YYYY-MM-DD, for snooze
+}
+
+// --- Workflow DTOs ---
+
+type JobsWorkflowIn struct {
+	LogQuery string `json:"logQuery,omitempty"`
+	LogSort  string `json:"logSort,omitempty"`  // "" or applied, missing, recent, company
+	MailKind string `json:"mailKind,omitempty"` // "" or all, Receipt, Recruiter reply, Interview, Rejection
+	Rows     int    `json:"rows,omitempty"`     // how much of each long list to send, 100 if 0
+}
+
+// JobsPickIn asks for the jobs a picker suggests while someone types.
+type JobsPickIn struct {
+	Q       string `json:"q,omitempty"`       // words of the company and the title, or a job's number
+	Company string `json:"company,omitempty"` // only this employer's jobs
+}
+
+type JobsPickOut struct {
+	Jobs []LinkedJobOut `json:"jobs"` // those in progress first, then the last changed
+	More bool           `json:"more"` // others match too
+}
+
+type LinkedJobOut struct {
+	JobID   int64  `json:"jobId"`
+	Company string `json:"company"`
+	Title   string `json:"title"`
+	Status  string `json:"status,omitempty"`
+}
+
+type ReadinessItemOut struct {
+	JobID           int64    `json:"jobId"`
+	Company         string   `json:"company"`
+	Title           string   `json:"title"`
+	Status          string   `json:"status"`
+	Priority        string   `json:"priority,omitempty"`
+	HasScore        bool     `json:"hasScore"`
+	Score           int      `json:"score"`
+	Deadline        string   `json:"deadline,omitempty"`
+	FormURL         string   `json:"formUrl"` // the employer's form, or else the posting
+	State           string   `json:"state"`   // ready, needs_answers or blocked
+	Reasons         []string `json:"reasons,omitempty"`
+	Blocks          []string `json:"blocks,omitempty"` // the kind of the first Reasons: closed, deadline, verify, duplicate or action
+	OpenQuestions   []string `json:"openQuestions,omitempty"`
+	AnswersComplete bool     `json:"answersComplete"`
+	DuplicateJobIDs []int64  `json:"duplicateJobIds,omitempty"`
+	RecordedForm    string   `json:"recordedForm,omitempty"`
+}
+
+// DuplicateFormOut is a set of jobs that lead to the same employer form.
+type DuplicateFormOut struct {
+	FormURL string         `json:"formUrl"`
+	Jobs    []LinkedJobOut `json:"jobs"`
+}
+
+// ReadinessCountsOut is how many there are of each, however many are sent.
+type ReadinessCountsOut struct {
+	Ready          int `json:"ready"`
+	NeedsAnswers   int `json:"needsAnswers"`
+	Blocked        int `json:"blocked"`
+	DuplicateForms int `json:"duplicateForms"`
+}
+
+type ReadinessOut struct {
+	Total          int                `json:"total"`
+	Counts         ReadinessCountsOut `json:"counts"`
+	Ready          []ReadinessItemOut `json:"ready"`
+	NeedsAnswers   []ReadinessItemOut `json:"needsAnswers"`
+	Blocked        []ReadinessItemOut `json:"blocked"`
+	DuplicateForms []DuplicateFormOut `json:"duplicateForms"`
+}
+
+type ScreeningQuestionBankOut struct {
+	ID         int64          `json:"id"`
+	Scope      string         `json:"scope"` // "" for any employer, or one employer's name in lower case
+	Prompt     string         `json:"prompt"`
+	Answer     string         `json:"answer"` // "" while unanswered
+	JobCount   int            `json:"jobCount"`
+	LinkedJobs []LinkedJobOut `json:"linkedJobs"` // the first 50
+}
+
+type EmployerMessageOut struct {
+	MessageKey string `json:"messageKey"`
+	JobID      int64  `json:"jobId"`
+	Company    string `json:"company"`
+	Title      string `json:"title"`
+	Status     string `json:"status"`
+	Received   string `json:"received"`
+	Kind       string `json:"kind"`
+	FollowUp   string `json:"followUp"` // when the employer said a reply would come
+}
+
+type ApplicationLogOut struct {
+	JobID          int64  `json:"jobId"`
+	Company        string `json:"company"`
+	Title          string `json:"title"`
+	Status         string `json:"status"`
+	AppliedDate    string `json:"appliedDate"`
+	Missing        bool   `json:"missing"` // no log yet
+	CompanySummary string `json:"companySummary"`
+	JobSummary     string `json:"jobSummary"`
+	FitNotes       string `json:"fitNotes"`
+	Notes          string `json:"notes"`
+	Sources        string `json:"sources"`
+	UpdatedAt      string `json:"updatedAt"`
+}
+
+type JobsWorkflowOut struct {
+	Readiness ReadinessOut               `json:"readiness"`
+	Questions []ScreeningQuestionBankOut `json:"questions"` // unanswered first
+	Messages  []EmployerMessageOut       `json:"messages"`  // newest first
+	Logs      []ApplicationLogOut        `json:"logs"`
+	LogCount  int                        `json:"logCount"`  // the logs that match, however many are sent
+	LogsUnset int                        `json:"logsUnset"` // of those, the applications without a log
+	Jobs      []LinkedJobOut             `json:"jobs"`      // what a picker offers before anything is typed; JobsPick finds the rest
+	Twins     []LinkedJobOut             `json:"twins"`     // the jobs that DuplicateJobIDs point to
+}
+
+// SaveScreeningAnswerIn names a question by its ID, or by its wording and scope
+// when QuestionID is 0. New wording adds a question.
+type SaveScreeningAnswerIn struct {
+	QuestionID int64  `json:"questionId,omitempty"`
+	Prompt     string `json:"prompt,omitempty"`
+	Scope      string `json:"scope,omitempty"` // "" or general for any employer, or one employer's name
+	Answer     string `json:"answer"`          // "" marks it unanswered
+}
+
+type LinkScreeningQuestionIn struct {
+	JobID  int64  `json:"jobId"`
+	Prompt string `json:"prompt"`
+	Scope  string `json:"scope"` // employer or general
+}
+
+type ImportEmployerMailIn struct {
+	JobID      int64  `json:"jobId"`
+	MessageKey string `json:"messageKey"` // the email's own ID; the same one is recorded once
+	Received   string `json:"received"`   // YYYY-MM-DD
+	Kind       string `json:"kind"`       // Receipt, Recruiter reply, Interview or Rejection
+	FollowUp   string `json:"followUp,omitempty"`
+}
+
+type JobCompleteAnswersIn struct {
+	JobID    int64 `json:"jobId"`
+	Complete bool  `json:"complete"`
 }

@@ -33,6 +33,8 @@ type watchRoom struct {
 	replyTo   *rx.Signal[int64]
 	spoiler   *rx.Signal[bool]
 	stampTime *rx.Signal[bool]
+
+	toaster *widgets.Toaster
 }
 
 func (r *watchRoom) t(key string) string { return wt(r.lang, key) }
@@ -59,6 +61,7 @@ func WatchRoomPage(ctx context.Context, rc *router.Context) h.Node {
 	}
 	rx.OnCleanup(ctx, r.rt.Destroy)
 	r.mode, _ = newMode(ctx)
+	r.toaster = watchToaster(ctx, lang, r.theme, widgets.ToastTop)
 
 	yes := func(on rx.Getter[bool]) rx.Getter[string] {
 		return func(t *rx.Track) string {
@@ -74,7 +77,7 @@ func WatchRoomPage(ctx context.Context, rc *router.Context) h.Node {
 		h.Data("ec", "watch-room"),
 		h.BindAttr("data-theme", r.theme),
 		// The page's shape, for the style sheet.
-		h.BindAttr("data-immersive", yes(r.immersive.Get)),
+		h.BindAttr("data-immersive", yes(r.covers)),
 		h.BindAttr("data-idle", yes(r.idle.Get)),
 		h.BindAttr("data-kb", yes(r.keyboard.Get)),
 		h.BindAttr("data-panel", func(t *rx.Track) string {
@@ -92,12 +95,18 @@ func WatchRoomPage(ctx context.Context, rc *router.Context) h.Node {
 			h.If(func(t *rx.Track) bool { return !r.inTheater(t) }, r.door),
 		),
 		r.detailsDialog(ctx),
+		r.toaster.Node(ctx),
 	))
 }
 
+// covers reports whether the video fills the screen. A phone on its side has the
+// shape for it at the door too, but there the bar stays: it holds the page's
+// title, the way back and the other language.
+func (r *watchRoom) covers(t *rx.Track) bool { return r.immersive.Get(t) && r.inTheater(t) }
+
 // theme is the visitor's, but a video that fills the screen is watched in the dark.
 func (r *watchRoom) theme(t *rx.Track) string {
-	if r.immersive.Get(t) {
+	if r.covers(t) {
 		return "dark"
 	}
 	return r.mode.Mode()(t)
@@ -130,15 +139,24 @@ func (r *watchRoom) topBar(ctx context.Context) h.Node {
 		}),
 		h.Span(watchBarGap.Sheet()),
 		h.If(r.inTheater, func(ctx context.Context) h.Node {
-			return h.Button(watchBarBtn.Sheet(), h.Attr("type", "button"), h.Attr("aria-label", r.t("inviteFriends")),
-				h.OnClick(func(h.Event) { r.invite(mark) }),
-				wicon(ctx, "share"),
-				h.Span(watchWideOnly.Sheet(), h.Text(func(t *rx.Track) string {
-					if copied.Get(t) {
-						return r.t("copied")
-					}
-					return r.t("inviteBtn")
-				})),
+			label := func(t *rx.Track) string {
+				if copied.Get(t) {
+					return r.t("copied")
+				}
+				return r.t("inviteBtn")
+			}
+			return h.Fragment(
+				h.Button(watchBarBtn.Sheet(), h.Attr("type", "button"), h.Data("ec", "watch-invite"), h.BindAttr("aria-label", label), h.Attr("title", r.t("inviteFriends")),
+					h.OnClick(func(h.Event) { r.invite(mark) }),
+					// A phone shows only the icon, so it has to say it too.
+					h.Key(copied.Get, func(ctx context.Context, done bool) h.Node {
+						if done {
+							return wicon(ctx, "check")
+						}
+						return wicon(ctx, "share")
+					}),
+					h.Span(watchWideOnly.Sheet(), h.Text(label)),
+				),
 			)
 		}),
 		h.If(r.inTheater, func(ctx context.Context) h.Node {
@@ -146,24 +164,29 @@ func (r *watchRoom) topBar(ctx context.Context) h.Node {
 				h.BindAttr("aria-pressed", func(t *rx.Track) string { return strconv.FormatBool(r.hideOverlays.Get(t)) }),
 				h.OnClick(func(h.Event) { r.rt.SetOverlays(r.hideOverlays.Peek()) }), wicon(ctx, "overlays"), h.Span(h.T(r.t("hideOverlays"))))
 		}),
-		router.Link(watchPathFor(watchOtherLang(r.lang), r.roomCode), watchBarBtn.Sheet(), watchWideFlex.Sheet(), h.Attr("lang", watchOtherLang(r.lang)), h.T(r.t("langToggle"))),
-		h.Key(r.liveState, func(ctx context.Context, st string) h.Node {
+		// On a phone it moves into the settings, which aren't there at the door.
+		h.IfElse(r.inTheater, func(context.Context) h.Node {
+			return router.Link(watchPathFor(watchOtherLang(r.lang), r.roomCode), watchBarBtn.Sheet(), watchWideFlex.Sheet(), h.Attr("lang", watchOtherLang(r.lang)), h.T(r.t("langToggle")))
+		}, func(context.Context) h.Node {
+			return router.Link(watchPathFor(watchOtherLang(r.lang), r.roomCode), watchBarBtn.Sheet(), h.Attr("lang", watchOtherLang(r.lang)), h.T(r.t("langToggle")))
+		}),
+		h.Span(watchLiveBox.Sheet(), h.Attr("role", "status"), h.Key(r.liveState, func(ctx context.Context, st string) h.Node {
 			if st == "" {
 				return h.None()
 			}
 			if st == "live" {
-				return h.Span(watchLive.Sheet(), h.Data("ec", "watch-live"), h.Attr("role", "status"), h.Data("state", st),
+				return h.Span(watchLive.Sheet(), h.Data("ec", "watch-live"), h.Data("state", st),
 					h.Span(watchLiveDot.Sheet(), h.Data("ec", "watch-live-dot"), h.Attr("aria-hidden", "true")),
 					h.Span(watchLiveText.Sheet(), h.T(r.t(st))),
 				)
 			}
-			return h.Button(watchLiveBtn.Sheet(), h.Data("ec", "watch-live"), h.Attr("type", "button"), h.Attr("role", "status"),
+			return h.Button(watchLiveBtn.Sheet(), h.Data("ec", "watch-live"), h.Attr("type", "button"),
 				h.Data("state", st), h.Attr("title", r.t("reconnectNow")), h.Attr("aria-label", r.t(st)+" — "+r.t("reconnectNow")),
 				h.OnClick(func(h.Event) { r.rt.ReconnectNow() }),
 				h.Span(watchLiveDot.Sheet(), h.Data("ec", "watch-live-dot"), h.Attr("aria-hidden", "true")),
 				h.Span(watchLiveText.Sheet(), h.T(r.t(st))),
 			)
-		}),
+		})),
 		h.If(func(t *rx.Track) bool { return r.inTheater(t) && r.wide.Get(t) }, func(ctx context.Context) h.Node {
 			return h.Button(watchBarBtn.Sheet(), h.Attr("type", "button"), h.Data("ec", "watch-panel-toggle"),
 				h.BindAttr("aria-expanded", func(t *rx.Track) string { return strconv.FormatBool(r.panelOpen.Get(t)) }),
@@ -206,13 +229,16 @@ func (r *watchRoom) unreadBadge(when rx.Getter[bool]) h.Node {
 }
 
 // invite opens the phone's share sheet, or copies the link where there is none.
-func (r *watchRoom) invite(mark func(bool)) {
-	link := watchInviteURL(r.lang, r.roomCode)
-	if watchCanShare() {
-		watchShare(r.t("title"), link)
-		return
+func (r *watchRoom) invite(mark func(bool)) { watchInvite(r.lang, r.roomCode, r.toaster, mark) }
+
+// copied passes on whether something was copied, and says so when it wasn't.
+func (r *watchRoom) copied(mark func(bool)) func(bool) {
+	return func(ok bool) {
+		mark(ok)
+		if !ok {
+			r.rt.Fail("copy_failed")
+		}
 	}
-	watchCopyText(link, mark)
 }
 
 // ---------- The door: before the room, and after it ----------
@@ -249,6 +275,8 @@ func (r *watchRoom) door(ctx context.Context) h.Node {
 			return h.P(watchQuiet.Sheet(), h.T(r.t("opening")))
 		case "kicked":
 			return say("kickedTitle", "kickedBody", back())
+		case "denied":
+			return say("deniedTitle", "deniedBody", back())
 		case "closed":
 			return say("closedTitle", "closedBody", back())
 		case "locked":
@@ -261,7 +289,7 @@ func (r *watchRoom) door(ctx context.Context) h.Node {
 }
 
 func (r *watchRoom) joinForm(ctx context.Context) h.Node {
-	name, pin, failed, busy := rx.New(watchSavedName()), rx.New(""), rx.New(""), rx.New(false)
+	name, pin, failed, busy := rx.New(watchNameFor(r.isOwner.Peek())), rx.New(""), rx.New(""), rx.New(false)
 	submit := func() {
 		if busy.Peek() {
 			return
@@ -271,13 +299,15 @@ func (r *watchRoom) joinForm(ctx context.Context) h.Node {
 		r.rt.JoinRoom(name.Peek(), pin.Peek(), func(errCode string) {
 			busy.Set(false)
 			failed.Set(errCode)
-			if errCode == "pin_required" {
-				watchFocus(`[name="room_pin"]`)
+			if field := watchErrField(errCode); field != "" {
+				watchFocus(field)
 			}
 		})
 	}
 	return h.Form(watchStack.Sheet(), h.Data("ec", "watch-join"), h.Data("door", "join"), h.FormSubmit(busy.Get, submit),
-		h.OnMount(func(context.Context, *h.ElRef) { watchFocus(`[name="display_name"]`) }),
+		h.OnMount(func(context.Context, *h.ElRef) {
+			watchFocus(watchDoorFocus(r.roomCode, name.Peek(), r.needsPin.Peek()))
+		}),
 		h.H2(watchTicketTitle.Sheet(), h.T(r.t("gateTitle"))),
 		watchNameField(ctx, r.lang, name),
 		h.If(r.needsPin.Get, func(ctx context.Context) h.Node { return watchPinField(ctx, r.lang, pin) }),
@@ -303,12 +333,7 @@ func (r *watchRoom) theater(ctx context.Context) h.Node {
 				r.settings.Set(false)
 			}
 		}),
-		h.OnDocument("keydown", func(e h.Event) {
-			if e.Key() == "Escape" && r.settings.Peek() {
-				r.settings.Set(false)
-				watchFocus(`[data-ec="watch-settings-btn"]`)
-			}
-		}),
+
 		h.Div(watchStageCol.Sheet(), h.Data("ec", "watch-console"),
 			h.Div(watchConsole.Sheet(), h.Data("ec", "watch-console-box"), r.stage(ctx), r.deck(ctx)),
 		),
@@ -351,6 +376,7 @@ func (r *watchRoom) stage(ctx context.Context) h.Node {
 			)
 		}),
 		r.cue(),
+		r.skipCue(ctx),
 		r.floating(ctx),
 		r.notices(ctx),
 	)
@@ -393,11 +419,35 @@ func (r *watchRoom) cue() h.Node {
 	)
 }
 
+// skipCue shows how far the arrow keys have moved the video, on the side it went
+// to. It says so to a screen reader once, when the presses are over.
+func (r *watchRoom) skipCue(ctx context.Context) h.Node {
+	side := func(t *rx.Track) string {
+		if r.skip.Get(t).seconds() < 0 {
+			return "back"
+		}
+		return "forward"
+	}
+	return h.Fragment(
+		h.Div(watchSkipCue.Sheet(), h.Data("ec", "watch-skip"), h.Attr("aria-hidden", "true"), h.BindAttr("data-side", side),
+			h.BindAttr("data-on", func(t *rx.Track) string {
+				if r.skipOn.Get(t) {
+					return "yes"
+				}
+				return ""
+			}),
+			h.Key(side, func(ctx context.Context, s string) h.Node { return wicon(ctx, "skip-"+s) }),
+			h.Span(h.Text(func(t *rx.Track) string { return r.skip.Get(t).text() })),
+		),
+		h.Span(ds.SrOnly, h.Data("ec", "watch-skip-say"), h.Attr("role", "status"), h.Text(r.skipSay.Get)),
+	)
+}
+
 // floating is what drifts over the video: reactions, messages while the chat is
 // out of sight, and in full screen a few reactions to press and the way to the
 // chat.
 func (r *watchRoom) floating(ctx context.Context) h.Node {
-	reactions := []h.Item{watchDockReacts.Sheet(), h.Attr("role", "toolbar"), h.Attr("aria-label", r.t("reactionsLabel"))}
+	reactions := []h.Item{watchDockReacts.Sheet(), h.Attr("role", "group"), h.Attr("aria-label", r.t("reactionsLabel"))}
 	for _, e := range watch.Reactions[:6] {
 		reactions = append(reactions, r.reactBtn(e))
 	}
@@ -486,7 +536,11 @@ func (r *watchRoom) notices(ctx context.Context) h.Node {
 	}
 	status := func(t *rx.Track) string {
 		switch {
-		case r.media.Get(t) == nil || r.mediaErr.Get(t) != "":
+		case r.mediaErr.Get(t) != "":
+			return ""
+		case r.hostAway.Get(t):
+			return r.t("hostAway")
+		case r.media.Get(t) == nil:
 			return ""
 		case r.bufferingNames.Get(t) != "":
 			return fmt.Sprintf(r.t("waitingFor"), r.bufferingNames.Get(t))
@@ -496,7 +550,7 @@ func (r *watchRoom) notices(ctx context.Context) h.Node {
 		return ""
 	}
 	return h.Fragment(
-		h.Div(watchTopNotices.Sheet(), h.Data("ec", "watch-notices"),
+		h.Div(watchTopNotices.Sheet(), h.Data("ec", "watch-notices"), h.Attr("aria-live", "polite"),
 			h.If(func(t *rx.Track) bool {
 				st := r.liveState(t)
 				return r.immersive.Get(t) && (st == "reconnecting" || st == "offline")
@@ -517,6 +571,19 @@ func (r *watchRoom) notices(ctx context.Context) h.Node {
 			}, func(ctx context.Context) h.Node {
 				return h.Button(watchPill.Sheet(), h.Attr("type", "button"), h.OnClick(func(h.Event) { r.rt.PressPlay() }), wicon(ctx, "hand"),
 					h.Span(h.Text(func(t *rx.Track) string { return fmt.Sprintf(r.t("wantsPlay"), r.wantPlayNames.Get(t)) })))
+			}),
+			// Someone waits outside, and the list they are on is out of sight.
+			h.If(func(t *rx.Track) bool {
+				return r.isHost(t) && r.pending.Len(t) > 0 && !(r.tab.Get(t) == "people" && r.panelShown(t))
+			}, func(ctx context.Context) h.Node {
+				return h.Button(watchPill.Sheet(), h.Attr("type", "button"), h.Data("ec", "watch-knock"), h.OnClick(func(h.Event) { r.showTab("people") }), wicon(ctx, "people"),
+					h.Span(h.Text(func(t *rx.Track) string {
+						all := r.pending.All(t)
+						if len(all) == 1 {
+							return fmt.Sprintf(r.t("wantsIn"), all[0].Name)
+						}
+						return fmt.Sprintf(r.t("wantInMany"), len(all))
+					})))
 			}),
 		),
 		h.If(showBuf, func(ctx context.Context) h.Node {
@@ -571,7 +638,9 @@ func (r *watchRoom) deck(ctx context.Context) h.Node {
 			}),
 			h.Span(watchDeckGap.Sheet()),
 			h.Button(watchCtl.Sheet(), h.Attr("type", "button"), h.Data("ec", "watch-subs-btn"), h.OnClick(func(h.Event) { r.showTab("subs") }), wicon(ctx, "captions"), h.Span(h.T(r.t("subtitles")))),
-			h.Button(watchCtl.Sheet(), h.Attr("type", "button"), h.BindAttr("aria-pressed", func(t *rx.Track) string { return strconv.FormatBool(r.silent(t)) }), h.Attr("aria-label", r.t("mute")),
+			// Its words change with what it does, so it isn't a pressed button too:
+			// "Unmute, pressed" says the opposite of itself.
+			h.Button(watchCtl.Sheet(), h.Attr("type", "button"), h.Data("ec", "watch-mute"), h.BindAttr("data-on", func(t *rx.Track) string { return strconv.FormatBool(r.silent(t)) }),
 				h.OnClick(func(h.Event) { r.rt.ToggleMute() }),
 				h.Key(r.silent, func(ctx context.Context, off bool) h.Node {
 					if off {
@@ -691,6 +760,12 @@ func (r *watchRoom) timeline() h.Node {
 			}),
 			h.OnInput(func(e h.Event) { r.readRange(e, r.rt.Scrub) }),
 			h.OnChange(func(e h.Event) { r.readRange(e, r.rt.SeekTo) }),
+			h.OnKeyDown(func(e h.Event) {
+				if by := watchSeekKey(e.Key()); by != 0 {
+					e.PreventDefault()
+					r.rt.SeekBy(by)
+				}
+			}),
 		),
 		h.Span(h.Text(func(t *rx.Track) string { return watch.FormatDuration(r.duration.Get(t)) })),
 	)

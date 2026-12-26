@@ -301,6 +301,7 @@ func run(c config, logger *slog.Logger) error {
 	if h3 != nil {
 		go h3.Run(ctx)
 	}
+	defer watchBoards(ctx, jobStore)()
 	logger.Info("ready", "startup_ms", time.Since(started).Milliseconds())
 
 	// SIGTERM or SIGINT drains; a second one exits at once. SIGHUP reloads

@@ -3,8 +3,6 @@
 package jobs
 
 import (
-	"archive/zip"
-	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -13,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -33,11 +33,12 @@ type EmployerSearch struct {
 	Slug        string           `json:"slug"`
 	Keywords    string           `json:"keywords"`
 	Location    string           `json:"location"`
-	Levels      string           `json:"levels"`
+	Levels      string           `json:"levels"` // any of the digits 1, 2 and 3; "" for every level
 	Remote      bool             `json:"remote"`
 	Days        int              `json:"days"`
 	LastChecked string           `json:"lastChecked"`
 	LastError   string           `json:"lastError"`
+	BoardURL    string           `json:"boardUrl"`
 	Matches     []WatchedListing `json:"matches,omitempty"`
 }
 
@@ -50,6 +51,8 @@ type WatchedListing struct {
 	Remote    bool   `json:"remote"`
 	FirstSeen string `json:"firstSeen"`
 	Published string `json:"published"`
+	Updated   string `json:"updated,omitempty"`
+	Level     string `json:"level,omitempty"` // 1, 2 or 3 when the title says so
 	Repost    bool   `json:"repost"`
 	JobID     int64  `json:"jobId,omitempty"`
 }
@@ -85,6 +88,7 @@ func (s *Store) ListEmployerSearches(ctx context.Context) ([]EmployerSearch, err
 			return nil, err
 		}
 		es.Remote = rem != 0
+		es.BoardURL = searchBoardURL(es.Provider, es.Slug)
 		list = append(list, es)
 	}
 	if err := rows.Err(); err != nil {
@@ -111,9 +115,24 @@ func (s *Store) ListEmployerSearches(ctx context.Context) ([]EmployerSearch, err
 	return list, nil
 }
 
+func searchBoardURL(provider, slug string) string {
+	switch {
+	case slug == "":
+		return ""
+	case provider == "Ashby":
+		return "https://jobs.ashbyhq.com/" + slug
+	}
+	return "https://job-boards.greenhouse.io/" + slug
+}
+
 func (s *Store) watchMatchesFor(ctx context.Context, es EmployerSearch, known map[string]int64) []WatchedListing {
-	rows, err := s.conn().QueryContext(ctx, `SELECT id, external_id, title, url, location, remote, first_seen, published, republished
-		FROM board_listings WHERE provider=? AND slug=? AND listed=1 ORDER BY COALESCE(NULLIF(published,''), first_seen) DESC, title LIMIT 100`, es.Provider, es.Slug)
+	// A listing also counts as a repost when one with the same title was taken
+	// down. Those titles are collected once: looking them up for each listing
+	// compares a large board with itself.
+	rows, err := s.conn().QueryContext(ctx, `WITH gone AS MATERIALIZED (SELECT DISTINCT lower(trim(title)) title FROM board_listings WHERE provider=?1 AND slug=?2 AND listed=0)
+		SELECT l.id, l.external_id, l.title, l.url, l.location, l.remote, l.first_seen, l.published, l.updated,
+		l.republished OR lower(trim(l.title)) IN (SELECT title FROM gone)
+		FROM board_listings l WHERE l.provider=?1 AND l.slug=?2 AND l.listed=1 ORDER BY COALESCE(NULLIF(l.published,''), l.first_seen) DESC, l.title`, es.Provider, es.Slug)
 	if err != nil {
 		return nil
 	}
@@ -123,71 +142,160 @@ func (s *Store) watchMatchesFor(ctx context.Context, es EmployerSearch, known ma
 	for rows.Next() {
 		var wl WatchedListing
 		var rem, rep int
-		if rows.Scan(&wl.ID, &wl.External, &wl.Title, &wl.URL, &wl.Location, &rem, &wl.FirstSeen, &wl.Published, &rep) != nil {
+		if rows.Scan(&wl.ID, &wl.External, &wl.Title, &wl.URL, &wl.Location, &rem, &wl.FirstSeen, &wl.Published, &wl.Updated, &rep) != nil {
 			continue
 		}
 		wl.Remote = rem != 0
 		wl.Repost = rep != 0
 		wl.JobID = known[formIdentity(wl.URL)]
-		if es.Remote && !wl.Remote {
-			continue
+		wl.Level = listingLevel(wl.Title)
+		if watchMatches(es, wl, now) {
+			out = append(out, wl)
 		}
-		if es.Keywords != "" {
-			hit := false
-			for _, w := range strings.Split(es.Keywords, ",") {
-				if w = strings.TrimSpace(w); w != "" && strings.Contains(strings.ToLower(wl.Title), strings.ToLower(w)) {
-					hit = true
-					break
-				}
-			}
-			if !hit {
-				continue
-			}
-		}
-		if es.Location != "" && !strings.Contains(strings.ToLower(wl.Location), strings.ToLower(es.Location)) {
-			continue
-		}
-		if es.Days > 0 {
-			dStr := firstNonEmpty(wl.Published, wl.FirstSeen)
-			if len(dStr) >= 10 {
-				if d, ok := DaysSince(dStr[:10], now); ok && d > es.Days {
-					continue
-				}
-			}
-		}
-		out = append(out, wl)
 	}
 	_ = rows.Err()
 	return out
 }
 
+var (
+	watchLevelRe = regexp.MustCompile(`(?i)\b(?:[pl]([123])|engineer(?:ing)?[ ,/-]+(iii|ii|i|[123]))\b`)
+	usPlaceRe    = regexp.MustCompile(`(?i)\b(united states(?: of america)?|u\.?s\.?a?)\b`)
+)
+
+// listingLevel reads "Engineer II", "L2" or "P2" in a title as level 2.
+func listingLevel(title string) string {
+	m := watchLevelRe.FindStringSubmatch(title)
+	if m == nil {
+		return ""
+	}
+	switch strings.ToLower(m[1] + m[2]) {
+	case "i", "1":
+		return "1"
+	case "ii", "2":
+		return "2"
+	}
+	return "3"
+}
+
+func watchMatches(es EmployerSearch, wl WatchedListing, now time.Time) bool {
+	if es.Remote && !wl.Remote {
+		return false
+	}
+	if es.Keywords != "" {
+		hit := false
+		for _, w := range strings.Split(es.Keywords, ",") {
+			if w = strings.TrimSpace(w); w != "" && strings.Contains(strings.ToLower(wl.Title), strings.ToLower(w)) {
+				hit = true
+				break
+			}
+		}
+		if !hit {
+			return false
+		}
+	}
+	if es.Location != "" {
+		// Boards write the country in several ways; a search for it accepts them all.
+		if country := usPlaceRe.ReplaceAllString(es.Location, ""); strings.Trim(country, " .") == "" {
+			if !usPlaceRe.MatchString(wl.Location) {
+				return false
+			}
+		} else if !strings.Contains(strings.ToLower(wl.Location), strings.ToLower(es.Location)) {
+			return false
+		}
+	}
+	if es.Levels != "" && (wl.Level == "" || !strings.Contains(es.Levels, wl.Level)) {
+		return false
+	}
+	if es.Days > 0 {
+		if day := isoDay(firstNonEmpty(wl.Published, wl.FirstSeen)); day != "" {
+			if d, ok := DaysSince(day, now); ok && d > es.Days {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// EmployerSearchIn holds the fields of a saved search. An ID of 0 adds one.
+type EmployerSearchIn struct {
+	ID       int64  `json:"id,omitempty"`
+	Name     string `json:"name"`
+	Company  string `json:"company"`
+	BoardURL string `json:"boardUrl"`
+	Keywords string `json:"keywords,omitempty"` // separated by commas; one has to be in the title
+	Location string `json:"location,omitempty"`
+	Levels   string `json:"levels,omitempty"` // "", or any of 1, 2 and 3: "23" or "2,3"
+	Remote   bool   `json:"remote,omitempty"`
+	Days     int    `json:"days"` // oldest posting to show, 0 to 365; 0 shows every age
+}
+
+// SaveEmployerSearch adds or updates a saved search without touching its
+// levels. SaveEmployerSearchIn sets them too.
 func (s *Store) SaveEmployerSearch(ctx context.Context, id int64, name, company, boardURL, keywords, location string, remote bool, days int) (int64, error) {
-	provider, slug, err := ParseSearchBoardURL(boardURL)
-	if err != nil {
-		return 0, err
-	}
-	name, company = strings.TrimSpace(name), strings.TrimSpace(company)
-	if name == "" || company == "" {
-		return 0, InputError("Enter a search name and company.")
-	}
 	if days < 0 || days > 365 {
 		days = 14
 	}
-	rem := 0
-	if remote {
-		rem = 1
-	}
+	in := EmployerSearchIn{ID: id, Name: name, Company: company, BoardURL: boardURL, Keywords: keywords, Location: location, Remote: remote, Days: days}
 	if id > 0 {
-		err := checkedUpdate(s.conn().ExecContext(ctx, `UPDATE employer_searches SET name=?, company=?, provider=?, slug=?, keywords=?, location=?, remote=?, days=?, last_checked='', last_error='' WHERE id=?`,
-			name, company, provider, slug, strings.TrimSpace(keywords), strings.TrimSpace(location), rem, days, id))
-		return id, err
+		if err := s.conn().QueryRowContext(ctx, `SELECT levels FROM employer_searches WHERE id=?`, id).Scan(&in.Levels); errors.Is(err, sql.ErrNoRows) {
+			return id, ErrNotFound
+		} else if err != nil {
+			return id, err
+		}
 	}
-	res, err := s.conn().ExecContext(ctx, `INSERT INTO employer_searches(name, company, provider, slug, keywords, location, levels, remote, days) VALUES(?,?,?,?,?,?,'',?,?)`,
-		name, company, provider, slug, strings.TrimSpace(keywords), strings.TrimSpace(location), rem, days)
+	return s.SaveEmployerSearchIn(ctx, in)
+}
+
+// SaveEmployerSearchIn adds or updates a saved search and returns its ID. The
+// board counts as unchecked afterwards, so the next refresh reads it again.
+func (s *Store) SaveEmployerSearchIn(ctx context.Context, in EmployerSearchIn) (int64, error) {
+	if err := cleanFields(textIn{"The name", &in.Name, maxLine}, textIn{"The company", &in.Company, maxLine}, textIn{"The keywords", &in.Keywords, maxLine}, textIn{"The location", &in.Location, maxLine}); err != nil {
+		return 0, err
+	}
+	provider, slug, err := ParseSearchBoardURL(in.BoardURL)
+	if err != nil {
+		return 0, err
+	}
+	name, company := strings.TrimSpace(in.Name), strings.TrimSpace(in.Company)
+	if name == "" || company == "" {
+		return 0, InputError("Enter a search name and company.")
+	}
+	if in.Days < 0 || in.Days > 365 {
+		return 0, InputError("Enter an age from 0 to 365 days.")
+	}
+	levels, err := cleanLevels(in.Levels)
+	if err != nil {
+		return 0, err
+	}
+	args := []any{name, company, provider, slug, strings.TrimSpace(in.Keywords), strings.TrimSpace(in.Location), levels, in.Remote, in.Days}
+	if in.ID > 0 {
+		err := checkedUpdate(s.conn().ExecContext(ctx, `UPDATE employer_searches SET name=?, company=?, provider=?, slug=?, keywords=?, location=?, levels=?, remote=?, days=?, last_checked='', last_error='' WHERE id=?`, append(args, in.ID)...))
+		return in.ID, err
+	}
+	res, err := s.conn().ExecContext(ctx, `INSERT INTO employer_searches(name, company, provider, slug, keywords, location, levels, remote, days) VALUES(?,?,?,?,?,?,?,?,?)`, args...)
 	if err != nil {
 		return 0, err
 	}
 	return res.LastInsertId()
+}
+
+func cleanLevels(raw string) (string, error) {
+	var has [4]bool
+	for _, r := range raw {
+		switch {
+		case r >= '1' && r <= '3':
+			has[r-'0'] = true
+		case r != ' ' && r != ',':
+			return "", InputError("Levels can be 1, 2, and 3.")
+		}
+	}
+	out := ""
+	for i := 1; i <= 3; i++ {
+		if has[i] {
+			out += strconv.Itoa(i)
+		}
+	}
+	return out, nil
 }
 
 func (s *Store) DeleteEmployerSearch(ctx context.Context, id int64) error {
@@ -197,52 +305,102 @@ func (s *Store) DeleteEmployerSearch(ctx context.Context, id int64) error {
 var remoteWordRe = regexp.MustCompile(`(?i)\bremote\b`)
 var remoteExclRe = regexp.MustCompile(`(?i)\b(?:not|no|non)[ -]+remote\b`)
 
-// CheckEmployerSearch polls the live Greenhouse/Ashby public feed and updates board_listings.
+// boardStampLayout has a fixed width, so that stamps compare as text.
+const boardStampLayout = "2006-01-02T15:04:05.000000000Z"
+
+// CheckEmployerSearch polls the live Greenhouse/Ashby public feed and updates
+// board_listings. When the board cannot be read, the last listings stay.
 func (s *Store) CheckEmployerSearch(ctx context.Context, id int64) (int, error) {
 	var es EmployerSearch
-	var rem int
-	if err := s.conn().QueryRowContext(ctx, `SELECT id, name, company, provider, slug, keywords, location, levels, remote, days, last_checked, last_error FROM employer_searches WHERE id=?`, id).Scan(
-		&es.ID, &es.Name, &es.Company, &es.Provider, &es.Slug, &es.Keywords, &es.Location, &es.Levels, &rem, &es.Days, &es.LastChecked, &es.LastError,
-	); err != nil {
+	if err := s.conn().QueryRowContext(ctx, `SELECT id, provider, slug FROM employer_searches WHERE id=?`, id).Scan(&es.ID, &es.Provider, &es.Slug); errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
-	}
-	endpoint := "https://boards-api.greenhouse.io/v1/boards/" + es.Slug + "/jobs"
-	if es.Provider == "Ashby" {
-		endpoint = "https://api.ashbyhq.com/posting-api/job-board/" + es.Slug
-	}
-	started := time.Now().UTC().Format(time.RFC3339)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
+	} else if err != nil {
 		return 0, err
 	}
-	resp, err := boardHTTPCli.Do(req)
+	started := s.now().UTC().Format(boardStampLayout)
+	listings, err := fetchBoard(ctx, es.Provider, es.Slug)
 	if err != nil {
-		_, _ = s.conn().ExecContext(ctx, `UPDATE employer_searches SET last_error=? WHERE id=?`, err.Error(), id)
-		return 0, InputError("Could not reach board API: " + err.Error())
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		msg := fmt.Sprintf("Board returned HTTP %d", resp.StatusCode)
-		_, _ = s.conn().ExecContext(ctx, `UPDATE employer_searches SET last_error=? WHERE id=?`, msg, id)
-		return 0, InputError(msg)
-	}
-	var feed struct{ Jobs *[]json.RawMessage }
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 24<<20))
-	if err != nil || json.Unmarshal(data, &feed) != nil || feed.Jobs == nil {
-		return 0, InputError("Board returned an unreadable job feed.")
+		// The caller's time may be what ran out, and the reason still has to be saved.
+		save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, saveErr := s.conn().ExecContext(save, `UPDATE employer_searches SET last_error=? WHERE provider=? AND slug=? AND last_checked<?`, err.Error(), es.Provider, es.Slug, started); saveErr != nil {
+			return 0, saveErr
+		}
+		return 0, err
 	}
 	tx, err := s.conn().BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
-	_, _ = tx.ExecContext(ctx, `UPDATE employer_searches SET last_checked=?, last_error='' WHERE provider=? AND slug=?`, started, es.Provider, es.Slug)
-	_, _ = tx.ExecContext(ctx, `UPDATE board_listings SET listed=0 WHERE provider=? AND slug=?`, es.Provider, es.Slug)
-	count := 0
+	// Two checks can overlap. The one that started last has the newer list.
+	res, err := tx.ExecContext(ctx, `INSERT INTO board_refresh(provider, slug, started) VALUES(?,?,?)
+		ON CONFLICT(provider, slug) DO UPDATE SET started=excluded.started WHERE excluded.started>=started`, es.Provider, es.Slug, started)
+	if err != nil {
+		return 0, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return len(listings), err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE employer_searches SET last_checked=?, last_error='' WHERE provider=? AND slug=?`, started, es.Provider, es.Slug); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE board_listings SET listed=0 WHERE provider=? AND slug=?`, es.Provider, es.Slug); err != nil {
+		return 0, err
+	}
+	for _, l := range listings {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO board_listings(provider, slug, external_id, title, url, location, remote, first_seen, published, updated, listed)
+			VALUES(?,?,?,?,?,?,?,?,?,?,1)
+			ON CONFLICT(provider, slug, external_id) DO UPDATE SET
+				title=excluded.title, url=excluded.url, location=excluded.location, remote=excluded.remote,
+				republished=republished OR (excluded.provider='Ashby' AND published!='' AND excluded.published>published),
+				published=COALESCE(NULLIF(excluded.published,''), published), updated=COALESCE(NULLIF(excluded.updated,''), updated), listed=1`,
+			es.Provider, es.Slug, l.External, l.Title, l.URL, l.Location, l.Remote, started, l.Published, l.Updated); err != nil {
+			return 0, err
+		}
+	}
+	return len(listings), tx.Commit()
+}
+
+// fetchBoard reads every public listing on one employer's board.
+func fetchBoard(ctx context.Context, provider, slug string) ([]WatchedListing, error) {
+	if !boardSlugRe.MatchString(slug) {
+		return nil, InputError("Invalid employer board.")
+	}
+	var endpoint string
+	switch provider {
+	case "Greenhouse":
+		endpoint = "https://boards-api.greenhouse.io/v1/boards/" + slug + "/jobs"
+	case "Ashby":
+		endpoint = "https://api.ashbyhq.com/posting-api/job-board/" + slug
+	default:
+		return nil, InputError("Unsupported employer board.")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := boardHTTPCli.Do(req)
+	if err != nil {
+		if te, ok := errors.AsType[net.Error](err); ok && te.Timeout() {
+			return nil, InputError("The board did not answer in time.")
+		}
+		return nil, InputError("Could not reach the board.")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, InputError(fmt.Sprintf("Board returned HTTP %d", resp.StatusCode))
+	}
+	var feed struct{ Jobs *[]json.RawMessage }
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 24<<20))
+	if err != nil || json.Unmarshal(data, &feed) != nil || feed.Jobs == nil {
+		return nil, InputError("Board returned an unreadable job feed.")
+	}
+	var out []WatchedListing
+	hidden := 0
 	for _, raw := range *feed.Jobs {
-		var extID, title, link, loc, pub, upd string
-		var isRem bool
-		if es.Provider == "Greenhouse" {
+		var l WatchedListing
+		if provider == "Greenhouse" {
 			var g struct {
 				ID        int64
 				Title     string
@@ -251,41 +409,111 @@ func (s *Store) CheckEmployerSearch(ctx context.Context, id int64) (int, error) 
 				Updated   string `json:"updated_at"`
 				Published string `json:"first_published"`
 			}
-			if json.Unmarshal(raw, &g) != nil || g.ID <= 0 || g.Title == "" {
+			if json.Unmarshal(raw, &g) != nil || g.ID <= 0 {
 				continue
 			}
-			extID, title, link, loc, pub, upd = strconv.FormatInt(g.ID, 10), g.Title, g.URL, g.Location.Name, g.Published, g.Updated
-			isRem = remoteWordRe.MatchString(loc) && !remoteExclRe.MatchString(loc)
+			l = WatchedListing{External: strconv.FormatInt(g.ID, 10), Title: g.Title, URL: g.URL, Location: g.Location.Name, Published: g.Published, Updated: g.Updated}
+			l.Remote = remoteWordRe.MatchString(l.Location) && !remoteExclRe.MatchString(l.Location)
 		} else {
 			var a struct {
 				JobURL, Title, Location, PublishedAt, WorkplaceType string
 				IsRemote                                            bool
+				IsListed                                            *bool
+				Address                                             struct {
+					PostalAddress struct{ AddressCountry string }
+				}
 			}
-			if json.Unmarshal(raw, &a) != nil || a.Title == "" {
+			if json.Unmarshal(raw, &a) != nil {
 				continue
 			}
-			extID, title, link, loc, pub = publicBoard(a.JobURL).ID, a.Title, a.JobURL, a.Location, a.PublishedAt
-			isRem = a.IsRemote || strings.EqualFold(a.WorkplaceType, "Remote")
+			if a.IsListed != nil && !*a.IsListed {
+				hidden++
+				continue
+			}
+			l = WatchedListing{External: publicBoard(a.JobURL).ID, Title: a.Title, URL: a.JobURL, Published: a.PublishedAt}
+			l.Location = strings.Trim(a.Location+", "+a.Address.PostalAddress.AddressCountry, ", ")
+			l.Remote = a.IsRemote || strings.EqualFold(a.WorkplaceType, "Remote")
 		}
-		if extID == "" || !ValidWebURL(link) {
+		l.Title, l.Location = cutText(strings.TrimSpace(cleanText(l.Title)), maxLine), cutText(strings.TrimSpace(cleanText(l.Location)), maxLine)
+		if l.External == "" || l.Title == "" || len(l.URL) > maxURL || !ValidWebURL(l.URL) {
 			continue
 		}
-		rInt := 0
-		if isRem {
-			rInt = 1
-		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO board_listings(provider, slug, external_id, title, url, location, remote, first_seen, published, updated, listed)
-			VALUES(?,?,?,?,?,?,?,?,?,?,1)
-			ON CONFLICT(provider, slug, external_id) DO UPDATE SET
-				title=excluded.title, url=excluded.url, location=excluded.location, remote=excluded.remote,
-				published=COALESCE(NULLIF(excluded.published,''), published), updated=COALESCE(NULLIF(excluded.updated,''), updated), listed=1`,
-			es.Provider, es.Slug, extID, title, link, loc, rInt, started, pub, upd)
-		if err != nil {
-			return 0, err
-		}
-		count++
+		out = append(out, l)
 	}
-	return count, tx.Commit()
+	// A feed with jobs but none that can be read has changed its format. An
+	// empty list here would mark everything on the board as taken down.
+	if len(out) == 0 && len(*feed.Jobs) > hidden {
+		return nil, InputError("Board returned an unreadable job feed.")
+	}
+	return out, nil
+}
+
+const (
+	boardStaleAfter   = 6 * time.Hour
+	boardCheckTimeout = 20 * time.Second
+)
+
+// MonitorEmployerSearches refreshes the saved boards now and then every
+// interval (an hour if it is not positive), until ctx ends. It blocks, so run it
+// in its own goroutine.
+func (s *Store) MonitorEmployerSearches(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = time.Hour
+	}
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		if n, err := s.RefreshStaleBoards(ctx); err != nil && ctx.Err() == nil {
+			slog.Error("saved searches: could not refresh", "err", err)
+		} else if n > 0 {
+			slog.Info("saved searches: refreshed", "boards", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// RefreshStaleBoards checks each saved board that was last read six hours ago or
+// more, once per board however many searches share it, and returns how many it
+// could read. A board that fails keeps its listings and does not stop the rest.
+func (s *Store) RefreshStaleBoards(ctx context.Context) (int, error) {
+	type board struct {
+		id            int64
+		provider, key string
+		checked       string
+	}
+	var boards []board
+	err := eachRow(ctx, s.conn(), `SELECT min(id), provider, slug, min(last_checked) FROM employer_searches GROUP BY provider, slug ORDER BY min(id)`, func(rows *sql.Rows) error {
+		var b board
+		err := rows.Scan(&b.id, &b.provider, &b.key, &b.checked)
+		boards = append(boards, b)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	done := 0
+	for _, b := range boards {
+		if last, err := time.Parse(time.RFC3339Nano, b.checked); err == nil && s.now().Sub(last) < boardStaleAfter {
+			continue
+		}
+		one, cancel := context.WithTimeout(ctx, boardCheckTimeout)
+		n, err := s.CheckEmployerSearch(one, b.id)
+		cancel()
+		if ctx.Err() != nil {
+			return done, ctx.Err()
+		}
+		if err != nil {
+			slog.Warn("saved searches: board check failed", "provider", b.provider, "slug", b.key, "err", err)
+			continue
+		}
+		done++
+		slog.Debug("saved searches: board checked", "provider", b.provider, "slug", b.key, "listings", n)
+	}
+	return done, nil
 }
 
 // TrackWatchedListing imports a watched board listing into jobs.
@@ -362,7 +590,7 @@ func (s *Store) EnqueueResearchTargets(ctx context.Context, batch string, target
 			continue
 		}
 		u, err := url.Parse(raw)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		if err != nil || len(raw) > maxURL || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
 			return 0, InputError("Each target must be a valid HTTPS URL.")
 		}
 		u.Fragment = ""
@@ -386,6 +614,9 @@ type LeasedTarget struct {
 }
 
 func (s *Store) ClaimResearchTarget(ctx context.Context, batch, owner string, taskID int64) (LeasedTarget, error) {
+	if err := cleanFields(textIn{"The name", &owner, maxLine}); err != nil {
+		return LeasedTarget{}, err
+	}
 	owner = strings.TrimSpace(owner)
 	if owner == "" {
 		return LeasedTarget{}, InputError("Enter a researcher or agent name.")
@@ -415,6 +646,9 @@ func (s *Store) UpdateResearchClaim(ctx context.Context, taskID int64, token, ac
 		}
 		return checkedUpdate(s.conn().ExecContext(ctx, "UPDATE research_tasks SET "+set+owns, taskID, token))
 	case "complete":
+		if err := cleanFields(textIn{"The summary", &summary, maxProse}); err != nil {
+			return err
+		}
 		if strings.TrimSpace(summary) == "" {
 			return InputError("Provide a coverage summary.")
 		}
@@ -443,9 +677,7 @@ func (s *Store) RecordMCPCall(ctx context.Context, tokenPrefix, tool string, ok 
 	if ok {
 		okInt = 1
 	}
-	if len(summary) > 400 {
-		summary = summary[:400] + "…"
-	}
+	summary = cutText(cleanText(summary), 400)
 	_, _ = s.conn().ExecContext(ctx, `INSERT INTO mcp_audit_log(token_prefix, tool, ok, duration_ms, summary) VALUES(?,?,?,?,?)`,
 		tokenPrefix, tool, okInt, dur.Milliseconds(), summary)
 }
@@ -518,115 +750,6 @@ func (s *Store) ExportSQLite(ctx context.Context) ([]byte, error) {
 	_ = os.Remove(tmpPath + "-wal")
 	_ = os.Remove(tmpPath + "-shm")
 	return os.ReadFile(tmpPath)
-}
-
-var sqliteMagic = []byte("SQLite format 3\x00")
-
-// ImportSQLite validates an uploaded .sqlite3 file, migrates it, and atomically swaps it in.
-func (s *Store) ImportSQLite(ctx context.Context, data []byte) (jobsCount, appsCount int, err error) {
-	if !bytes.HasPrefix(data, sqliteMagic) {
-		return 0, 0, InputError("Uploaded file is not a valid SQLite 3 database.")
-	}
-	tmpPath := s.dbPath + ".import.tmp"
-	if err := os.WriteFile(tmpPath, data, 0o640); err != nil {
-		return 0, 0, err
-	}
-	defer func() {
-		_ = os.Remove(tmpPath)
-		_ = os.Remove(tmpPath + "-wal")
-		_ = os.Remove(tmpPath + "-shm")
-	}()
-
-	// Validate integrity & jobs table
-	probe, err := openSQLite(tmpPath)
-	if err != nil {
-		return 0, 0, InputError("Could not open uploaded SQLite database.")
-	}
-	var check string
-	if err := probe.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&check); err != nil || check != "ok" {
-		_ = probe.Close()
-		return 0, 0, InputError("Uploaded database failed integrity_check.")
-	}
-	var hasJobs int
-	_ = probe.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='jobs'`).Scan(&hasJobs)
-	if hasJobs == 0 {
-		_ = probe.Close()
-		return 0, 0, InputError("Uploaded database has no jobs table.")
-	}
-	if err := migrateAll(ctx, probe); err != nil {
-		_ = probe.Close()
-		return 0, 0, fmt.Errorf("jobs: migrate imported db: %w", err)
-	}
-	_, _ = probe.ExecContext(ctx, `DELETE FROM tracker_settings WHERE key IN ('mcp_http_token')`)
-	_, _ = probe.ExecContext(ctx, `DELETE FROM generated_credentials`)
-	_ = probe.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs`).Scan(&jobsCount)
-	_ = probe.QueryRowContext(ctx, `SELECT COUNT(*) FROM applications`).Scan(&appsCount)
-	_, _ = probe.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
-	_ = probe.Close()
-
-	// Atomically swap under write lock
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.db != nil {
-		_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
-		_ = s.db.Close()
-	}
-	_ = os.Remove(s.dbPath + "-wal")
-	_ = os.Remove(s.dbPath + "-shm")
-	if err := os.Rename(tmpPath, s.dbPath); err != nil {
-		// Reopen old db on failure
-		s.db, _ = openSQLite(s.dbPath)
-		return 0, 0, err
-	}
-	newDB, err := openSQLite(s.dbPath)
-	if err != nil {
-		return 0, 0, err
-	}
-	s.db = newDB
-	return jobsCount, appsCount, nil
-}
-
-// ImportApplicationsZip extracts an uploaded applications.zip safely into appsDir.
-func (s *Store) ImportApplicationsZip(data []byte) (int, error) {
-	if s.appsDir == "" {
-		return 0, InputError("Applications directory is not configured.")
-	}
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-	if err != nil {
-		return 0, InputError("Uploaded file is not a valid ZIP archive.")
-	}
-	cleanBase := filepath.Clean(s.appsDir) + string(os.PathSeparator)
-	extracted := 0
-	for _, f := range zr.File {
-		if f.FileInfo().IsDir() {
-			continue
-		}
-		name := filepath.Clean(strings.TrimPrefix(f.Name, "applications/"))
-		if strings.HasPrefix(name, "..") || filepath.IsAbs(name) {
-			continue
-		}
-		dst := filepath.Join(s.appsDir, name)
-		if !strings.HasPrefix(filepath.Clean(dst), cleanBase) {
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
-			return extracted, err
-		}
-		rc, err := f.Open()
-		if err != nil {
-			return extracted, err
-		}
-		b, err := io.ReadAll(io.LimitReader(rc, 25<<20))
-		_ = rc.Close()
-		if err != nil {
-			return extracted, err
-		}
-		if err := os.WriteFile(dst, b, 0o640); err != nil {
-			return extracted, err
-		}
-		extracted++
-	}
-	return extracted, nil
 }
 
 // LoadSampleData seeds an empty database with realistic sample leads & applications.

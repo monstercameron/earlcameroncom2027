@@ -73,7 +73,8 @@ func StageOfStatus(status string) string {
 	}
 }
 
-// DefaultStatusForStage returns the canonical SQLite status when moving a card into stage.
+// DefaultStatusForStage returns the canonical SQLite status when moving a card into stage,
+// or "" for a name that is neither a stage nor a status.
 func DefaultStatusForStage(stage string) string {
 	for _, s := range Stages {
 		if s.ID == stage {
@@ -84,7 +85,7 @@ func DefaultStatusForStage(stage string) string {
 	if IsValidStatus(stage) {
 		return stage
 	}
-	return "Research"
+	return ""
 }
 
 // IsValidStatus reports whether s is a supported SQLite job/application status.
@@ -177,6 +178,7 @@ type Job struct {
 	FollowUpState       string      `json:"followUpState,omitempty"`  // overdue, soon, upcoming, ""
 	FollowUpInDays      int         `json:"followUpInDays,omitempty"` // negative once it is overdue
 	Deadline            string      `json:"deadline,omitempty"`
+	DeadlineInDays      int         `json:"deadlineInDays,omitempty"` // negative once it has passed
 	LastChecked         string      `json:"lastChecked,omitempty"`
 	UpdatedAt           string      `json:"updatedAt,omitempty"`
 	PostingStatus       string      `json:"postingStatus,omitempty"`
@@ -206,6 +208,38 @@ type Job struct {
 	InterviewCount      int         `json:"interviewCount"`
 	NextInterviewAt     string      `json:"nextInterviewAt,omitempty"`
 	Dismissed           bool        `json:"dismissed"`
+}
+
+// JobBrief is a job in one line, for an assistant's lists: a full record is some
+// 2.5 KB, mostly the posting's prose.
+type JobBrief struct {
+	ID          int64  `json:"id"`
+	Company     string `json:"company"`
+	Title       string `json:"title"`
+	Status      string `json:"status"`
+	Priority    string `json:"priority,omitempty"`
+	Score       int    `json:"score"`
+	Salary      string `json:"salary,omitempty"`
+	Location    string `json:"location,omitempty"`
+	AppliedDate string `json:"appliedDate,omitempty"`
+	FollowUp    string `json:"followUp,omitempty"`
+	Deadline    string `json:"deadline,omitempty"`
+	Interview   string `json:"nextInterviewAt,omitempty"`
+	Next        string `json:"nextAction,omitempty"`
+	URL         string `json:"url,omitempty"`
+}
+
+// BriefJobs shortens a list of jobs.
+func BriefJobs(list []Job) []JobBrief {
+	out := make([]JobBrief, 0, len(list))
+	for _, j := range list {
+		out = append(out, JobBrief{
+			ID: j.ID, Company: j.Company, Title: j.Title, Status: j.Status, Priority: j.Priority, Score: j.Score,
+			Salary: j.SalaryDisplay, Location: j.Location, AppliedDate: j.AppliedDate, FollowUp: j.FollowUpDate,
+			Deadline: j.Deadline, Interview: j.NextInterviewAt, Next: j.NextAction, URL: j.URL,
+		})
+	}
+	return out
 }
 
 // Application holds the tracker row for a job.
@@ -390,6 +424,19 @@ type InterviewPrep struct {
 	Scheduled string        `json:"scheduled,omitempty"`
 	Questions []string      `json:"questions"`
 	Examples  []PrepExample `json:"examples"`
+
+	AvailableRounds []string         `json:"availableRounds,omitempty"`
+	Submissions     []PrepSubmission `json:"submissions,omitempty"` // every submission, newest first
+	// Submission is what was sent. Only BuildInterviewPrep sets it: a JobDetail
+	// already carries every submission in full.
+	Submission *Submission `json:"submission,omitempty"`
+}
+
+// PrepSubmission names one submission to choose from.
+type PrepSubmission struct {
+	ID          int64  `json:"id"`
+	SubmittedAt string `json:"submittedAt"`
+	ResumeName  string `json:"resumeName,omitempty"`
 }
 
 // JobDetail is the complete data package for the Slide-Over Drawer & /jobs/{id} Workspace.
@@ -447,10 +494,13 @@ type FilterQuery struct {
 	MinScore        int    `json:"minScore,omitempty"`
 	FollowUp        string `json:"followUp,omitempty"` // all, overdue, week
 	ShowDismissed   bool   `json:"showDismissed,omitempty"`
-	Sort            string `json:"sort,omitempty"`      // score, salary, priority, posted, updated, followup, company, title, status
+	Sort            string `json:"sort,omitempty"`      // score, salary, priority, posted, found, deadline, updated, followup, company, title, status
 	Direction       string `json:"direction,omitempty"` // asc, desc
 	Page            int    `json:"page,omitempty"`
-	PageSize        int    `json:"pageSize,omitempty"` // 0 = all (for Kanban board)
+	PageSize        int    `json:"pageSize,omitempty"` // 0 = all
+	// StageRows, without a PageSize, keeps the first so many jobs of each stage.
+	// A stage it doesn't name gets none. nil keeps every job.
+	StageRows map[string]int `json:"stageRows,omitempty"`
 }
 
 // QueryResult is the filtered job list plus facet options and summary stats.
@@ -463,6 +513,9 @@ type QueryResult struct {
 	Stats      HubStats `json:"stats"`
 	Industries []string `json:"industries"`
 	Priorities []string `json:"priorities"`
+	// These two cover every match, however few of them Jobs has.
+	StageCounts map[string]int `json:"-"`
+	IDs         []int64        `json:"-"` // in the order asked for
 }
 
 // MCPAuditEntry records one MCP tool invocation for /jobs/data.
@@ -711,12 +764,12 @@ func parseWhen(raw string) (time.Time, bool, bool) {
 		{"2006-01-02 15:04:05", true},
 		{time.DateOnly, false},
 	} {
-		if t, err := time.Parse(f.layout, raw); err == nil {
+		if t, err := time.Parse(f.layout, raw); err == nil && plausibleYear(t) {
 			return t, f.hasTime, true
 		}
 	}
 	if len(raw) >= 10 {
-		if t, err := time.Parse(time.DateOnly, raw[:10]); err == nil {
+		if t, err := time.Parse(time.DateOnly, raw[:10]); err == nil && plausibleYear(t) {
 			return t, false, true
 		}
 	}

@@ -112,8 +112,10 @@ func workspaceHeader(ctx context.Context, rc *router.Context, o wsHeaderOpts) (o
 		h.Nav(append([]h.Item{wsNav.Sheet(), h.Attr("aria-label", "Workspace"), h.Data("ec", "ws-nav")}, wsLinks(ctx, rc, o, nil)...)...),
 		h.Div(wsBarEnd.Sheet(), h.Data("ec", "ws-end"),
 			actions,
+			// Its name is the word one sees, so that saying it presses it (WCAG
+			// 2.5.3); the title adds what it is for.
 			h.Span(wsJump.Sheet(), h.Data("ec", "ws-jump"), kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Jump"), Leading: cue("search"), Shortcut: "Ctrl+K", Variant: kit.Secondary,
-				Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Jump to a page")}, OnClick: func() { o.Palette.Set(true) }})),
+				Common: kit.Common{Size: kit.SizeSm, Attrs: []h.Item{h.Attr("title", "Jump to a page")}}, OnClick: func() { o.Palette.Set(true) }})),
 			h.Span(wsWide.Sheet(), o.Mode.Node(ctx)),
 			h.Span(wsWide.Sheet(), kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Sign out"), IconOnly: true, Leading: cue("logout"), Variant: kit.Ghost,
 				Common: kit.Common{Size: kit.SizeSm, Attrs: []h.Item{h.Data("ec", "act-signout"), h.Attr("title", "Sign out")}}, OnClick: func() { ownerSignOut(ctx, rc) }})),

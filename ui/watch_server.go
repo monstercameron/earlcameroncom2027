@@ -82,6 +82,13 @@ func init() {
 			err = watchBackend.SetSiteLocked(ctx, in.Locked)
 		case "kick":
 			err = watchBackend.KickMember(ctx, in.RoomID, in.MemberID, false)
+		case "allowBack":
+			if in.MemberID == "" { // which AllowBack takes for everyone
+				return watch.AdminState{}, rpc.Error(http.StatusBadRequest, "bad_member", "Missing member ID.")
+			}
+			err = watchBackend.AllowBack(ctx, in.RoomID, in.MemberID)
+		case "approve":
+			err = watchBackend.ApproveMember(ctx, in.RoomID, in.MemberID)
 		case "transferHost":
 			err = watchBackend.TransferHost(ctx, in.RoomID, in.MemberID)
 		case "closeRoom":

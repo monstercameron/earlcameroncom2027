@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,8 +12,10 @@ import (
 	"mime"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/monstercameron/GoWebFrameWerks/rpc"
@@ -42,7 +45,7 @@ func jobsRPCErr(ctx context.Context, op string, err error) error {
 	switch {
 	case errors.As(err, &ie):
 		return rpc.Error(http.StatusUnprocessableEntity, "invalid_input", ie.Error())
-	case errors.Is(err, jobs.ErrNotFound):
+	case errors.Is(err, jobs.ErrNotFound), errors.Is(err, sql.ErrNoRows):
 		return rpc.Error(http.StatusNotFound, "not_found", "Record not found.")
 	default:
 		return internal(ctx, op, err)
@@ -50,7 +53,7 @@ func jobsRPCErr(ctx context.Context, op string, err error) error {
 }
 
 // JobsHTTPMiddleware handles owner-gated file endpoints (/jobs/export, /jobs/import,
-// /jobs/resume/*, /jobs/upload-base-resume). Must run INSIDE ui.AdminSession.
+// /jobs/resume/*, /jobs/workflow/file, /jobs/upload-base-resume). Must run INSIDE ui.AdminSession.
 func JobsHTTPMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if jobsBackend == nil {
@@ -71,6 +74,9 @@ func JobsHTTPMiddleware(next http.Handler) http.Handler {
 		case strings.HasPrefix(p, "/jobs/resume/") && r.Method == http.MethodGet:
 			handleJobsResumeDownload(w, r)
 			return
+		case p == "/jobs/workflow/file" && r.Method == http.MethodGet:
+			handleJobsSubmittedFile(w, r)
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -80,6 +86,7 @@ func JobsHTTPMiddleware(next http.Handler) http.Handler {
 // owner session). Must run OUTSIDE ui.AdminSession so Bearer clients don't get
 // redirected to /admin/login!
 func JobsMCPMiddleware(next http.Handler) http.Handler {
+	var mu sync.Mutex // an assistant may send its first calls side by side
 	var mcpHandler http.Handler
 	var boundStore *jobs.Store
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -87,6 +94,7 @@ func JobsMCPMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		mu.Lock()
 		if mcpHandler == nil || boundStore != jobsBackend {
 			boundStore = jobsBackend
 			mcpHandler = jobsBackend.MCPHandler(blogBackend.store, func(req *http.Request) bool {
@@ -101,8 +109,10 @@ func JobsMCPMiddleware(next http.Handler) http.Handler {
 				return err == nil && ok
 			})
 		}
+		handler := mcpHandler
+		mu.Unlock()
 		w.Header().Set("Cache-Control", "no-store")
-		mcpHandler.ServeHTTP(w, r)
+		handler.ServeHTTP(w, r)
 	})
 }
 
@@ -130,9 +140,14 @@ func handleJobsImport(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 256<<20)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		if tooBig := (*http.MaxBytesError)(nil); errors.As(err, &tooBig) {
+			http.Error(w, "The file is larger than 256 MB", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "Could not parse upload form", http.StatusBadRequest)
 		return
 	}
+	defer func() { _ = r.MultipartForm.RemoveAll() }()
 	f, hdr, err := r.FormFile("file")
 	if err != nil {
 		http.Error(w, "Choose a .sqlite3 or .zip file to upload", http.StatusBadRequest)
@@ -146,11 +161,21 @@ func handleJobsImport(w http.ResponseWriter, r *http.Request) {
 	}
 	ext := strings.ToLower(filepath.Ext(hdr.Filename))
 	w.Header().Set("Content-Type", "application/json")
+	refuse := func(err error) {
+		code, why := http.StatusBadRequest, "The file could not be imported. Try it once more."
+		if bad := jobs.InputError(""); errors.As(err, &bad) {
+			why = bad.Error()
+		} else { // what went wrong inside is for the log
+			code = http.StatusInternalServerError
+			_ = internal(r.Context(), "jobs.import", err)
+		}
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": why})
+	}
 	if ext == ".zip" {
 		n, err := jobsBackend.ImportApplicationsZip(data)
 		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			refuse(err)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "kind": "zip", "files": n, "message": fmt.Sprintf("Extracted %d application file(s).", n)})
@@ -158,8 +183,7 @@ func handleJobsImport(w http.ResponseWriter, r *http.Request) {
 	}
 	jc, ac, err := jobsBackend.ImportSQLite(r.Context(), data)
 	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+		refuse(err)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "kind": "sqlite", "jobs": jc, "applications": ac, "message": fmt.Sprintf("Imported %d jobs and %d applications.", jc, ac)})
@@ -189,8 +213,12 @@ func handleJobsUploadBaseResume(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	text, err := jobs.ParseUploadedResume(hdr.Filename, data)
 	if err != nil {
+		why := "The text of this file could not be read."
+		if bad := jobs.InputError(""); errors.As(err, &bad) {
+			why = bad.Error()
+		}
 		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": why})
 		return
 	}
 	if err := jobsBackend.SetBaseResume(r.Context(), text); err != nil {
@@ -215,7 +243,7 @@ func handleJobsResumeDownload(w http.ResponseWriter, r *http.Request) {
 	ext = strings.ToLower(ext)
 	var content, name, title string
 	if stem == "base" {
-		prof, err := jobsBackend.LoadProfile(r.Context())
+		prof, err := jobsBackend.ReadProfile(r.Context())
 		if err != nil {
 			http.Error(w, "Could not load profile", http.StatusInternalServerError)
 			return
@@ -273,6 +301,42 @@ func handleJobsResumeDownload(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleJobsSubmittedFile downloads a file exactly as an employer got it. It
+// came from outside once, so it is always an attachment and never a page.
+func handleJobsSubmittedFile(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if !sessionOf(r.Context()).ok {
+		http.Error(w, "Sign in required", http.StatusUnauthorized)
+		return
+	}
+	q := r.URL.Query()
+	id, err := strconv.ParseInt(q.Get("submission"), 10, 64)
+	kind := q.Get("kind")
+	if err != nil || id < 1 || (kind != "resume" && kind != "letter") {
+		http.Error(w, "Choose a submission and either its resume or its letter", http.StatusBadRequest)
+		return
+	}
+	f, err := jobsBackend.GetSubmittedFile(r.Context(), id, kind)
+	if errors.Is(err, jobs.ErrNotFound) {
+		http.Error(w, "No such file was saved with this submission", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		_ = internal(r.Context(), "jobs.submittedFile", err) // logs it
+		http.Error(w, "Could not read the file", http.StatusInternalServerError)
+		return
+	}
+	contentType := f.ContentType
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": f.Filename}))
+	w.Header().Set("Content-Length", strconv.Itoa(len(f.Content)))
+	_, _ = w.Write(f.Content)
+}
+
 func init() {
 	rpc.Handle(API, JobsQuery, func(ctx context.Context, in JobsFilterIn) (JobsQueryOut, error) {
 		s, err := jobsStore(ctx)
@@ -284,6 +348,7 @@ func init() {
 			Priority: in.Priority, Industry: in.Industry, MinScore: in.MinScore,
 			FollowUp: in.FollowUp, ShowDismissed: in.ShowDismissed,
 			Sort: in.Sort, Direction: in.Direction, Page: in.Page, PageSize: in.PageSize,
+			StageRows: in.StageRows,
 		})
 		if err != nil {
 			return JobsQueryOut{}, jobsRPCErr(ctx, "jobs.query", err)
@@ -295,11 +360,21 @@ func init() {
 			PageSize:   res.PageSize,
 			TotalPages: res.TotalPages,
 			Stats:      toJobsStatsOut(res.Stats),
-			Industries: res.Industries,
-			Priorities: res.Priorities,
+		}
+		if in.PageSize > 0 {
+			out.IDs = res.IDs
+		} else if in.StageRows != nil {
+			out.StageCounts = res.StageCounts
 		}
 		for _, j := range res.Jobs {
 			out.Jobs = append(out.Jobs, toJobCardBrief(j))
+		}
+		if in.PageSize == 0 { // the Board, which leads on to Today
+			today, err := s.ListTodayPage(ctx, jobs.TodayQuery{Limit: 1})
+			if err != nil {
+				return JobsQueryOut{}, jobsRPCErr(ctx, "jobs.query.today", err)
+			}
+			out.Stats.TodayOpen = today.Open
 		}
 		return out, nil
 	})
@@ -313,7 +388,16 @@ func init() {
 		if err != nil {
 			return JobDetailOut{}, jobsRPCErr(ctx, "jobs.get", err)
 		}
-		return toJobDetailOut(d), nil
+		d.Prep = d.PrepWithSubmission()
+		out := toJobDetailOut(d)
+		if len(d.DuplicateJobIDs) > 0 {
+			twins, err := s.JobNames(ctx, d.DuplicateJobIDs...)
+			if err != nil {
+				return JobDetailOut{}, jobsRPCErr(ctx, "jobs.get.duplicates", err)
+			}
+			out.DuplicateJobs = mapped(twins, func(j jobs.LinkedJob) LinkedJobOut { return LinkedJobOut(j) })
+		}
+		return out, nil
 	})
 
 	rpc.Handle(API, JobsTriage, func(ctx context.Context, in JobsTriageIn) (JobsTriageOut, error) {
@@ -321,19 +405,28 @@ func init() {
 		if err != nil {
 			return JobsTriageOut{}, err
 		}
-		list, counts, err := s.TriageQueue(ctx, in.Stage, in.Q, in.MinScore)
+		res, err := s.TriageQuery(ctx, jobs.FilterQuery{
+			Stage: in.Stage, Q: in.Q, WorkArrangement: in.Arrangement, Industry: in.Industry,
+			Priority: in.Priority, MinScore: in.MinScore, Sort: in.Sort, PageSize: jobsRowLimit(in.Limit),
+		})
 		if err != nil {
 			return JobsTriageOut{}, jobsRPCErr(ctx, "jobs.triage", err)
 		}
-		out := JobsTriageOut{Jobs: make([]JobCardOut, 0, len(list)), Counts: counts}
-		for _, j := range list {
-			out.Jobs = append(out.Jobs, toJobCardOut(j))
-		}
-		return out, nil
+		return JobsTriageOut{
+			Jobs: mapped(res.Jobs, toJobCardOut), Total: res.Total, Counts: res.Counts,
+			// The code is what the filter takes: "remote", or "none" for not stated.
+			Arrangements: mapped(res.Arrangements, func(c jobs.CountRow) string { return c.Code }),
+			Industries:   mapped(res.Industries, func(c jobs.CountRow) string { return c.Name }),
+			Priorities:   mapped(res.Priorities, func(c jobs.CountRow) string { return c.Name }),
+		}, nil
 	})
 
 	rpc.Handle(API, JobsCreate, func(ctx context.Context, in JobCreateIn) (int64, error) {
 		s, err := jobsStore(ctx)
+		if err != nil {
+			return 0, err
+		}
+		deadline, err := jobsDeadline(in.Deadline)
 		if err != nil {
 			return 0, err
 		}
@@ -347,6 +440,11 @@ func init() {
 		if err != nil {
 			return 0, jobsRPCErr(ctx, "jobs.create", err)
 		}
+		if deadline != nil {
+			if err := s.UpdateJob(ctx, id, map[string]any{"application_deadline": deadline}); err != nil {
+				return 0, jobsRPCErr(ctx, "jobs.create.deadline", err)
+			}
+		}
 		return id, nil
 	})
 
@@ -355,14 +453,29 @@ func init() {
 		if err != nil {
 			return struct{}{}, err
 		}
-		err = s.UpdateApplication(ctx, jobs.UpdateAppIn{
+		app := jobs.UpdateAppIn{
 			JobID: in.JobID, Status: in.Status, Priority: in.Priority,
 			AppliedDate: in.AppliedDate, FollowUpDate: in.FollowUpDate,
 			NextAction: in.NextAction, Contact: in.Contact, Notes: in.Notes,
 			Feeling: in.Feeling, FeelingNotes: in.FeelingNotes, ResumeVariant: in.ResumeVariant,
-		})
-		if err != nil {
-			return struct{}{}, jobsRPCErr(ctx, "jobs.update", err)
+		}
+		var deadline any
+		if in.Deadline != nil {
+			// Checked first, so a bad date doesn't leave the rest half saved.
+			if deadline, err = jobsDeadline(*in.Deadline); err != nil {
+				return struct{}{}, err
+			}
+		}
+		// A deadline belongs to the posting: on its own it starts no application.
+		if in.Deadline == nil || app != (jobs.UpdateAppIn{JobID: in.JobID}) {
+			if err := s.UpdateApplication(ctx, app); err != nil {
+				return struct{}{}, jobsRPCErr(ctx, "jobs.update", err)
+			}
+		}
+		if in.Deadline != nil {
+			if err := s.UpdateJob(ctx, in.JobID, map[string]any{"application_deadline": deadline}); err != nil {
+				return struct{}{}, jobsRPCErr(ctx, "jobs.update.deadline", err)
+			}
 		}
 		return struct{}{}, nil
 	})
@@ -379,16 +492,24 @@ func init() {
 		return st, nil
 	})
 
-	rpc.Handle(API, JobsBulk, func(ctx context.Context, in JobBulkIn) (int, error) {
+	rpc.Handle(API, JobsBulk, func(ctx context.Context, in JobBulkIn) (JobBulkOut, error) {
 		s, err := jobsStore(ctx)
 		if err != nil {
-			return 0, err
+			return JobBulkOut{}, err
+		}
+		// The List has the cards of one page only, so it can't tell by itself what
+		// to go back to.
+		before, err := s.JobStates(ctx, in.IDs)
+		if err != nil {
+			return JobBulkOut{}, jobsRPCErr(ctx, "jobs.bulk.before", err)
 		}
 		n, err := s.BulkUpdateJobs(ctx, in.IDs, in.Action, in.Value)
 		if err != nil {
-			return 0, jobsRPCErr(ctx, "jobs.bulk", err)
+			return JobBulkOut{}, jobsRPCErr(ctx, "jobs.bulk", err)
 		}
-		return n, nil
+		return JobBulkOut{Changed: n, Before: mapped(before, func(j jobs.JobState) JobCardOut {
+			return JobCardOut{ID: j.ID, Status: j.Status, Priority: j.Priority, AppliedDate: j.AppliedDate, FollowUpDate: j.FollowUpDate, Dismissed: j.Dismissed}
+		})}, nil
 	})
 
 	rpc.Handle(API, JobsDismiss, func(ctx context.Context, in JobDismissIn) (struct{}, error) {
@@ -471,30 +592,41 @@ func init() {
 		if err != nil {
 			return JobDocSavedOut{}, err
 		}
-		d, err := s.GetJobDetail(ctx, in.JobID)
+		company, _, err := s.JobName(ctx, in.JobID)
 		if err != nil {
 			return JobDocSavedOut{}, jobsRPCErr(ctx, "jobs.saveDoc", err)
 		}
-		prof, err := s.LoadProfile(ctx)
+		prof, err := s.ReadProfile(ctx)
 		if err != nil {
 			return JobDocSavedOut{}, jobsRPCErr(ctx, "jobs.saveDoc.profile", err)
 		}
-		docID, err := s.SaveDocument(ctx, in.JobID, in.RecordID, in.Kind, in.Title, in.Content)
+		letter := isCoverLetter(in.Kind)
+		kind := "Resume"
+		if letter {
+			kind = "Cover letter"
+		}
+		docID, err := s.SaveDocument(ctx, in.JobID, in.RecordID, kind, in.Title, in.Content)
 		if err != nil {
 			return JobDocSavedOut{}, jobsRPCErr(ctx, "jobs.saveDoc", err)
 		}
-		if strings.TrimSpace(in.Variant) != "" {
-			_ = s.SetResumeVariant(ctx, in.JobID, in.Variant)
+		if letter {
+			return JobDocSavedOut{DocumentID: docID, Check: letterCheck(), Diff: []ResumeDiffItemOut{}}, nil
 		}
-		reqStr, prefStr := combinedSkills(d)
-		chk := jobs.CheckResume(in.Content, prof, reqStr, prefStr)
-		if chk.OK && (in.Kind == "" || in.Kind == "Resume") {
-			_, _ = jobs.ExportResumeFiles(s.AppsDir(), prof.Fields["name"], d.Job.Company, in.JobID, in.Content)
+		// An empty label is saved too, so that a wrong one can be taken off.
+		if err := s.SetResumeVariant(ctx, in.JobID, in.Variant); err != nil {
+			return JobDocSavedOut{}, jobsRPCErr(ctx, "jobs.saveDoc.variant", err)
+		}
+		chk, err := s.CheckJobResume(ctx, in.JobID, in.Content)
+		if err != nil {
+			return JobDocSavedOut{}, jobsRPCErr(ctx, "jobs.saveDoc.check", err)
+		}
+		if chk.OK {
+			_, _ = jobs.ExportResumeFiles(s.AppsDir(), prof.Fields["name"], company, in.JobID, in.Content)
 		}
 		return JobDocSavedOut{
 			DocumentID: docID,
 			Check:      toResumeCheckOut(chk),
-			Diff:       toResumeDiffOut(jobs.DiffResume(d.BaseResume, in.Content)),
+			Diff:       toResumeDiffOut(jobs.DiffResume(prof.BaseText(), in.Content)),
 		}, nil
 	})
 
@@ -514,24 +646,24 @@ func init() {
 		if err != nil {
 			return JobAuditOut{}, err
 		}
-		prof, err := s.LoadProfile(ctx)
+		if isCoverLetter(in.Kind) {
+			return JobAuditOut{Check: letterCheck(), Diff: []ResumeDiffItemOut{}}, nil
+		}
+		prof, err := s.ReadProfile(ctx)
 		if err != nil {
 			return JobAuditOut{}, jobsRPCErr(ctx, "jobs.audit.profile", err)
 		}
-		var reqStr, prefStr, base string
-		base = prof.BaseResume
-		if strings.TrimSpace(base) == "" {
-			base = prof.GeneratedText
-		}
+		var chk jobs.ResumeCheck
 		if in.JobID > 0 {
-			if d, err := s.GetJobDetail(ctx, in.JobID); err == nil {
-				reqStr, prefStr = combinedSkills(d)
+			if chk, err = s.CheckJobResume(ctx, in.JobID, in.Content); err != nil {
+				return JobAuditOut{}, jobsRPCErr(ctx, "jobs.audit", err)
 			}
+		} else {
+			chk = jobs.CheckResume(in.Content, prof, "", "")
 		}
-		chk := jobs.CheckResume(in.Content, prof, reqStr, prefStr)
 		return JobAuditOut{
 			Check: toResumeCheckOut(chk),
-			Diff:  toResumeDiffOut(jobs.DiffResume(base, in.Content)),
+			Diff:  toResumeDiffOut(jobs.DiffResume(prof.BaseText(), in.Content)),
 		}, nil
 	})
 
@@ -747,12 +879,13 @@ func init() {
 			for _, m := range es.Matches {
 				ms = append(ms, WatchedListingOut{
 					ID: m.ID, Title: m.Title, URL: m.URL, Location: m.Location,
-					Remote: m.Remote, Published: m.Published, Repost: m.Repost, JobID: m.JobID,
+					Remote: m.Remote, Published: m.Published, Repost: m.Repost, Level: m.Level, JobID: m.JobID,
 				})
 			}
 			out.Searches = append(out.Searches, EmployerSearchOut{
 				ID: es.ID, Name: es.Name, Company: es.Company, Provider: es.Provider,
 				Slug: es.Slug, Keywords: es.Keywords, Location: es.Location, Remote: es.Remote,
+				Levels: es.Levels, BoardURL: es.BoardURL,
 				Days: es.Days, LastChecked: es.LastChecked, LastError: es.LastError, Matches: ms,
 			})
 		}
@@ -770,7 +903,10 @@ func init() {
 		if err != nil {
 			return 0, err
 		}
-		id, err := s.SaveEmployerSearch(ctx, in.ID, in.Name, in.Company, in.BoardURL, in.Keywords, in.Location, in.Remote, in.Days)
+		id, err := s.SaveEmployerSearchIn(ctx, jobs.EmployerSearchIn{
+			ID: in.ID, Name: in.Name, Company: in.Company, BoardURL: in.BoardURL, Keywords: in.Keywords,
+			Location: in.Location, Levels: in.Levels, Remote: in.Remote, Days: in.Days,
+		})
 		if err != nil {
 			return 0, jobsRPCErr(ctx, "jobs.searchSave", err)
 		}
@@ -823,18 +959,234 @@ func init() {
 		}
 		return n, nil
 	})
+
+	rpc.Handle(API, JobsToday, func(ctx context.Context, in JobsTodayIn) (JobsTodayOut, error) {
+		s, err := jobsStore(ctx)
+		if err != nil {
+			return JobsTodayOut{}, err
+		}
+		if in.Limit <= 0 {
+			in.Limit = jobsTodayFirst
+		}
+		page, err := s.ListTodayPage(ctx, jobs.TodayQuery{Kind: in.Kind, IncludeDone: in.IncludeDone, Limit: min(in.Limit, jobsTodayMost), Offset: in.Offset})
+		if err != nil {
+			return JobsTodayOut{}, jobsRPCErr(ctx, "jobs.today", err)
+		}
+		return JobsTodayOut{
+			Items: mapped(page.Items, func(it jobs.TodayItem) TodayItemOut {
+				it.URL = jobsWebURL(it.URL)
+				return TodayItemOut(it)
+			}),
+			OpenCount: page.Open, DoneCount: page.Done, Snoozed: page.Snoozed, OpenOf: page.OpenOf, Total: page.Total,
+		}, nil
+	})
+
+	rpc.Handle(API, JobsTodayAction, func(ctx context.Context, in TodayActionIn) (bool, error) {
+		s, err := jobsStore(ctx)
+		if err != nil {
+			return false, err
+		}
+		if err := s.UpdateTodayAction(ctx, in.ActionKey, in.Action, in.SnoozeUntil); err != nil {
+			return false, jobsRPCErr(ctx, "jobs.todayAction", err)
+		}
+		return true, nil
+	})
+
+	rpc.Handle(API, JobsWorkflow, func(ctx context.Context, in JobsWorkflowIn) (JobsWorkflowOut, error) {
+		s, err := jobsStore(ctx)
+		if err != nil {
+			return JobsWorkflowOut{}, err
+		}
+		rep, err := s.ReadinessQueue(ctx)
+		if err != nil {
+			return JobsWorkflowOut{}, jobsRPCErr(ctx, "jobs.workflow.readiness", err)
+		}
+		questions, err := s.ListScreeningQuestions(ctx)
+		if err != nil {
+			return JobsWorkflowOut{}, jobsRPCErr(ctx, "jobs.workflow.questions", err)
+		}
+		messages, err := s.ListEmployerMessages(ctx, in.MailKind, jobsFlowMailMost)
+		if err != nil {
+			return JobsWorkflowOut{}, jobsRPCErr(ctx, "jobs.workflow.messages", err)
+		}
+		logs, err := s.ListApplicationLogs(ctx, in.LogQuery, in.LogSort)
+		if err != nil {
+			return JobsWorkflowOut{}, jobsRPCErr(ctx, "jobs.workflow.logs", err)
+		}
+		names, _, err := s.FindJobs(ctx, "", "", 50)
+		if err != nil {
+			return JobsWorkflowOut{}, jobsRPCErr(ctx, "jobs.workflow.names", err)
+		}
+		// Whole, the lists of a few thousand jobs are megabytes that nobody reads.
+		most, unset := jobsRowLimit(in.Rows), 0
+		rep = rep.Top(most)
+		var twinIDs []int64
+		for _, list := range [][]jobs.ReadinessItem{rep.Ready, rep.NeedsAnswers, rep.Blocked} {
+			for _, it := range list {
+				twinIDs = append(twinIDs, it.DuplicateJobIDs...)
+			}
+		}
+		slices.Sort(twinIDs)
+		twins := []jobs.LinkedJob{}
+		if twinIDs = slices.Compact(twinIDs); len(twinIDs) > 0 { // no ID at all would mean every job
+			if twins, err = s.JobNames(ctx, twinIDs...); err != nil {
+				return JobsWorkflowOut{}, jobsRPCErr(ctx, "jobs.workflow.twins", err)
+			}
+		}
+		for _, l := range logs {
+			if l.Missing {
+				unset++
+			}
+		}
+		linked := func(j jobs.LinkedJob) LinkedJobOut { return LinkedJobOut(j) }
+		ready := func(it jobs.ReadinessItem) ReadinessItemOut { return ReadinessItemOut(it) }
+		return JobsWorkflowOut{
+			Readiness: ReadinessOut{
+				Total: rep.Total, Counts: ReadinessCountsOut(rep.Counts), Ready: mapped(rep.Ready, ready), NeedsAnswers: mapped(rep.NeedsAnswers, ready), Blocked: mapped(rep.Blocked, ready),
+				DuplicateForms: mapped(rep.DuplicateForms, func(g jobs.DuplicateFormGroup) DuplicateFormOut {
+					return DuplicateFormOut{FormURL: g.FormURL, Jobs: mapped(g.Jobs, linked)}
+				}),
+			},
+			Questions: mapped(questions, func(q jobs.ScreeningQuestionBankItem) ScreeningQuestionBankOut {
+				return ScreeningQuestionBankOut{ID: q.ID, Scope: q.Scope, Prompt: q.Prompt, Answer: q.Answer, JobCount: q.JobCount, LinkedJobs: mapped(q.LinkedJobs[:min(len(q.LinkedJobs), 50)], linked)}
+			}),
+			Messages: mapped(messages, func(m jobs.EmployerMessageRow) EmployerMessageOut { return EmployerMessageOut(m) }),
+			Logs:     mapped(logs[:min(len(logs), most)], func(l jobs.ApplicationLogRow) ApplicationLogOut { return ApplicationLogOut(l) }),
+			LogCount: len(logs), LogsUnset: unset, Jobs: mapped(names, linked), Twins: mapped(twins, linked),
+		}, nil
+	})
+
+	rpc.Handle(API, JobsPick, func(ctx context.Context, in JobsPickIn) (JobsPickOut, error) {
+		s, err := jobsStore(ctx)
+		if err != nil {
+			return JobsPickOut{}, err
+		}
+		found, more, err := s.FindJobs(ctx, in.Q, in.Company, 30)
+		if err != nil {
+			return JobsPickOut{}, jobsRPCErr(ctx, "jobs.pick", err)
+		}
+		return JobsPickOut{Jobs: mapped(found, func(j jobs.LinkedJob) LinkedJobOut { return LinkedJobOut(j) }), More: more}, nil
+	})
+
+	rpc.Handle(API, JobsSaveScreeningAnswer, func(ctx context.Context, in SaveScreeningAnswerIn) (int64, error) {
+		s, err := jobsStore(ctx)
+		if err != nil {
+			return 0, err
+		}
+		id := in.QuestionID
+		if id != 0 {
+			err = s.SaveScreeningAnswerByID(ctx, id, in.Answer)
+		} else {
+			id, err = s.SaveScreeningAnswerByPrompt(ctx, in.Prompt, in.Scope, in.Answer)
+		}
+		if err != nil {
+			return 0, jobsRPCErr(ctx, "jobs.saveScreeningAnswer", err)
+		}
+		return id, nil
+	})
+
+	rpc.Handle(API, JobsLinkScreeningQuestion, func(ctx context.Context, in LinkScreeningQuestionIn) (bool, error) {
+		s, err := jobsStore(ctx)
+		if err != nil {
+			return false, err
+		}
+		if err := s.LinkScreeningQuestion(ctx, in.JobID, in.Prompt, in.Scope); err != nil {
+			return false, jobsRPCErr(ctx, "jobs.linkScreeningQuestion", err)
+		}
+		return true, nil
+	})
+
+	rpc.Handle(API, JobsImportEmployerMail, func(ctx context.Context, in ImportEmployerMailIn) (bool, error) {
+		s, err := jobsStore(ctx)
+		if err != nil {
+			return false, err
+		}
+		if strings.TrimSpace(in.MessageKey) == "" {
+			return false, rpc.Error(http.StatusUnprocessableEntity, "invalid_input", "Enter the message's ID.")
+		}
+		followUp := strings.TrimSpace(in.FollowUp)
+		if followUp != "" {
+			// The import takes any text here, and it becomes the job's follow-up date.
+			if !jobs.IsDate(followUp) {
+				return false, rpc.Error(http.StatusUnprocessableEntity, "invalid_input", "The reply date must use YYYY-MM-DD.")
+			}
+		}
+		company, title, err := s.JobName(ctx, in.JobID)
+		if err != nil {
+			return false, jobsRPCErr(ctx, "jobs.importEmployerMail.job", err)
+		}
+		res, err := s.ImportEmployerMail(ctx, jobs.EmployerMailIn{
+			MessageID: in.MessageKey, JobID: in.JobID, Company: company, Role: title,
+			Received: strings.TrimSpace(in.Received), Kind: in.Kind, FollowUp: followUp,
+		})
+		if err != nil {
+			return false, jobsRPCErr(ctx, "jobs.importEmployerMail", err)
+		}
+		return !res.Duplicate, nil
+	})
+
+	rpc.Handle(API, JobsCompleteAnswers, func(ctx context.Context, in JobCompleteAnswersIn) (bool, error) {
+		s, err := jobsStore(ctx)
+		if err != nil {
+			return false, err
+		}
+		if err := s.SetApplicationAnswersComplete(ctx, in.JobID, in.Complete); err != nil {
+			return false, jobsRPCErr(ctx, "jobs.completeAnswers", err)
+		}
+		return in.Complete, nil
+	})
+
+	rpc.Handle(API, JobsPrep, func(ctx context.Context, in JobPrepIn) (JobPrepOut, error) {
+		s, err := jobsStore(ctx)
+		if err != nil {
+			return JobPrepOut{}, err
+		}
+		prep, err := s.BuildInterviewPrep(ctx, in.JobID, in.Round, in.SubmissionID)
+		if err != nil {
+			return JobPrepOut{}, jobsRPCErr(ctx, "jobs.prep", err)
+		}
+		return toJobPrepOut(prep), nil
+	})
 }
 
-func combinedSkills(d jobs.JobDetail) (string, string) {
-	reqStr, prefStr := d.Job.SkillsRequired, d.Job.SkillsPreferred
-	for _, r := range d.Requirements {
-		if r.Required {
-			reqStr = strings.TrimSpace(reqStr + "\n" + r.Name)
-		} else {
-			prefStr = strings.TrimSpace(prefStr + "\n" + r.Name)
-		}
+// mapped converts a list and never returns nil, which the client would have to
+// tell from an empty one.
+func mapped[A, B any](in []A, f func(A) B) []B {
+	out := make([]B, 0, len(in))
+	for _, v := range in {
+		out = append(out, f(v))
 	}
-	return reqStr, prefStr
+	return out
+}
+
+// jobsRowLimit is how much of a long list to send when the page asks for n.
+func jobsRowLimit(n int) int {
+	if n <= 0 {
+		n = jobsFlowSent
+	}
+	return min(n, 5000)
+}
+
+// jobsDeadline checks a date and returns the value to store, nil for none.
+func jobsDeadline(raw string) (any, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	if !jobs.IsDate(raw) {
+		return nil, rpc.Error(http.StatusUnprocessableEntity, "invalid_input", "The deadline must be a real day, as YYYY-MM-DD.")
+	}
+	return raw, nil
+}
+
+func isCoverLetter(kind string) bool {
+	kind = strings.TrimSpace(kind)
+	return strings.EqualFold(kind, "Cover letter") || strings.EqualFold(kind, "letter")
+}
+
+// letterCheck passes: the ATS rules are about résumés.
+func letterCheck() ResumeCheckOut {
+	return toResumeCheckOut(jobs.ResumeCheck{OK: true, Errors: []string{}, Warnings: []string{}, Passes: []string{}})
 }
 
 func toJobsStatsOut(st jobs.HubStats) JobsStatsOut {
@@ -846,16 +1198,38 @@ func toJobsStatsOut(st jobs.HubStats) JobsStatsOut {
 	}
 }
 
-// toJobCardBrief is a card without the posting's prose, for the board and the
-// list. They never show it, and with a few hundred jobs it was most of a
-// 600 kB answer. The drawer and the job's own page ask for the whole record.
+// toJobCardBrief is what the board and the list draw of a job, and no more. The
+// drawer and the job's own page ask for the whole record.
 func toJobCardBrief(j jobs.Job) JobCardOut {
 	c := toJobCardOut(j)
+	c.PayAnnual, c.WeakPart, c.NeedsCheck, c.LatestResumeDocID, c.InterviewCount, c.MatchedSkillsCount = 0, "", false, 0, 0, 0
+	// jobsWork takes the first of these that is known.
+	if c.WorkArrangement != "" || len(c.WorkBadges) > 0 {
+		c.Location = ""
+	}
+	if len(c.WorkBadges) > 0 {
+		c.WorkArrangement = ""
+	}
+	c.MissingSkills = c.MissingSkills[:min(2, len(c.MissingSkills))] // jobsMissing names two
+	low := 0
+	for i, p := range c.ScoreParts {
+		if p.Pct < c.ScoreParts[low].Pct {
+			low = i
+		}
+	}
+	for i, p := range c.ScoreParts {
+		c.ScoreParts[i] = ScorePartOut{Pct: p.Pct}
+		if i == low {
+			c.ScoreParts[i].Label = p.Label
+		}
+	}
 	c.CompensationNotes, c.LocationEligibility, c.ScoreExplanation = "", "", ""
 	c.Notes, c.FitNotes, c.GapsQuestions = "", "", ""
 	c.SkillsRequired, c.SkillsPreferred, c.Responsibilities, c.Benefits = "", "", "", ""
 	c.ExperienceRequired, c.EducationReq, c.PostingStatus, c.URL = "", "", "", ""
 	c.MatchedSkills = nil
+	c.Category, c.Industry, c.EmploymentType, c.Seniority, c.Source, c.Contact = "", "", "", "", "", ""
+	c.Feeling, c.ResumeVariant, c.ScoreConfidence, c.ScoreAsOf, c.DateFound, c.PostingDate, c.PostedAge = "", "", "", "", "", "", ""
 	if r := []rune(c.NextAction); len(r) > 180 {
 		c.NextAction = strings.TrimSpace(string(r[:180])) + "…"
 	}
@@ -877,7 +1251,7 @@ func toJobCardOut(j jobs.Job) JobCardOut {
 		ScoreExplanation: j.ScoreExplanation, ScoreAsOf: j.ScoreAsOf, WeakPart: j.WeakPart,
 		DateFound: j.DateFound, PostingDate: j.PostingDate, PostedAge: j.PostedAge,
 		AppliedDate: j.AppliedDate, DaysSinceApplied: j.DaysSinceApplied,
-		FollowUpDate: j.FollowUpDate, FollowUpState: j.FollowUpState, FollowUpInDays: j.FollowUpInDays, Deadline: j.Deadline,
+		FollowUpDate: j.FollowUpDate, FollowUpState: j.FollowUpState, FollowUpInDays: j.FollowUpInDays, Deadline: j.Deadline, DeadlineInDays: j.DeadlineInDays,
 		UpdatedAt: j.UpdatedAt, PostingStatus: j.PostingStatus, PostingState: j.PostingState, NeedsCheck: j.NeedsCheck,
 		Source: j.Source, Contact: j.Contact, NextAction: j.NextAction, ResumeVariant: j.ResumeVariant,
 		Feeling: j.Feeling, Notes: j.Notes, FitNotes: j.FitNotes, GapsQuestions: j.GapsQuestions,
@@ -900,7 +1274,12 @@ func toResumeCheckOut(c jobs.ResumeCheck) ResumeCheckOut {
 		} else if len(r.ProfileLines) > 0 {
 			snip = r.ProfileLines[0].Line
 		}
-		reqs = append(reqs, ReqEvidenceOut{Requirement: r.Requirement, Priority: r.Priority, Status: r.Status, Snippet: snip})
+		var count *SkillCountOut
+		if r.Count != nil {
+			count = &SkillCountOut{Minimum: r.Count.Minimum, Matched: len(r.Count.Matched)}
+		}
+		reqs = append(reqs, ReqEvidenceOut{Requirement: r.Requirement, Priority: r.Priority, Status: r.Status, Snippet: snip,
+			Note: r.Note, Count: count, ContextFields: r.ContextFields})
 	}
 	return ResumeCheckOut{
 		OK: c.OK, Errors: c.Errors, Warnings: c.Warnings, Passes: c.Passes,
@@ -928,7 +1307,7 @@ func toJobDetailOut(d jobs.JobDetail) JobDetailOut {
 		Communications:  make([]JobCommOut, 0, len(d.Communications)),
 		Documents:       make([]JobDocOut, 0, len(d.Documents)),
 		Events:          make([]JobEventOut, 0, len(d.Events)),
-		Submissions:     make([]JobSubmissionOut, 0, len(d.Submissions)),
+		Submissions:     mapped(d.Submissions, toJobSubmissionOut),
 		PostingChecks:   make([]PostingCheckOut, 0, len(d.PostingChecks)),
 		Answers:         make([]JobAnswerOut, 0, len(d.Answers)),
 		AnswersComplete: d.AnswersComplete,
@@ -937,10 +1316,7 @@ func toJobDetailOut(d jobs.JobDetail) JobDetailOut {
 		BaseResume:      d.BaseResume,
 		StandingAnswers: d.StandingAnswers,
 		DuplicateJobIDs: d.DuplicateJobIDs,
-		Prep: JobPrepOut{
-			Round: d.Prep.Round, Scheduled: d.Prep.Scheduled, Questions: d.Prep.Questions,
-			Examples: make([]JobPrepExampleOut, 0, len(d.Prep.Examples)),
-		},
+		Prep:            toJobPrepOut(d.Prep),
 	}
 	if d.Application != nil {
 		out.Application = &JobAppOut{
@@ -969,13 +1345,6 @@ func toJobDetailOut(d jobs.JobDetail) JobDetailOut {
 	if d.Log != nil {
 		out.Log = &JobLogOut{CompanySummary: d.Log.CompanySummary, JobSummary: d.Log.JobSummary, FitNotes: d.Log.FitNotes, Notes: d.Log.Notes, Sources: d.Log.Sources, UpdatedAt: d.Log.UpdatedAt}
 	}
-	for _, s := range d.Submissions {
-		fs := make([]JobSubFileOut, 0, len(s.Files))
-		for _, f := range s.Files {
-			fs = append(fs, JobSubFileOut{Kind: f.Kind, Filename: f.Filename, SizeBytes: f.SizeBytes})
-		}
-		out.Submissions = append(out.Submissions, JobSubmissionOut{ID: s.ID, SubmissionKey: s.SubmissionKey, SubmittedAt: s.SubmittedAt, Confirmation: s.Confirmation, ResumeName: s.ResumeName, LetterName: s.LetterName, Answers: s.Answers, Files: fs})
-	}
 	for _, pc := range d.PostingChecks {
 		out.PostingChecks = append(out.PostingChecks, PostingCheckOut{ID: pc.ID, CheckedAt: pc.CheckedAt, Result: pc.Result, Evidence: pc.Evidence, PostingURL: pc.PostingURL})
 	}
@@ -1001,8 +1370,33 @@ func toJobDetailOut(d jobs.JobDetail) JobDetailOut {
 	if latestResume != "" && strings.TrimSpace(d.BaseResume) != "" {
 		out.ResumeDiff = toResumeDiffOut(jobs.DiffResume(d.BaseResume, latestResume))
 	}
-	for _, ex := range d.Prep.Examples {
-		out.Prep.Examples = append(out.Prep.Examples, JobPrepExampleOut{Source: ex.Source, Bullet: ex.Bullet, Score: ex.Score})
+	return out
+}
+
+func toJobSubmissionOut(s jobs.Submission) JobSubmissionOut {
+	return JobSubmissionOut{
+		ID: s.ID, SubmissionKey: s.SubmissionKey, SubmittedAt: s.SubmittedAt, Confirmation: s.Confirmation,
+		ResumeName: s.ResumeName, ResumeText: s.ResumeText, LetterName: s.LetterName, LetterText: s.LetterText, Answers: s.Answers,
+		Files: mapped(s.Files, func(f jobs.SubmittedFileInfo) JobSubmittedFileOut {
+			return JobSubmittedFileOut{
+				SubmissionID: s.ID, Kind: f.Kind, Filename: f.Filename, SizeBytes: f.SizeBytes,
+				DownloadURL: fmt.Sprintf("/jobs/workflow/file?submission=%d&kind=%s", s.ID, f.Kind),
+			}
+		}),
+	}
+}
+
+func toJobPrepOut(p jobs.InterviewPrep) JobPrepOut {
+	out := JobPrepOut{
+		Round: p.Round, Scheduled: p.Scheduled, Questions: p.Questions, AvailableRounds: p.AvailableRounds,
+		Examples: mapped(p.Examples, func(ex jobs.PrepExample) JobPrepExampleOut {
+			return JobPrepExampleOut{Source: ex.Source, Bullet: ex.Bullet, Score: ex.Score}
+		}),
+		Submissions: mapped(p.Submissions, func(s jobs.PrepSubmission) PrepSubmissionOut { return PrepSubmissionOut(s) }),
+	}
+	if p.Submission != nil {
+		sub := toJobSubmissionOut(*p.Submission)
+		out.Submission = &sub
 	}
 	return out
 }
@@ -1056,6 +1450,7 @@ func toJobAnalyticsOut(r jobs.AnalyticsReport) JobAnalyticsOut {
 		OpenByState: convCounts(r.OpenByState), RemoteReach: convCounts(r.RemoteReach), OfficeCities: convCounts(r.OfficeCities),
 		CompanySizes: convCounts(r.CompanySizes), CompanyOwnership: convCounts(r.CompanyOwnership),
 		TopRequirements: convReqs(r.TopRequirements), ProfileGaps: convReqs(r.ProfileGaps),
+		OutcomeGroups: mapped(r.OutcomeGroups, func(g jobs.OutcomeGroup) OutcomeGroupOut { return OutcomeGroupOut(g) }),
 	}
 	for _, f := range r.Funnel {
 		out.Funnel = append(out.Funnel, FunnelStepOut{Label: f.Label, Count: f.Count, ShareOfTop: f.ShareOfTop, SharePrev: f.SharePrev})

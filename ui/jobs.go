@@ -3,6 +3,8 @@ package ui
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,8 +27,10 @@ import (
 
 func jobsRoutes(mux *router.Mux) {
 	mux.Handle("/jobs", router.Loaded(loadJobsBoard, JobsBoardPage))
+	mux.Handle("/jobs/today", router.Loaded(loadJobsToday, JobsTodayPage))
 	mux.Handle("/jobs/list", router.Loaded(loadJobsList, JobsListPage))
 	mux.Handle("/jobs/triage", router.Loaded(loadJobsTriage, JobsTriagePage))
+	mux.Handle("/jobs/workflow", router.Loaded(loadJobsWorkflow, JobsWorkflowPage))
 	mux.Handle("/jobs/profile", router.Loaded(loadJobsProfile, JobsProfilePage))
 	mux.Handle("/jobs/metrics", router.Loaded(loadJobsAnalytics, JobsMetricsPage))
 	mux.Handle("/jobs/data", router.Loaded(loadJobsData, JobsDataPage))
@@ -44,8 +48,10 @@ type jobsSubTab struct {
 
 var jobsSubTabs = []jobsSubTab{
 	{Key: "board", Label: "Board", Href: "/jobs", Icon: "sliders"},
-	{Key: "list", Label: "List & searches", Href: "/jobs/list", Icon: "menu"},
+	{Key: "today", Label: "Today", Href: "/jobs/today", Icon: "calendar"},
 	{Key: "triage", Label: "Triage", Href: "/jobs/triage", Icon: "check-circle"},
+	{Key: "list", Label: "List & searches", Href: "/jobs/list", Icon: "menu"},
+	{Key: "workflow", Label: "Workflow", Href: "/jobs/workflow", Icon: "check"},
 	{Key: "profile", Label: "Profile & résumé", Href: "/jobs/profile", Icon: "file"},
 	{Key: "metrics", Label: "Analytics", Href: "/jobs/metrics", Icon: "chart"},
 	{Key: "data", Label: "Data & MCP", Href: "/jobs/data", Icon: "folder"},
@@ -115,6 +121,40 @@ func jobsDay(v string) string {
 		return out
 	}
 	return v
+}
+
+// jobsFullYear rejects the years a browser reports on the way to the one that is
+// typed, such as 0002 and 0020 for 2026, so that no field saves them. It also
+// takes the five and six digits that a date field lets through.
+func jobsFullYear(v string) kit.Text {
+	year, _, _ := strings.Cut(v, "-")
+	if n, err := strconv.Atoi(year); v != "" && (err != nil || n < 2000 || n > 2199) {
+		return kit.Lit("Enter the full year, such as " + strconv.Itoa(time.Now().Year()) + ".")
+	}
+	return kit.Text{}
+}
+
+// jobsWebURL is an address that is safe to link to, or "". Addresses here were
+// typed, imported, or read from a job board. Only a web address is a link: not
+// javascript: or data:, and not one with a name in front of the host, which
+// makes a stranger's site look like a known one.
+func jobsWebURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil {
+		return ""
+	}
+	return raw
+}
+
+// jobsWebLink is text that leads to an outside page, or the text alone when the
+// address is none.
+func jobsWebLink(ctx context.Context, text, raw string, o kit.LinkOpts) h.Node {
+	if o.Href = jobsWebURL(raw); o.Href == "" {
+		return h.Span(h.T(text))
+	}
+	o.Label, o.External = kit.Lit(text), true
+	return kit.Link(ctx, o)
 }
 
 // jobsMonth is "Jan 2025" for 2025-01, and what it was given for all else.
@@ -265,7 +305,7 @@ var jobsScoreWord = map[string]string{"good": "strong match", "fair": "fair matc
 func jobsFitMark(j JobCardOut) h.Node {
 	tone := jobsScoreTone(j.Score, j.HasScore)
 	if !j.HasScore {
-		return h.Span(jobsNote.Sheet(), h.T("No score"))
+		return h.Span(jobsNoScore.Sheet(), h.T("No score"))
 	}
 	bars := []h.Item{jobsFitBars.Sheet(), h.Attr("viewBox", "0 0 28 16"), h.Aria("hidden", "true"), h.Attr("focusable", "false")}
 	weakest := ""
@@ -353,10 +393,11 @@ func jobsSignals(j JobCardOut) []h.Node {
 
 // jobsMissing names the first skill the posting asks for and the profile lacks.
 func jobsMissing(j JobCardOut) string {
-	switch n := len(j.MissingSkills); n {
-	case 0:
+	// A card has the first two and how many there are.
+	switch n := max(j.MissingSkillsCount, len(j.MissingSkills)); {
+	case len(j.MissingSkills) == 0:
 		return ""
-	case 1, 2:
+	case n <= 2 || len(j.MissingSkills) < 2:
 		return "Missing " + strings.Join(j.MissingSkills, ", ")
 	default:
 		return fmt.Sprintf("Missing %s, %s and %d more", j.MissingSkills[0], j.MissingSkills[1], n-2)
@@ -392,10 +433,68 @@ func jobsKeyHint(ctx context.Context, does string, keys ...string) h.Node {
 	return h.Span(append(items, h.Span(h.T(does)))...)
 }
 
+// jobsCopy is a button that puts a text on the clipboard, without its file and
+// without selecting it. what it is goes to screen readers: a page can have more
+// than one.
+func jobsCopy(ctx context.Context, toaster *widgets.Toaster, what string, text *rx.Signal[string]) h.Node {
+	return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Copy text"), Leading: cue("copy"), Variant: kit.Secondary, OnClick: func() {
+		ds.Copy(text.Peek(), func(ok bool) {
+			note := widgets.Toast{ID: "jobs-copy", Title: kit.Lit("Copied to clipboard"), Tone: widgets.ToneSuccess}
+			if !ok {
+				note.Title, note.Tone = kit.Lit("The browser did not allow copying"), widgets.ToneDanger
+			}
+			toaster.Show(note)
+		})
+	}, Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Copy text of the " + what), Disabled: func(t *rx.Track) bool { return strings.TrimSpace(text.Get(t)) == "" }}})
+}
+
 // jobsFailed is the toast of a call that did not work.
 func jobsFailed(toaster *widgets.Toaster, what string, err error) {
 	toaster.Show(widgets.Toast{Title: kit.Lit(what), Text: kit.Lit(messageOf(err)), Tone: widgets.ToneDanger})
 }
+
+// jobsPause waits for a break in the typing. It ends with the page: a plain timer
+// would still fire after the reader left and write its filters to the address of
+// the page they went to.
+type jobsPause struct{ stop func() }
+
+func (p *jobsPause) then(ctx context.Context, d time.Duration, fn func()) {
+	p.cancel()
+	p.stop = rx.After(ctx, d, fn)
+}
+
+func (p *jobsPause) cancel() {
+	if p.stop != nil {
+		p.stop()
+	}
+}
+
+// jobsLeaveGuard asks before words that are not saved are left behind, inside the
+// app and when the tab closes. A tab or a filter only changes the query of the
+// same page, which keeps them, so GuardDirty alone would ask too often: it is
+// not told where the reader is going.
+func jobsLeaveGuard(ctx context.Context, rc *router.Context, unsaved rx.Getter[bool]) {
+	if rc == nil {
+		return
+	}
+	router.OnBeforeLeave(ctx, func(to router.Location) bool {
+		return to.Path == rc.Location(rx.Untracked()).Path || !unsaved(rx.Untracked()) ||
+			jobsConfirm("Some of what you wrote on this page is not saved. Leave it and lose that?")
+	})
+	router.GuardDirty(ctx, unsaved, router.DirtyLeaveOptions{IncludeBeforeUnload: true, Confirm: func(string) bool { return true }})
+}
+
+// jobsAny is true while one of the texts of a page is not saved.
+func jobsAny(list []rx.Getter[bool]) bool {
+	return slices.ContainsFunc(list, func(unsaved rx.Getter[bool]) bool { return unsaved(rx.Untracked()) })
+}
+
+// jobsOwnKeys are the widgets with keys of their own. In a menu a letter picks an
+// entry, and in a row of tabs or choices the arrows move along it.
+const (
+	jobsOwnLetters = "[role=menu],[role=listbox]"
+	jobsOwnArrows  = jobsOwnLetters + ",[role=radiogroup],[role=tablist],[role=group] input,[role=slider]"
+)
 
 // --- The filters of the Board and the List ---
 
@@ -410,7 +509,7 @@ type jobsFilters struct {
 	rc      *router.Context
 	own     func() map[string]string // the page's own parameters
 	changed func()                   // asks the server again
-	timer   *time.Timer
+	wait    jobsPause
 }
 
 func jobsFilterFromRC(rc *router.Context, pageSize int) JobsFilterIn {
@@ -491,9 +590,7 @@ func (f *jobsFilters) sync() {
 }
 
 func (f *jobsFilters) apply() {
-	if f.timer != nil {
-		f.timer.Stop()
-	}
+	f.wait.cancel()
 	f.sync()
 	f.changed()
 }
@@ -542,12 +639,7 @@ func (f *jobsFilters) bar(ctx context.Context, withStage bool, extra ...h.Node) 
 			Common: kit.Common{ID: jobsSearchID, Size: kit.SizeSm}, Label: kit.Lit("Search jobs"), HideLabel: true, Kind: kit.KindSearch, Clearable: true,
 			Placeholder: kit.Lit("Search company, title, skill or note"), Value: f.q,
 			// Typing waits a moment; Enter, leaving and clearing do not.
-			OnInput: func(string) {
-				if f.timer != nil {
-					f.timer.Stop()
-				}
-				f.timer = time.AfterFunc(300*time.Millisecond, f.apply)
-			},
+			OnInput: func(string) { f.wait.then(ctx, 300*time.Millisecond, f.apply) },
 		})),
 		// Only phones show this button; see data-jobs-filters in jobsGlobals.
 		h.Div(jobsFilterMore.Sheet(), h.Data("jobs-keep", "true"), kit.Button(ctx, kit.ButtonOpts{
@@ -606,7 +698,7 @@ func jobsMode(ctx context.Context) rx.Getter[string] {
 func jobsNewLeadDialog(ctx context.Context, open *rx.Signal[bool], onCreated func(id int64)) h.Node {
 	company, title, postURL, location := rx.New(""), rx.New(""), rx.New(""), rx.New("")
 	arrangement, priority, status := rx.New("Remote"), rx.New(""), rx.New("Research")
-	skills, notes := rx.New(""), rx.New("")
+	deadline, skills, notes := rx.New(""), rx.New(""), rx.New("")
 	busy, errMsg := rx.New(false), rx.New("")
 	first := new(h.ElRef)
 
@@ -631,14 +723,14 @@ func jobsNewLeadDialog(ctx context.Context, open *rx.Signal[bool], onCreated fun
 			id, err := JobsCreate.Call(ctx, JobCreateIn{
 				Company: company.Peek(), Title: title.Peek(), URL: link, Location: location.Peek(),
 				WorkArrangement: arrangement.Peek(), Priority: priority.Peek(), Status: status.Peek(),
-				SkillsRequired: skills.Peek(), Notes: notes.Peek(),
+				Deadline: deadline.Peek(), SkillsRequired: skills.Peek(), Notes: notes.Peek(),
 			})
 			busy.Set(false)
 			if err != nil {
 				errMsg.Set(messageOf(err))
 				return
 			}
-			for _, s := range []*rx.Signal[string]{company, title, postURL, location, skills, notes} {
+			for _, s := range []*rx.Signal[string]{company, title, postURL, location, deadline, skills, notes} {
 				s.Set("")
 			}
 			open.Set(false)
@@ -673,6 +765,7 @@ func jobsNewLeadDialog(ctx context.Context, open *rx.Signal[bool], onCreated fun
 					kit.Select(ctx, kit.SelectOpts{Label: kit.Lit("Stage"), Value: status, Options: []kit.Option{
 						{Value: "Research", Label: kit.Lit("Leads")}, {Value: "Preparing", Label: kit.Lit("Preparing")}, {Value: "Applied", Label: kit.Lit("Applied")},
 					}}),
+					kit.DateField(ctx, kit.DateFieldOpts{Label: kit.Lit("Application deadline"), Kind: kit.DateDay, Value: deadline, Clearable: true, Validate: jobsFullYear}),
 				),
 				kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Skills it asks for"), Placeholder: kit.Lit("Go, PostgreSQL, Kubernetes"), Value: skills}),
 				kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Notes"), Multiline: true, Rows: 3, Value: notes}),

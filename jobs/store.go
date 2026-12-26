@@ -30,11 +30,12 @@ func (e InputError) Error() string { return string(e) }
 
 // Store manages the Job Search OS SQLite database and exported application files.
 type Store struct {
-	mu      sync.RWMutex
-	db      *sql.DB
-	dbPath  string
-	appsDir string
-	now     func() time.Time
+	mu       sync.RWMutex
+	importMu sync.Mutex // one import at a time
+	db       *sql.DB
+	dbPath   string
+	appsDir  string
+	now      func() time.Time
 }
 
 // Open opens (or initializes) dir/jobs/jobs.db and dir/jobs/applications/.
@@ -71,8 +72,15 @@ func OpenFile(ctx context.Context, dbPath, appsDir string) (*Store, error) {
 }
 
 func openSQLite(dbPath string) (*sql.DB, error) {
+	// _txlock=immediate takes the write lock when a transaction starts. Nearly
+	// every one here reads first and then writes, and SQLite refuses to turn a
+	// read into a write once someone else has written: it answers SQLITE_BUSY at
+	// once, whatever the busy timeout says.
+	//
+	// The lists read whole postings. SQLite's own cache of 2 MB holds a few
+	// hundred, and beyond that every page view goes back to the disk for each one.
 	dsn := "file:" + filepath.ToSlash(dbPath) +
-		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
+		"?_txlock=immediate&_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-16000)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -174,6 +182,9 @@ func migrateAll(ctx context.Context, db *sql.DB) error {
 			score_version TEXT,
 			industry TEXT
 		)`,
+		// The job picker looks through every name while someone types. This index
+		// holds all it reads, so the long postings stay on disk.
+		`CREATE INDEX IF NOT EXISTS idx_jobs_names ON jobs(company, title, status, updated_at)`,
 		`CREATE TABLE IF NOT EXISTS applications (
 			id INTEGER PRIMARY KEY,
 			job_id INTEGER NOT NULL UNIQUE REFERENCES jobs(id),
@@ -504,12 +515,16 @@ func nullIfEmpty(s string) any {
 	return strings.TrimSpace(s)
 }
 
+// IsDate says whether s is empty or a day of the calendar, as YYYY-MM-DD, in a
+// year that makes sense.
+func IsDate(s string) bool { return validDate(s) }
+
 func validDate(s string) bool {
 	if strings.TrimSpace(s) == "" {
 		return true
 	}
-	_, err := time.Parse(time.DateOnly, strings.TrimSpace(s))
-	return err == nil
+	t, err := time.Parse(time.DateOnly, strings.TrimSpace(s))
+	return err == nil && plausibleYear(t)
 }
 
 func validLocalTime(value string) error {
@@ -518,7 +533,7 @@ func validLocalTime(value string) error {
 		return nil
 	}
 	for _, layout := range []string{"2006-01-02T15:04", time.DateOnly, time.RFC3339} {
-		if _, err := time.Parse(layout, value); err == nil {
+		if t, err := time.Parse(layout, value); err == nil && plausibleYear(t) {
 			return nil
 		}
 	}

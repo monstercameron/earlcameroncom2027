@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,6 +19,14 @@ var Reactions = []string{
 	"❤️", "😂", "🔥", "👏", "😮", "😭", "💀", "🤯",
 	"👀", "😱", "😍", "🎉", "👍", "💯", "🍿", "🤡",
 }
+
+// MaxMessageRunes is the longest chat message. The composer stops there too, so
+// nobody loses the end of what they wrote.
+const MaxMessageRunes = 500
+
+// IsReaction reports whether emoji is one of Reactions. A reaction is drawn on
+// everyone's screen, so it can't be a text of the sender's choosing.
+func IsReaction(emoji string) bool { return slices.Contains(Reactions, emoji) }
 
 // ControlMode controls who may play, pause, and seek a room.
 type ControlMode string
@@ -181,6 +190,8 @@ type RoomSnapshot struct {
 	RequireApproval bool          `json:"requireApproval"`
 	Members         []RoomMember  `json:"members"`
 	Pending         []RoomMember  `json:"pending,omitempty"`
+	Removed         []RoomMember  `json:"removed,omitempty"`  // for the host: who can't come back; ID is what "allowBack" takes
+	HostAway        bool          `json:"hostAway,omitempty"` // nobody who runs the room is connected
 	Messages        []RoomMessage `json:"messages,omitempty"`
 	Media           *MediaInfo    `json:"media"`
 	Playback        Playback      `json:"playback"`
@@ -235,6 +246,7 @@ type LobbyStatus struct {
 	ServerTime int64       `json:"serverTime"`
 	MediaCount int         `json:"mediaCount"`
 	HasGlimmer bool        `json:"hasGlimmer"`
+	NeedsPin   bool        `json:"needsPin,omitempty"` // the room asked about with ?code= will want a PIN
 }
 
 // LibraryPayload is returned by GET /watch/api/rooms/{code}/library.
@@ -277,6 +289,7 @@ type AdminRoom struct {
 	Empty           bool          `json:"empty"`
 	Stale           bool          `json:"stale"`
 	Members         []AdminMember `json:"members"`
+	Removed         []RoomMember  `json:"removed,omitempty"` // who can't come back; ID is what AllowBack takes
 }
 
 // AdminState is returned by GET /watch/api/admin and used by /watch/admin UI.
@@ -310,7 +323,7 @@ var (
 	reMediaID        = regexp.MustCompile(`^[A-Za-z0-9_-]{16}$`)
 	reYouTubeID      = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
 	reYouTubeMediaID = regexp.MustCompile(`^yt_[A-Za-z0-9_-]{11}$`)
-	reRoomLink       = regexp.MustCompile(`(?:/watch/|/es/watch/|[?&]room=)([A-Za-z0-9_-]{4,22})`)
+	reRoomLink       = regexp.MustCompile(`(?:/watch/|/es/watch/|[?&](?:room|code)=)([A-Za-z0-9_-]{4,22})`)
 	reMultiDash      = regexp.MustCompile(`-{2,}`)
 	reBadCodeChars   = regexp.MustCompile(`[^a-z0-9_-]`)
 	reWhitespace     = regexp.MustCompile(`\s+`)
@@ -349,6 +362,13 @@ func NormalizeRoomID(raw string) string {
 	text := strings.TrimSpace(raw)
 	if strings.Contains(text, "?") {
 		candidate := text
+		// A shared message can have words around the link.
+		for _, word := range strings.Fields(text) {
+			if strings.Contains(word, "/watch?") {
+				candidate = word
+				break
+			}
+		}
 		if strings.HasPrefix(candidate, "/") {
 			candidate = "https://local" + candidate
 		} else if !strings.Contains(candidate, "://") && strings.Contains(candidate, "/watch?") {

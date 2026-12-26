@@ -25,14 +25,17 @@ var (
 
 	// A page's name with its live counts beside it. The counts are controls:
 	// each one filters or leads somewhere.
-	jobsHead    = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.ItemsCenter(), css.JustifyBetween(), css.Gap(css.Length("var(--fw-space-xs) var(--fw-space-lg)")))
-	jobsTitle   = typedSheet(css.Margin(css.Length("0")), css.FontFamily("var(--fw-font-display)"), css.FontNormal(), css.Decls("font-size: clamp(1.875rem, 3vw, 2.5rem); line-height: 1.1; overflow-wrap: anywhere"))
-	jobsFacts   = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.Gap(css.Length("var(--fw-space-2xs)")), css.Decls("margin-inline: -0.625rem"), css.Media(jobsNarrow, css.Decls("display: grid; grid-template-columns: repeat(4, auto); justify-content: space-between; inline-size: 100%; margin-inline: 0")))
-	jobsFact    = typedSheet(css.Decls("display: inline-flex; align-items: baseline; gap: 0.4rem; box-sizing: border-box; min-block-size: 2.25rem; padding: 0.3rem 0.625rem; border: var(--fw-border-width) solid transparent; border-radius: var(--fw-radius-sm); background: none; color: var(--fw-fg-soft); font: inherit; font-size: var(--fw-text-sm); text-decoration: none; white-space: nowrap"), css.Media(jobsNarrow, css.Decls("flex-direction: column; gap: 0.2rem; padding-inline: 0.375rem")), ds.FocusRing, ds.Touch())
-	jobsFactNum = typedSheet(css.Decls("font-size: var(--fw-text-lg); font-weight: 600; line-height: 1; color: var(--fw-fg); font-variant-numeric: lining-nums tabular-nums"))
+	jobsHead  = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.ItemsCenter(), css.JustifyBetween(), css.Gap(css.Length("var(--fw-space-xs) var(--fw-space-lg)")))
+	jobsTitle = typedSheet(css.Margin(css.Length("0")), css.FontFamily("var(--fw-font-display)"), css.FontNormal(), css.Decls("font-size: clamp(1.875rem, 3vw, 2.5rem); line-height: 1.1; overflow-wrap: anywhere"))
+	// A posting may call itself anything up to 1,000 letters long: four lines are
+	// enough to know it by, and the padding keeps the last line's tails.
+	jobsTitleClamp = typedSheet(css.Decls("display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; padding-block-end: 0.12em"))
+	jobsFacts      = typedSheet(css.DisplayFlex(), css.FlexWrap(), css.Gap(css.Length("var(--fw-space-2xs)")), css.Decls("margin-inline: -0.625rem"), css.Media(jobsNarrow, css.Decls("display: grid; grid-template-columns: repeat(4, auto); justify-content: space-between; inline-size: 100%; margin-inline: 0")))
+	jobsFact       = typedSheet(css.Decls("display: inline-flex; align-items: baseline; gap: 0.4rem; box-sizing: border-box; min-block-size: 2.25rem; padding: 0.3rem 0.625rem; border: var(--fw-border-width) solid transparent; border-radius: var(--fw-radius-sm); background: none; color: var(--fw-fg-soft); font: inherit; font-size: var(--fw-text-sm); text-decoration: none; white-space: nowrap"), css.Media(jobsNarrow, css.Decls("flex-direction: column; gap: 0.2rem; padding-inline: 0.375rem")), ds.FocusRing, ds.Touch())
+	jobsFactNum    = typedSheet(css.Decls("font-size: var(--fw-text-lg); font-weight: 600; line-height: 1; color: var(--fw-fg); font-variant-numeric: lining-nums tabular-nums"))
 
 	// The big figures of Analytics and Data.
-	jobsKPIStrip = typedSheet(css.DisplayGrid(), css.Gap(css.Length("var(--fw-space-sm)")), css.Decls("grid-template-columns: repeat(auto-fit, minmax(min(100%, 10.5rem), 1fr))"))
+	jobsKPIStrip = typedSheet(css.DisplayGrid(), css.Gap(css.Length("var(--fw-space-sm)")), css.Decls("grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr))"))
 	jobsKPICard  = typedSheet(css.Decls(jobsPanelDecls + "; gap: var(--fw-space-2xs); padding: var(--fw-space-sm) var(--fw-space-md)"))
 	jobsKPILabel = typedSheet(css.DisplayFlex(), css.ItemsCenter(), css.Gap(css.Length("var(--fw-space-2xs)")), css.FontSize(css.Length("var(--fw-text-sm)")), css.Color("var(--fw-fg-soft)"))
 	jobsKPIVal   = typedSheet(css.Decls("font-size: clamp(1.625rem, 2.4vw, 2rem); font-weight: 500; line-height: 1.1; font-variant-numeric: lining-nums tabular-nums"))
@@ -93,6 +96,7 @@ var (
 	jobsPanelTitle = typedSheet(css.Margin(css.Length("0")), css.DisplayFlex(), css.ItemsCenter(), css.Gap(css.Length("var(--fw-space-xs)")), css.FontSize(css.Length("var(--fw-text-base)")), css.FontSemibold(), css.Decls("line-height: 1.3"))
 	jobsSubTitle   = typedSheet(css.Margin(css.Length("0")), css.FontSize(css.Length("var(--fw-text-md)")), css.FontSemibold(), css.Decls("line-height: 1.35"))
 	jobsNote       = typedSheet(css.Decls("margin: 0; font-size: var(--fw-text-sm); line-height: 1.5; color: var(--fw-fg-soft); max-inline-size: 75ch; overflow-wrap: anywhere; font-variant-numeric: lining-nums"))
+	jobsNoScore    = typedSheet(css.Decls("flex: none; font-size: var(--fw-text-sm); line-height: 1.5; color: var(--fw-fg-soft); white-space: nowrap"))
 	jobsScoreGrid  = typedSheet(css.DisplayGrid(), css.Gap(css.Length("0.45rem")), css.MaxInlineSize(css.Length("38rem")))
 	jobsScoreRow   = typedSheet(css.Decls("display: grid; grid-template-columns: 7.5rem minmax(0, 1fr) 3.25rem; align-items: center; gap: var(--fw-space-sm); font-size: var(--fw-text-sm)"))
 	jobsScoreNum   = typedSheet(css.Decls("text-align: end; white-space: nowrap; font-variant-numeric: lining-nums tabular-nums"))
@@ -178,6 +182,11 @@ var jobsGlobals = []css.GlobalRule{
 	// Nor are there keys on it to tell about.
 	css.GlobalMedia(css.LayerBaseState, jobsNarrow, `[data-jobs-decide] button[aria-keyshortcuts]`, css.Decls("inline-size: 100%; padding-inline: var(--fw-space-2xs)")),
 	css.GlobalMedia(css.LayerBaseState, jobsNarrow, `[data-jobs-decide] button[aria-keyshortcuts] > span[aria-hidden]:last-child`, css.Decls("display: none")),
+
+	// The bottom bar of a phone gets out of the way while a longer text is written:
+	// a résumé is taller than the screen, and the keyboard leaves half of it. The
+	// bar only slides off, so that the Tab key still finds it, which brings it back.
+	css.GlobalMedia(css.LayerBaseState, jobsNarrow, `:root:has([data-jobs-subnav]):has(textarea:focus) [data-bottom-bar]`, css.Decls("transform: translateY(100%)")),
 
 	// The list on a phone. The table can stack its cells one below the other,
 	// which makes a job as tall as the screen. Here a job is three lines: what and

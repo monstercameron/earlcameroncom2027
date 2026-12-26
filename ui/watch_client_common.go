@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/url"
@@ -28,6 +29,11 @@ type watchSubSettings struct {
 	Outline    float64 `json:"outline"` // 0..5
 	Font       string  `json:"font"`    // sans, serif, mono
 	Bold       bool    `json:"bold"`
+
+	// The track by what it is. Its index belongs to one video: the next one has
+	// its languages in another order.
+	Lang  string `json:"lang,omitempty"`
+	Label string `json:"label,omitempty"`
 }
 
 func defaultWatchSubSettings() watchSubSettings {
@@ -67,6 +73,9 @@ func cleanSubSettings(s watchSubSettings) watchSubSettings {
 		return v
 	}
 	s.TrackIndex = max(s.TrackIndex, -2)
+	if len(s.Lang) > 35 || len(s.Label) > 200 {
+		s.Lang, s.Label = "", ""
+	}
 	s.Size = within(s.Size, 0.6, 2.2, d.Size)
 	s.Position = within(s.Position, 2, 40, d.Position)
 	s.Delay = within(s.Delay, -30, 30, 0)
@@ -116,7 +125,8 @@ func applySubPreset(cur watchSubSettings, preset string) watchSubSettings {
 		cur.Background, cur.BgOpacity, cur.Outline, cur.Font, cur.Bold = "#000000", 0, 2.5, "sans", false
 	default:
 		d := defaultWatchSubSettings()
-		d.TrackIndex, d.Delay, d.Stay, d.Stack = cur.TrackIndex, cur.Delay, cur.Stay, cur.Stack
+		d.Delay, d.Stay, d.Stack = cur.Delay, cur.Stay, cur.Stack
+		d.TrackIndex, d.Lang, d.Label = cur.TrackIndex, cur.Lang, cur.Label
 		return d
 	}
 	return cur
@@ -159,6 +169,176 @@ func subCueCSSVars(s watchSubSettings, lite bool) map[string]string {
 		"--sub-weight":     weight,
 		"--sub-shadow":     shadow,
 	}
+}
+
+// chooseTrack is s with someone's choice of track: an index into tracks, -1 for
+// none, or -2 for whichever fits.
+func chooseTrack(s watchSubSettings, tracks []watch.CaptionRef, i int) watchSubSettings {
+	s.TrackIndex, s.Lang, s.Label = i, "", ""
+	if i >= 0 && i < len(tracks) {
+		s.Lang, s.Label = tracks[i].Lang, tracks[i].Label
+	}
+	return s
+}
+
+// settleTrack finds the chosen track among those of the video on screen: the
+// same one, else one in its language, else whichever fits. The choice itself
+// stays, for the next video that has it.
+func settleTrack(s watchSubSettings, tracks []watch.CaptionRef) watchSubSettings {
+	if s.TrackIndex == -1 || len(tracks) == 0 {
+		return s
+	}
+	if s.Lang == "" {
+		s.TrackIndex = -2
+		return s
+	}
+	same := func(c watch.CaptionRef) bool { return c.Lang == s.Lang && c.Label == s.Label }
+	if s.TrackIndex >= 0 && s.TrackIndex < len(tracks) && same(tracks[s.TrackIndex]) {
+		return s
+	}
+	base := func(lang string) string {
+		b, _, _ := strings.Cut(strings.ToLower(lang), "-")
+		return b
+	}
+	for _, fits := range []func(watch.CaptionRef) bool{
+		same,
+		func(c watch.CaptionRef) bool { return c.Lang == s.Lang },
+		func(c watch.CaptionRef) bool { return base(c.Lang) == base(s.Lang) },
+	} {
+		if i := slices.IndexFunc(tracks, fits); i >= 0 {
+			s.TrackIndex = i
+			return s
+		}
+	}
+	s.TrackIndex = -2
+	return s
+}
+
+// ---------- What a browser remembers ----------
+
+// watchNameKey is where a browser keeps a name. The owner's has a place of its
+// own, so that a guest on the same browser is never offered it.
+func watchNameKey(owner bool) string {
+	if owner {
+		return "ec-watch-owner-name"
+	}
+	return "ec-watch-guest-name"
+}
+
+// watchTidyName is a remembered name as the field takes it: one line of at most
+// 32 characters.
+func watchTidyName(name string) string {
+	name = strings.Join(strings.Fields(strings.ToValidUTF8(name, "")), " ")
+	if r := []rune(name); len(r) > 32 {
+		name = strings.TrimSpace(string(r[:32]))
+	}
+	return name
+}
+
+// watchNameFor is the name to start from at the door.
+func watchNameFor(owner bool) string {
+	if n := watchTidyName(watchSavedName(owner)); n != "" || !owner {
+		return n
+	}
+	return "Earl"
+}
+
+// watchSound is how loud someone likes it, kept from room to room.
+type watchSound struct {
+	Volume float64 `json:"volume"`
+	Muted  bool    `json:"muted"`
+}
+
+// readWatchSound reads what was kept; anything odd is full volume.
+func readWatchSound(raw string) watchSound {
+	s := watchSound{Volume: 1}
+	if json.Unmarshal([]byte(raw), &s) != nil || !(s.Volume >= 0 && s.Volume <= 1) {
+		return watchSound{Volume: 1}
+	}
+	return s
+}
+
+// ---------- The door ----------
+
+const (
+	watchCodeField = `[name="room_code"]`
+	watchNameInput = `[name="display_name"]`
+	watchPinInput  = `[name="room_pin"]`
+	watchJoinBtn   = `[data-ec="watch-join"] button[type="submit"]`
+)
+
+// watchDoorFocus is the first thing still to fill in at the door, or the button
+// once Enter is all that is left.
+func watchDoorFocus(code, name string, pin bool) string {
+	switch {
+	case strings.TrimSpace(code) == "":
+		return watchCodeField
+	case strings.TrimSpace(name) == "":
+		return watchNameInput
+	case pin:
+		return watchPinInput
+	}
+	return watchJoinBtn
+}
+
+// watchErrField is the field an error at the door is about, or "".
+func watchErrField(errCode string) string {
+	switch errCode {
+	case "pin_required", "pin_wrong":
+		return watchPinInput
+	case "name_required", "name_taken":
+		return watchNameInput
+	case "invalid_code", "room_not_found":
+		return watchCodeField
+	}
+	return ""
+}
+
+// What came of handing a link over.
+const (
+	watchLinkShared   = "shared"
+	watchLinkCopied   = "copied"
+	watchLinkCanceled = "canceled"
+	watchLinkFailed   = "failed"
+)
+
+// ---------- Skipping ----------
+
+// watchStallMS is how long the video waits before the page says so. Most seeks
+// are over by then.
+const watchStallMS = 350
+
+// watchSkip is a run of skips in one direction: where it began and has got to.
+type watchSkip struct{ From, To float64 }
+
+// add is the run after one more press at the position at. going says the last
+// press was a moment ago; the other direction starts a new run.
+func (s watchSkip) add(at, by, dur float64, going bool) watchSkip {
+	next := watchSkip{From: at, To: math.Max(0, math.Min(dur, at+by))}
+	if going && (s.To-s.From)*by > 0 {
+		next.From = s.From
+	}
+	return next
+}
+
+func (s watchSkip) seconds() int { return int(math.Round(s.To - s.From)) }
+
+// text is what the player shows, such as "+10 s".
+func (s watchSkip) text() string {
+	n := s.seconds()
+	if n < 0 {
+		return fmt.Sprintf("−%d s", -n)
+	}
+	return fmt.Sprintf("+%d s", n)
+}
+
+// say is the same for a screen reader, with where that leads.
+func (s watchSkip) say(lang string) string {
+	n, key := s.seconds(), "skipAhead"
+	if n < 0 {
+		n, key = -n, "skipBack"
+	}
+	return fmt.Sprintf(wt(lang, key), watchCount(lang, "skipSecond", n), watch.FormatDuration(s.To))
 }
 
 // watchFloatItemData is one emoji drifting up over the video.
@@ -214,7 +394,7 @@ type watchRoomState struct {
 	connected    *rx.Signal[bool]
 	reconnecting *rx.Signal[bool]
 	offline      *rx.Signal[bool]
-	endedReason  *rx.Signal[string] // "closed", "kicked" or "missing"
+	endedReason  *rx.Signal[string] // "closed", "kicked" or "denied"
 	roomErr      *rx.Signal[string] // an error code, for watchErrText
 
 	// Who is who, and the rules.
@@ -224,6 +404,7 @@ type watchRoomState struct {
 	controlMode     *rx.Signal[watch.ControlMode]
 	hasPin          *rx.Signal[bool]
 	requireApproval *rx.Signal[bool]
+	hostAway        *rx.Signal[bool] // nobody who runs the room is connected
 
 	// The video.
 	media         *rx.Signal[*watch.MediaInfo]
@@ -257,6 +438,9 @@ type watchRoomState struct {
 	bufferedPct *rx.Signal[float64]
 	muted       *rx.Signal[bool]
 	volume      *rx.Signal[float64]
+	skip        *rx.Signal[watchSkip] // the last skip by keyboard
+	skipOn      *rx.Signal[bool]      // it is on screen
+	skipSay     *rx.Signal[string]
 
 	// The room's shape: what is on screen and what is folded away.
 	fullscreen *rx.Signal[bool]
@@ -287,6 +471,7 @@ type watchRoomState struct {
 	// Lists: one more item touches one more element.
 	members    *rx.KeyedList[string, watch.RoomMember]
 	pending    *rx.KeyedList[string, watch.RoomMember]
+	removed    *rx.KeyedList[string, watch.RoomMember] // for the host: who may not come back
 	messages   *rx.KeyedList[int64, watch.RoomMessage]
 	floats     *rx.KeyedList[string, watchFloatItemData]
 	bubbles    *rx.KeyedList[string, watchBubbleData]
@@ -296,6 +481,7 @@ type watchRoomState struct {
 	library  *rx.Signal[watch.LibraryPayload]
 	libItems *rx.KeyedList[string, watch.MediaInfo]
 	libReady *rx.Signal[bool]
+	libErr   *rx.Signal[string] // why it didn't load, while there is none to show
 	libBusy  *rx.Signal[bool]
 	uploads  *rx.KeyedList[string, watchUpload]
 
@@ -323,6 +509,7 @@ func newWatchRoomState(code, lang string) *watchRoomState {
 		controlMode:     rx.New(watch.ControlDefault),
 		hasPin:          rx.New(false),
 		requireApproval: rx.New(false),
+		hostAway:        rx.New(false),
 		media:           rx.NewEqual[*watch.MediaInfo](nil, watchMediaEqual),
 		mediaErr:        rx.New(""),
 		mediaMeta:       rx.NewEqual[*watch.MediaMeta](nil, func(a, b *watch.MediaMeta) bool { return a == b }),
@@ -349,6 +536,9 @@ func newWatchRoomState(code, lang string) *watchRoomState {
 		bufferedPct:     rx.New(0.0),
 		muted:           rx.New(false),
 		volume:          rx.New(1.0),
+		skip:            rx.New(watchSkip{}),
+		skipOn:          rx.New(false),
+		skipSay:         rx.New(""),
 		fullscreen:      rx.New(false),
 		immersive:       rx.New(false),
 		idle:            rx.New(false),
@@ -371,6 +561,7 @@ func newWatchRoomState(code, lang string) *watchRoomState {
 		soundChime:      rx.New(true),
 		members:         rx.NewKeyedList(nil, func(m watch.RoomMember) string { return m.ID }),
 		pending:         rx.NewKeyedList(nil, func(m watch.RoomMember) string { return m.ID }),
+		removed:         rx.NewKeyedList(nil, func(m watch.RoomMember) string { return m.ID }),
 		messages:        rx.NewKeyedListEqual(nil, func(m watch.RoomMessage) int64 { return m.ID }, func(a, b watch.RoomMessage) bool { return a.ID == b.ID && a.Text == b.Text && a.Spoiler == b.Spoiler }),
 		floats:          rx.NewKeyedList(nil, func(f watchFloatItemData) string { return f.ID }),
 		bubbles:         rx.NewKeyedList(nil, func(b watchBubbleData) string { return b.ID }),
@@ -378,6 +569,7 @@ func newWatchRoomState(code, lang string) *watchRoomState {
 		library:         rx.NewEqual(watch.LibraryPayload{}, func(a, b watch.LibraryPayload) bool { return false }),
 		libItems:        rx.NewKeyedListEqual(nil, func(m watch.MediaInfo) string { return m.ID }, func(a, b watch.MediaInfo) bool { return watchMediaEqual(&a, &b) }),
 		libReady:        rx.New(false),
+		libErr:          rx.New(""),
 		libBusy:         rx.New(false),
 		uploads:         rx.NewKeyedList(nil, func(u watchUpload) string { return u.ID }),
 	}
@@ -434,8 +626,14 @@ func (s *watchRoomState) showTab(tab string) {
 	} else if s.wide.Peek() {
 		s.rt.SetPanel(true)
 	}
-	if tab == "chat" {
+	switch tab {
+	case "chat":
 		s.unread.Set(0)
+	case "library":
+		// It is built once and kept, while bookmarks and videos move on.
+		if s.libReady.Peek() {
+			s.rt.LoadLibrary()
+		}
 	}
 }
 
@@ -561,6 +759,82 @@ func watchCompleteMention(text, name string) string {
 	return text[:strings.LastIndexByte(text, '@')] + "@" + name + " "
 }
 
+// ---------- Keys ----------
+
+// watchKeyPress is a key pressed in the room. In says where the focus was:
+// "field" for text, "slider", "choice" for tabs and radio buttons, which use the
+// arrows themselves, "press" for any other button or link, "dialog", or "".
+type watchKeyPress struct {
+	Key           string
+	Repeat, Shift bool
+	In            string
+}
+
+// watchSeekStep is how many seconds an arrow key moves the video, and
+// watchSeekLeap how many a page key does on the timeline.
+const (
+	watchSeekStep = 5.0
+	watchSeekLeap = 30.0
+)
+
+// watchShortcut is what a key asks the room to do, or "". Whatever has the focus
+// comes first: nobody typing pauses the film, and Space on a button presses it.
+func watchShortcut(p watchKeyPress) string {
+	switch p.In {
+	case "dialog": // it closes itself
+		return ""
+	case "field":
+		if p.Key == "Escape" {
+			return "escapeField"
+		}
+		return ""
+	}
+	switch strings.ToLower(p.Key) {
+	case "escape":
+		return "escape"
+	case "arrowleft", "arrowright":
+		if p.Shift || p.In == "slider" || p.In == "choice" {
+			return ""
+		}
+		if p.Key == "ArrowLeft" {
+			return "back"
+		}
+		return "forward"
+	}
+	if p.Repeat { // a key held down would flicker between the two states
+		return ""
+	}
+	switch strings.ToLower(p.Key) {
+	case " ":
+		if p.In == "" || p.In == "slider" {
+			return "play"
+		}
+	case "k":
+		return "play"
+	case "m":
+		return "mute"
+	case "f":
+		return "fullscreen"
+	}
+	return ""
+}
+
+// watchSeekKey is how far a key moves the timeline while the timeline has the
+// focus. By itself a slider would go by its step, a quarter of a second.
+func watchSeekKey(key string) float64 {
+	switch key {
+	case "ArrowRight", "ArrowUp":
+		return watchSeekStep
+	case "ArrowLeft", "ArrowDown":
+		return -watchSeekStep
+	case "PageUp":
+		return watchSeekLeap
+	case "PageDown":
+		return -watchSeekLeap
+	}
+	return 0
+}
+
 // ---------- Text helpers ----------
 
 // watchClock is the time a message was sent, the way the language writes it.
@@ -634,6 +908,22 @@ func watchTrackLabel(c watch.CaptionRef) string {
 		}
 	}
 	return c.Label
+}
+
+// watchClockStep corrects cur, how far the server's clock is ahead, by a new
+// measurement. The answer was written some time during the trip of rtt
+// milliseconds, so the truth is at most half of that from offset. If cur lies
+// further out it is wrong, however slow the network: a phone that slept stops
+// counting. Within that span only a quick trip knows better.
+func watchClockStep(cur, offset, rtt float64) float64 {
+	const slack = 20 // the page may be busy when the answer comes
+	switch {
+	case math.Abs(offset-cur) > rtt/2+slack:
+		return offset
+	case rtt < 500:
+		return cur + (offset-cur)*0.2
+	}
+	return cur
 }
 
 // watchErrText is what went wrong, and what to do about it, in the page's

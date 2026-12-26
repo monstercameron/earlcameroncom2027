@@ -29,7 +29,7 @@ type jobsResume struct {
 	saved   *rx.Signal[string]
 	check   *rx.Signal[*ResumeCheckOut]
 	view    *rx.Signal[string]
-	timer   *time.Timer
+	wait    jobsPause
 	asked   int
 }
 
@@ -49,9 +49,7 @@ func (r *jobsResume) put(text string) {
 }
 
 func (r *jobsResume) audit() {
-	if r.timer != nil {
-		r.timer.Stop()
-	}
+	r.wait.cancel()
 	r.asked++
 	mine, text := r.asked, r.text.Peek()
 	app.Go(r.ctx, func(ctx context.Context) {
@@ -84,10 +82,7 @@ func (r *jobsResume) node(ctx context.Context, label string) h.Node {
 			),
 			h.IfElse(func(t *rx.Track) bool { return r.view.Get(t) == "write" }, func(ctx context.Context) h.Node {
 				return kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit(label), HideLabel: true, Multiline: true, Rows: 28, Value: r.text, OnInput: func(string) {
-					if r.timer != nil {
-						r.timer.Stop()
-					}
-					r.timer = time.AfterFunc(700*time.Millisecond, r.audit)
+					r.wait.then(r.ctx, 700*time.Millisecond, r.audit)
 				}})
 			}, func(ctx context.Context) h.Node {
 				return h.Key(r.text.Get, func(_ context.Context, text string) h.Node { return jobsPaper(text) })
@@ -108,7 +103,12 @@ func (r *jobsResume) checkRev(t *rx.Track) string {
 	if c == nil {
 		return ""
 	}
-	return fmt.Sprint(c.Errors, c.Warnings, c.Passes, c.Words, c.Pages, c.Requirements)
+	rev := fmt.Sprint(c.Errors, c.Warnings, c.Passes, c.Words, c.Pages)
+	// Field by field: printed whole, a count is its address, which is new each time.
+	for _, q := range c.Requirements {
+		rev += fmt.Sprintf("|%q", []string{q.Requirement, q.Priority, q.Status, q.Snippet, q.Note, jobsEvidenceHint(q)})
+	}
+	return rev
 }
 
 // --- The check ---
@@ -164,47 +164,91 @@ func jobsAuditPanel(ctx context.Context, c ResumeCheckOut) h.Node {
 	return h.Section(out...)
 }
 
+// jobsEvidenceHint is what else is known about a skill: how many of a list the
+// résumé shows, and where it is named without showing that it was used.
+func jobsEvidenceHint(r ReqEvidenceOut) string {
+	var out []string
+	if c := r.Count; c != nil {
+		out = append(out, fmt.Sprintf("The posting asks for at least %d of these, and the résumé shows %d.", c.Minimum, c.Matched))
+	}
+	if len(r.ContextFields) > 0 {
+		out = append(out, "It is only named in the "+strings.Join(r.ContextFields, " and the ")+", which doesn't show experience with it.")
+	}
+	return strings.Join(out, " ")
+}
+
 // jobsEvidence says for each skill of the posting whether the résumé shows it,
 // and in which line.
 func jobsEvidence(ctx context.Context, reqs []ReqEvidenceOut) h.Node {
-	groups := []struct{ has, title string }{
-		{"no", "Not in the résumé or the profile"}, {"partly", "In the profile, not in the résumé"}, {"yes", "In the résumé"},
+	groups := []struct{ is, has, title string }{
+		{"missing", "no", "Not in the résumé or the profile"}, {"profile", "partly", "In the profile, not in the résumé"},
+		{"partial", "partly", "Only partly in the résumé"}, {"found", "yes", "In the résumé"},
 	}
 	by := map[string][]ReqEvidenceOut{}
 	for _, r := range reqs {
-		has := "no"
+		is := "missing"
 		switch r.Status {
 		case "exact", "alias":
-			has = "yes"
-		case "partial", "profile":
-			has = "partly"
+			is = "found"
+		case "partial", "profile", "review":
+			is = r.Status
 		}
-		by[has] = append(by[has], r)
+		by[is] = append(by[is], r)
+	}
+	name := func(r ReqEvidenceOut) string {
+		if r.Priority == "Preferred" {
+			return r.Requirement + " (nice to have)"
+		}
+		return r.Requirement
 	}
 	out := []h.Item{jobsPart.Sheet(), jobsRule.Sheet(), h.H3(jobsSubTitle.Sheet(), h.T("Skills the posting asks for"))}
+	// What the check can't settle comes first, as only a person can: whether an
+	// exam that is being prepared for counts, or a posting's own way of counting.
+	if review := by["review"]; len(review) > 0 {
+		rows := []h.Item{jobsRecords.Sheet()}
+		for _, r := range review {
+			why := r.Note
+			switch {
+			case why != "":
+			case r.Snippet != "":
+				why = "This line mentions it, but may not show that you have it."
+			default:
+				why = "The check could not tell whether the résumé covers this."
+			}
+			hint := jobsEvidenceHint(r)
+			rows = append(rows, h.Li(jobsRecord.Sheet(), h.Data("jobs-record", "true"),
+				h.Div(jobsRecordT.Sheet(), h.Strong(h.T(name(r))), h.P(jobsNote.Sheet(), h.T(why)),
+					h.WhenItem(hint != "", h.P(jobsNote.Sheet(), h.T(hint))),
+					h.WhenItem(r.Snippet != "", h.P(jobsNote.Sheet(), h.T("In the résumé: "+r.Snippet)))),
+				widgets.Badge(ctx, widgets.BadgeOpts{Label: kit.Lit("Review"), Tone: widgets.ToneWarning, Common: kit.Common{Size: kit.SizeSm}})))
+		}
+		out = append(out, h.P(jobsNote.Sheet(), h.T("Check these yourself")), h.Ul(rows...))
+	}
 	for _, g := range groups {
-		if len(by[g.has]) == 0 {
+		if len(by[g.is]) == 0 {
 			continue
 		}
 		var chips []JobReqOut
-		for _, r := range by[g.has] {
-			name := r.Requirement
-			if r.Priority == "Preferred" {
-				name += " (nice to have)"
-			}
-			chips = append(chips, JobReqOut{Name: name, OwnerHas: g.has})
+		for _, r := range by[g.is] {
+			chips = append(chips, JobReqOut{Name: name(r), OwnerHas: g.has})
 		}
 		out = append(out, h.P(jobsNote.Sheet(), h.T(g.title)), jobsSkillList(g.title, chips))
-	}
-	return h.Section(append(out, kit.Disclosure(ctx, kit.DisclosureOpts{Quiet: true, Summary: kit.Lit("Where each one was found"), Body: func(context.Context) h.Node {
-		rows := []h.Item{jobsRecords.Sheet()}
-		for _, r := range reqs {
-			if r.Snippet != "" {
-				rows = append(rows, h.Li(jobsRecord.Sheet(), h.Data("jobs-record", "true"), h.Div(jobsRecordT.Sheet(), h.Strong(h.T(r.Requirement)), h.P(jobsNote.Sheet(), h.T(r.Snippet)))))
+		for _, r := range by[g.is] {
+			if hint := jobsEvidenceHint(r); hint != "" && g.is != "found" {
+				out = append(out, h.P(jobsNote.Sheet(), h.Strong(h.T(r.Requirement+": ")), h.T(hint)))
 			}
 		}
-		return h.Ul(rows...)
-	}}))...)
+	}
+	rows := []h.Item{jobsRecords.Sheet()}
+	for _, r := range reqs {
+		if r.Snippet != "" && r.Status != "review" {
+			rows = append(rows, h.Li(jobsRecord.Sheet(), h.Data("jobs-record", "true"), h.Div(jobsRecordT.Sheet(), h.Strong(h.T(r.Requirement)), h.P(jobsNote.Sheet(), h.T(r.Snippet)))))
+		}
+	}
+	if len(rows) > 1 {
+		out = append(out, kit.Disclosure(ctx, kit.DisclosureOpts{Quiet: true, Summary: kit.Lit("Where each one was found"), Body: func(context.Context) h.Node { return h.Ul(rows...) }}))
+	}
+	return h.Section(out...)
 }
 
 // --- The page as it will print ---

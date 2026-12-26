@@ -138,6 +138,9 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 func writeError(w http.ResponseWriter, err error) {
 	var re *RoomError
 	if errors.As(err, &re) {
+		if re.RetryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(re.RetryAfter))
+		}
 		writeJSON(w, re.Status, re)
 		return
 	}
@@ -164,35 +167,31 @@ func (h *Handler) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if rooms == nil {
 		rooms = []OwnedRoom{}
 	}
-	summary := h.store.Summary(r.Context())
 	writeJSON(w, http.StatusOK, LobbyStatus{
 		SiteLocked: locked,
 		IsOwner:    isOwner,
 		Rooms:      rooms,
 		ServerTime: NowMS(),
-		MediaCount: summary.MediaCount,
+		MediaCount: h.store.mediaCount(r.Context()),
 		HasGlimmer: h.store.HasEnricher(),
+		NeedsPin:   !locked && !isOwner && h.store.AsksPin(r.Context(), r.URL.Query().Get("code"), tok),
 	})
 }
 
 func (h *Handler) handleOpenSSE(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-store, no-transform")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
+	out := newEventStream(w)
 
-	rc := http.NewResponseController(w)
-	if !h.store.SiteLocked(r.Context()) {
-		_, _ = io.WriteString(w, "event: open\ndata: {\"open\":true}\n\n")
-		_ = rc.Flush()
-		return
-	}
-
+	// Listen first and look then, or an unlock in between goes unheard.
 	ch, unsub := h.store.Hub().SubscribeOpen()
 	defer unsub()
-
-	_, _ = io.WriteString(w, ": waiting\n\n")
-	_ = rc.Flush()
+	open := func() { _ = out.event(0, "open", []byte(`{"open":true}`)) }
+	if !h.store.SiteLocked(r.Context()) {
+		open()
+		return
+	}
+	if out.comment("waiting") != nil {
+		return
+	}
 
 	keepalive := time.NewTicker(15 * time.Second)
 	defer keepalive.Stop()
@@ -201,16 +200,57 @@ func (h *Handler) handleOpenSSE(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-ch:
-			_, _ = io.WriteString(w, "event: open\ndata: {\"open\":true}\n\n")
-			_ = rc.Flush()
+			open()
 			return
 		case <-keepalive.C:
-			_, _ = io.WriteString(w, ": keepalive\n\n")
-			if err := rc.Flush(); err != nil {
+			if out.comment("keepalive") != nil {
 				return
 			}
 		}
 	}
+}
+
+// streamWriteTimeout is how long one event may take to leave. A phone that has
+// gone out of reach would otherwise hold its connection, and its place among
+// those online, until TCP gives up.
+const streamWriteTimeout = 20 * time.Second
+
+// eventStream writes server-sent events.
+type eventStream struct {
+	w  http.ResponseWriter
+	rc *http.ResponseController
+}
+
+func newEventStream(w http.ResponseWriter) eventStream {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store, no-transform")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	return eventStream{w: w, rc: http.NewResponseController(w)}
+}
+
+func (s eventStream) write(text string) error {
+	_ = s.rc.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
+	if _, err := io.WriteString(s.w, text); err != nil {
+		return err
+	}
+	if err := s.rc.Flush(); err != nil {
+		return err
+	}
+	// Lifted in between: HTTP/2 ends a stream whose deadline passes even when
+	// there is nothing to write.
+	_ = s.rc.SetWriteDeadline(time.Time{})
+	return nil
+}
+
+func (s eventStream) comment(text string) error { return s.write(": " + text + "\n\n") }
+
+func (s eventStream) event(id int64, name string, data []byte) error {
+	head := ""
+	if id > 0 {
+		head = fmt.Sprintf("id: %d\n", id)
+	}
+	return s.write(fmt.Sprintf("%sevent: %s\ndata: %s\n\n", head, name, data))
 }
 
 func (h *Handler) handleCreateOrJoin(w http.ResponseWriter, r *http.Request) {
@@ -239,8 +279,16 @@ func (h *Handler) handleCreateOrJoin(w http.ResponseWriter, r *http.Request) {
 		RequireApproval: in.RequireApproval,
 		ControlMode:     in.ControlMode,
 		SessionToken:    guestToken(r),
+		Addr:            ClientAddr(r),
 		IsOwner:         isOwner,
 	})
+	var re *RoomError
+	if errors.As(err, &re) && re.Code == "pin_required" {
+		// A question, not a fault: a 403 would put an error in the console of
+		// everyone who opens an invitation.
+		writeJSON(w, http.StatusOK, map[string]any{"pinRequired": true, "needPin": true, "code": re.Code, "error": re.Message})
+		return
+	}
 	if err != nil {
 		writeError(w, err)
 		return
@@ -373,34 +421,24 @@ func (h *Handler) handleRoomSSE(w http.ResponseWriter, r *http.Request, roomID, 
 	lastEventID, _ := strconv.ParseInt(strings.TrimSpace(r.Header.Get("Last-Event-ID")), 10, 64)
 	sinceMsgID, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("since")), 10, 64)
 
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-store, no-transform")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
+	out := newEventStream(w)
 
-	rc := http.NewResponseController(w)
-	ch, replay, unsub := h.store.Hub().SubscribeRoom(roomID, ms.Member.ID, isOwner, lastEventID)
+	ch, replay, latest, unsub := h.store.Hub().subscribe(roomID, ms.Member.ID, isOwner, lastEventID)
 	defer unsub()
-
-	writeEvent := func(id int64, name string, data []byte) error {
-		if id > 0 {
-			if _, err := fmt.Fprintf(w, "id: %d\n", id); err != nil {
-				return err
-			}
-		}
-		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, data); err != nil {
-			return err
-		}
-		return rc.Flush()
-	}
 
 	// Always deliver a fresh snapshot on connect/reconnect (carrying only messages > sinceMsgID).
 	snap, err := h.store.RoomSnapshot(r.Context(), roomID, ms.Member.ID, isOwner, sinceMsgID)
 	if err != nil {
 		return
 	}
+	// A guest still at the door hears only about their own entry, the room's
+	// state (which leaves out what they may not know) and its end.
+	letIn := snap.YouApproved
+	mayHear := func(event string) bool {
+		return letIn || event == "approved" || event == "kick" || event == "closed"
+	}
 	snapBytes, _ := json.Marshal(snap)
-	if err := writeEvent(h.store.Hub().LatestEventID(roomID), "snapshot", snapBytes); err != nil {
+	if err := out.event(latest, "snapshot", snapBytes); err != nil {
 		return
 	}
 
@@ -410,7 +448,10 @@ func (h *Handler) handleRoomSSE(w http.ResponseWriter, r *http.Request, roomID, 
 			// Already included in snapshot when sinceMsgID was sent.
 			continue
 		}
-		if err := writeEvent(ev.ID, ev.Event, ev.Data); err != nil {
+		if !mayHear(ev.Event) {
+			continue
+		}
+		if err := out.event(ev.ID, ev.Event, ev.Data); err != nil {
 			return
 		}
 		if ev.Event == "closed" || (ev.Event == "kick" && ev.TargetID == ms.Member.ID) {
@@ -420,34 +461,67 @@ func (h *Handler) handleRoomSSE(w http.ResponseWriter, r *http.Request, roomID, 
 
 	keepalive := time.NewTicker(15 * time.Second)
 	defer keepalive.Stop()
+	var removed <-chan time.Time
 	for {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-removed:
+			return
 		case <-keepalive.C:
-			if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
+			if out.comment("keepalive") != nil {
 				return
 			}
-			if err := rc.Flush(); err != nil {
-				return
+		case ev, ok := <-ch:
+			if !ok {
+				return // the room is gone, or this client fell behind: it reconnects
 			}
-		case ev := <-ch:
-			if ev.StateChange {
-				st, err := h.store.RoomSnapshot(r.Context(), roomID, ms.Member.ID, isOwner, -1)
-				if err != nil {
+			batch := []SSEEvent{ev}
+			lastState := -1
+			for more := true; more; {
+				if batch[len(batch)-1].StateChange {
+					lastState = len(batch) - 1
+				}
+				select {
+				case ev, ok := <-ch:
+					if more = ok; ok {
+						batch = append(batch, ev)
+					}
+				default:
+					more = false
+				}
+			}
+			for i, ev := range batch {
+				if ev.StateChange {
+					// Of several that are waiting, a slow client needs only the last.
+					if i < lastState || removed != nil {
+						continue
+					}
+					st, err := h.store.RoomSnapshot(r.Context(), roomID, ms.Member.ID, isOwner, -1)
+					if err != nil {
+						// They were just removed. The event that says so is on its way.
+						letIn, removed = false, time.After(2*time.Second)
+						continue
+					}
+					letIn = st.YouApproved
+					raw, _ := json.Marshal(st)
+					if out.event(ev.ID, "state", raw) != nil {
+						return
+					}
+					continue
+				}
+				if ev.Event == "approved" {
+					letIn = true
+				}
+				if !mayHear(ev.Event) {
+					continue
+				}
+				if out.event(ev.ID, ev.Event, ev.Data) != nil {
 					return
 				}
-				raw, _ := json.Marshal(st)
-				if err := writeEvent(ev.ID, "state", raw); err != nil {
+				if ev.Event == "closed" || (ev.Event == "kick" && ev.TargetID == ms.Member.ID) {
 					return
 				}
-				continue
-			}
-			if err := writeEvent(ev.ID, ev.Event, ev.Data); err != nil {
-				return
-			}
-			if ev.Event == "closed" || (ev.Event == "kick" && ev.TargetID == ms.Member.ID) {
-				return
 			}
 		}
 	}
@@ -674,7 +748,11 @@ func (h *Handler) processUploadStream(w http.ResponseWriter, r *http.Request, fa
 		}
 	}
 
-	if targetMedia == "" && fallbackMediaID != "" && subtitleExts[strings.ToLower(extOf(name))] {
+	// Subtitles belong to the video they are named after. Only those that name
+	// none go to the one on screen: a film and its subtitles sent together would
+	// otherwise be parted, and the film on screen lose a track of its own.
+	if targetMedia == "" && fallbackMediaID != "" && subtitleExts[strings.ToLower(extOf(name))] &&
+		h.store.videoNamedLike(r.Context(), CleanUploadName(name)) == "" {
 		targetMedia = fallbackMediaID
 	}
 
@@ -806,6 +884,11 @@ func (h *Handler) handleAdmin(w http.ResponseWriter, r *http.Request) {
 			}
 		case "kick":
 			if err := h.store.KickMember(r.Context(), in.RoomID, in.MemberID, false); err != nil {
+				writeError(w, err)
+				return
+			}
+		case "approve":
+			if err := h.store.ApproveMember(r.Context(), in.RoomID, in.MemberID); err != nil {
 				writeError(w, err)
 				return
 			}

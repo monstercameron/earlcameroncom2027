@@ -30,10 +30,13 @@ The audience is recruiters (a 30-second skim on a phone), hiring managers and en
 | `cards/` | What the chat's cards and the notebook hold, shared by server and client |
 | `textdiff/` | Comparing two texts, shared by server and client |
 | `ui/services.go` | The services page and its brief form |
-| `ui/blog*.go`, `ui/admin.go` | The blog (`blog.go`, styles in `blog_style.go`), the editor (`admin.go`), the RPC API both share (`blogapi.go`) and its server handlers plus the session middleware (`blog_server.go`, server-only) |
-| `blog/` | Server-only blog backend: SQLite store, argon2id + TOTP sign-in, sessions, Markdown, picture processing, Atom feed. `validate.go` is the only file without a build tag; keep the Wasm client from importing the package (it pulls `regexp` and Unicode tables) |
+| `ui/blog*.go`, `ui/admin.go`, `ui/workspace*.go` | The blog (`blog.go`, styles in `blog_style.go`), the editor (`admin.go`), the shared Workspace shell & header (`workspace_header.go`, `workspace_style.go`), the RPC API (`blogapi.go`) and its server handlers plus session/token middleware (`blog_server.go`, server-only) |
+| `blog/` | Server-only blog & auth backend: SQLite store, argon2id + TOTP sign-in, sessions, scoped `api_tokens` (`jobs:mcp`, `watch:upload`), Markdown, picture processing, Atom/RSS feed. `validate.go` is the only file without a build tag; keep the Wasm client from importing the package (it pulls `regexp` and Unicode tables) |
+| `jobs/`, `ui/jobs*.go` | Job Search OS: SQLite store (`jobs.db`), 47-tool Streamable HTTP MCP server (`POST /jobs/mcp`), deterministic résumé ATS/autofill/preview verification, PDF/DOCX/TXT export, and all Workspace `/jobs/*` views |
+| `watch/`, `ui/watch*.go` | Screening Room: room-scoped guest cookies, SSE sync hub, upload/subtitle pipeline, `/watch`, `/es/watch`, `/watch/{code}`, and `/watch/admin` |
 | `content/` | The Encores favourites (data) |
-| `cmd/client`, `cmd/private` | The two Wasm entries: public pages, and the private ones (editor and chat). See Two bundles |
+| `cmd/client`, `cmd/private`, `cmd/watch` | The three Wasm entries: public pages (`fw.json`), owner Workspace (`fw.private.json`), and Screening Room (`fw.watch.json`) |
+| `deploy/` | Production reverse-proxy templates and droplet pull-deploy scripts (`ec-autoupdate.sh`, `ec-deploy-release.sh`) |
 | `cmd/prebuild` | Build step: prerenders every page (both languages, both themes, and the 404s) and writes `.br`/`.gz` siblings |
 | `pages/` | Serves the prerendered pages: variant by `?mode=` or cookie (`RequestMode`), ETag/304 |
 | `cmd/server` | The production server: h1/h2/h3, TLS, compression negotiation, resilience, logs |
@@ -55,18 +58,20 @@ The audience is recruiters (a 30-second skim on a phone), hiring managers and en
 
 ```bash
 # Fast check (run after every change)
-go vet ./... && GOOS=js GOARCH=wasm go vet ./ui ./cmd/client ./cmd/private \
+go vet ./... && GOOS=js GOARCH=wasm go vet ./ui ./cmd/client ./cmd/private ./cmd/watch \
   && GOOS=js GOARCH=wasm go build -o /dev/null ./cmd/client \
-  && go test ./...
+  && go test -tags=nodynamic ./...
 
 # Dev server with hot reload on 127.0.0.1:3000
 # (its build goes to .fw/dev; dist/ keeps the last production build)
 fw dev
 
 # Production pipeline (the Dockerfile does exactly this)
-fw build --profile release && fw --config fw.private.json build --profile release \
+fw build --profile release \
+  && fw --config fw.private.json build --profile release \
+  && fw --config fw.watch.json build --profile release \
   && go run -tags=production ./cmd/prebuild \
-  && go build -tags=production -o server ./cmd/server
+  && go build -tags=production,nodynamic -o server ./cmd/server
 
 # Container, the test target for every browser check
 podman build --format docker -t earlcameron:latest .
@@ -86,12 +91,38 @@ Always check the **production container**, not `fw dev`. Dev builds carry dev-on
 
 A change is done when the fast check passes, the container is rebuilt, `tools/qa/run.sh` passes, and you have looked at the result (screenshots in `tools/qa/out/`). Changes to the chat also need its Go tests and browser suites; [tools/qa/README.md](tools/qa/README.md) says how to run them.
 
+## Releases and auto-deploy
+
+Production deploys on `www.earlcameron.com` are driven strictly by **annotated semver git tags (`vX.Y.Z`)** on `main` — never by `latest` and never by manual SSH rebuilds.
+
+### Cutting a release (only when Earl asks)
+
+```bash
+# 1. Commit cleanly on main (no side branches or worktrees unless asked)
+git status --short
+
+# 2. Create an annotated semver tag (bump patch/minor/major from latest v* tag)
+git tag -l 'v*' --sort=-v:refname | head -n 5
+git tag -a vX.Y.Z -m "vX.Y.Z: short summary"
+
+# 3. Push main and the tag to trigger CI, GHCR publish, GitHub Release, and auto-deploy
+git push origin main vX.Y.Z
+```
+
+### How auto-deploy works
+
+1. **CI & Image Publish (`.github/workflows/image.yml`):** Pushing `vX.Y.Z` runs `go vet` (native + all three Wasm entries) and `go test -race -tags=nodynamic ./...`, builds and smoke-tests the hardened `linux/amd64` container, then pushes the multi-arch manifest (`ghcr.io/monstercameron/earlcameroncom2027:vX.Y.Z`) to GHCR.
+2. **Release & Webhook:** The `release` job creates the GitHub Release and sends an authenticated empty `POST` to `https://www.earlcameron.com/internal/deploy-hook` using the `EC_DEPLOY_HOOK_SECRET` Actions secret.
+3. **Health-gated Droplet Rollout (`deploy/ec-autoupdate.sh` → `deploy/ec-deploy-release.sh`):** The webhook receiver on the droplet runs `/usr/local/bin/ec-autoupdate.sh` (also run daily by `ec-autoupdate.timer` as a fallback). It fetches git tags into `/opt/earlcameron2027/src`, verifies the newest `v*` tag is published on GHCR, records `.previous-tag`, pins `ghcr.io/monstercameron/earlcameroncom2027:vX.Y.Z` in `/opt/earlcameron2027/compose.yaml`, pulls, recreates `earlcameron2027`, and blocks until `/server healthcheck` reports `healthy`.
+4. **Rollback:** Re-run `sh /opt/earlcameron2027/src/deploy/ec-deploy-release.sh "$(cat /opt/earlcameron2027/.previous-tag)"` on the droplet, or cut a new `vX.Y.(Z+1)` tag reverting the change.
+
 ## Conventions
 
+- **Workflow:** work directly on `main` (no worktrees or side branches unless Earl asks).
 - **Styling:** use the Widgets components and design tokens first. Manual CSS goes through `sheet(...)` / `css.Global` in `style.go`, uses tokens (`var(--fw-…)`), and stays small. No brown; colour accents come from the token palette.
 - **Comments** say *why*, and cite the framework issue when code works around a framework gap.
 - **Prose:** keep copy plain and specific. Earl's pronouns aren't stated: use "Earl" or "they".
-- **Commits:** only commit or push when Earl asks. Creating the GitHub repo or deploying is outward-facing; confirm first.
+- **Commits & releases:** only commit, tag, or push when Earl asks. Creating a GitHub repo or cutting a release tag deploys to production; confirm first.
 
 ## Hard constraints
 

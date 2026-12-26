@@ -31,6 +31,7 @@ Don't remove a workaround until its issue is fixed. "Fixed" means the framework 
 | Widgets #350 | `widgets.Tabs` without `KeepMounted` fades the open panel in again at hydration. `JobsListPage` in `ui/jobs_list.go` keeps its panels mounted |
 | Widgets #351 | A sortable heading in a ruled `widgets.Table` is larger than its neighbours. A rule in `watchGlobals` (`ui/watch_style.go`) lets it inherit their size |
 | Widgets #352 | `kit.Button` keeps its `AriaLabel` while it shows its `ConfirmLabel`. `button` in `ui/watch_admin.go` puts the row's name in `title` on buttons that ask first |
+| Widgets (not filed yet) | Two faults the site has no workaround for. An empty `widgets.Table` puts `role="status"` on its one cell, so axe reports the row (`aria-required-children`): seen at `/admin/security` with no tokens or sign-ins. A table that pages names its `Pagination` landmark only "Pagination", so two of them on a page share a name (`landmark-unique`) |
 | Widgets #260 (fixed) | Removed the dialog row-limit global rule from `ui/chat_style.go`: `widgets.Dialog` now sets `grid-template-rows: minmax(0, 1fr)` natively |
 | Widgets #261 (fixed) | `widgets.Menu` now closes parent menus on child selection; `kids` in `ui/chat_pop.go` remains only to keep checked/radio submenu rows open |
 | Widgets #325, #345 | `kit.Segmented` `optionContent` now wraps the row in flex, keeping the glyph alignment/tone rule in `ui/blog_style.go` for the inner `span[aria-hidden="true"]` and `--st` colour |

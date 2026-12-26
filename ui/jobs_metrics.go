@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/monstercameron/GoWebFrameWerks/app"
+	"github.com/monstercameron/GoWebFrameWerks/css"
 	"github.com/monstercameron/GoWebFrameWerks/h"
 	"github.com/monstercameron/GoWebFrameWerks/router"
 	"github.com/monstercameron/GoWebFrameWerks/rx"
@@ -17,6 +18,10 @@ import (
 	"github.com/monstercameron/GoWebFrameWidgets/kit"
 	"github.com/monstercameron/GoWebFrameWidgets/widgets"
 )
+
+// jobsOutcomeGrid puts tables of six columns side by side only where each has
+// the room for them.
+var jobsOutcomeGrid = typedSheet(css.Decls("display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 34rem), 1fr)); align-items: start; gap: var(--fw-space-lg)"))
 
 func loadJobsAnalytics(ctx context.Context, _ *router.Context) (JobAnalyticsOut, error) {
 	return JobsAnalytics.Call(ctx, struct{}{})
@@ -38,6 +43,9 @@ func jobsFigure(label, value, sub string) h.Node {
 
 // jobsBars is a chart of counts by name.
 func jobsBars(ctx context.Context, title, unit string, rows []CountRowOut, across bool) h.Node {
+	if len(rows) == 0 {
+		return jobsNoRows(title, "There is nothing to count yet.")
+	}
 	labels, vals := make([]kit.Text, 0, len(rows)), make([]float64, 0, len(rows))
 	for _, r := range rows {
 		// A bar prints its number only where it has room, and the short ones are
@@ -54,9 +62,18 @@ func jobsBars(ctx context.Context, title, unit string, rows []CountRowOut, acros
 	}))
 }
 
+// jobsNoRows stands in for a table that has none. Without rows, a table puts
+// role="status" on the only cell it draws, and its row is left without a cell.
+func jobsNoRows(title, empty string) h.Node {
+	return h.Div(jobsPanel.Sheet(), h.H3(jobsSubTitle.Sheet(), h.T(title)), h.P(jobsNote.Sheet(), h.T(empty)))
+}
+
 func jobsCountTable(ctx context.Context, title, column, empty string, rows []CountRowOut) h.Node {
+	if len(rows) == 0 {
+		return jobsNoRows(title, empty)
+	}
 	return h.Div(jobsPanel.Sheet(), widgets.Table(ctx, widgets.TableOpts[CountRowOut]{
-		Title: kit.Lit(title), Rows: jobsRows(rows), Key: func(x CountRowOut) string { return x.Name }, Dense: true, Ruled: true, PageSize: jobsPages(len(rows), 10), Empty: kit.Lit(empty),
+		Title: kit.Lit(title), Rows: jobsRows(rows), Key: func(x CountRowOut) string { return x.Name }, Dense: true, Ruled: true, PageSize: jobsPages(len(rows), 10),
 		Columns: []widgets.Column[CountRowOut]{
 			{ID: "name", Title: kit.Lit(column), RowHeader: true, Sortable: true, Value: func(x CountRowOut) string { return x.Name }},
 			{ID: "count", Title: kit.Lit("Jobs"), Numeric: true, Sortable: true, Value: func(x CountRowOut) string { return strconv.Itoa(x.Count) }, Less: func(a, b CountRowOut) int { return a.Count - b.Count }},
@@ -84,11 +101,14 @@ func jobsShares(ctx context.Context, title string, rows []CountRowOut, most int)
 }
 
 func jobsReqTable(ctx context.Context, title, empty string, rows []ReqCountOut) h.Node {
+	if len(rows) == 0 {
+		return jobsNoRows(title, empty)
+	}
 	num := func(id, name string, get func(ReqCountOut) int) widgets.Column[ReqCountOut] {
 		return widgets.Column[ReqCountOut]{ID: id, Title: kit.Lit(name), Numeric: true, Sortable: true, Value: func(x ReqCountOut) string { return strconv.Itoa(get(x)) }, Less: func(a, b ReqCountOut) int { return get(a) - get(b) }}
 	}
 	return h.Div(jobsPanel.Sheet(), widgets.Table(ctx, widgets.TableOpts[ReqCountOut]{
-		Title: kit.Lit(title), Rows: jobsRows(rows), Key: func(x ReqCountOut) string { return x.Name }, Dense: true, Ruled: true, PageSize: jobsPages(len(rows), 12), Empty: kit.Lit(empty),
+		Title: kit.Lit(title), Rows: jobsRows(rows), Key: func(x ReqCountOut) string { return x.Name }, Dense: true, Ruled: true, PageSize: jobsPages(len(rows), 12),
 		Columns: []widgets.Column[ReqCountOut]{
 			{ID: "name", Title: kit.Lit("Skill"), RowHeader: true, Sortable: true, Value: func(x ReqCountOut) string { return x.Name }},
 			num("jobs", "Jobs", func(x ReqCountOut) int { return x.Jobs }),
@@ -192,7 +212,7 @@ func jobsVariants(ctx context.Context, r JobAnalyticsOut, toaster *widgets.Toast
 			return widgets.Column[VariantArmOut]{ID: id, Title: kit.Lit(name), Numeric: true, Value: func(x VariantArmOut) string { return strconv.Itoa(get(x)) }}
 		}
 		items = append(items, widgets.Table(ctx, widgets.TableOpts[VariantArmOut]{
-			Common: kit.Common{AriaLabel: kit.Lit("Résumé versions")}, Rows: jobsRows(r.VariantArms), Key: func(x VariantArmOut) string { return x.Name }, Dense: true, Ruled: true, Stack: true,
+			Common: kit.Common{AriaLabel: kit.Lit("Résumé versions")}, Rows: jobsRows(r.VariantArms), Key: func(x VariantArmOut) string { return x.Name }, Dense: true, Stack: true, // not Ruled, as in jobsOutcomes
 			Columns: []widgets.Column[VariantArmOut]{
 				{ID: "name", Title: kit.Lit("Version"), RowHeader: true, Value: func(x VariantArmOut) string { return x.Name }},
 				num("n", "Sent", func(x VariantArmOut) int { return x.N }), num("heard", "Replies", func(x VariantArmOut) int { return x.Heard }),
@@ -213,6 +233,58 @@ func jobsVariants(ctx context.Context, r JobAnalyticsOut, toaster *widgets.Toast
 		items = append(items, kit.Disclosure(ctx, kit.DisclosureOpts{Summary: kit.Lit("Label your applications"), Body: func(ctx context.Context) h.Node { return jobsLabeller(ctx, r, toaster, refresh) }}))
 	}
 	return jobsPanelOf("Which résumé gets replies", items...)
+}
+
+// jobsOutcomeBands is the order of the fit scores, best first. The other groups
+// come with the largest one first.
+var jobsOutcomeBands = []string{"80 and above", "60–79", "Below 60", "Unscored"}
+
+// jobsOutcomes compares what became of the applications by where the lead came
+// from, what the role was and how well it fitted.
+func jobsOutcomes(ctx context.Context, groups []OutcomeGroupOut) h.Node {
+	const title = "Outcomes by source, role and fit"
+	if len(groups) == 0 {
+		return jobsPanelOf(title, h.P(jobsNote.Sheet(), h.T("No application has been sent yet. Once some are out, this shows which sources, roles and scores lead to replies and interviews.")))
+	}
+	// Not sortable: the arrows would take the room the names need.
+	num := func(id, name string, get func(OutcomeGroupOut) string) widgets.Column[OutcomeGroupOut] {
+		return widgets.Column[OutcomeGroupOut]{ID: id, Title: kit.Lit(name), Numeric: true, NoWrap: true, Value: get}
+	}
+	tables := []h.Item{jobsOutcomeGrid.Sheet()}
+	for _, d := range []struct{ dimension, title, column string }{
+		{"Lead source", "By lead source", "Source"}, {"Role type", "By role type", "Role"}, {"Fit score", "By fit score", "Score"},
+	} {
+		var rows []OutcomeGroupOut
+		for _, g := range groups {
+			if g.Dimension == d.dimension {
+				rows = append(rows, g)
+			}
+		}
+		if len(rows) == 0 {
+			continue
+		}
+		if d.dimension == "Fit score" {
+			slices.SortStableFunc(rows, func(a, b OutcomeGroupOut) int {
+				return slices.Index(jobsOutcomeBands, a.Label) - slices.Index(jobsOutcomeBands, b.Label)
+			})
+		}
+		// Not Ruled: on a phone a ruled table that stacks leaves out the names of
+		// its columns, and these are all numbers.
+		tables = append(tables, h.Div(jobsPart.Sheet(), h.H3(jobsSubTitle.Sheet(), h.T(d.title)), widgets.Table(ctx, widgets.TableOpts[OutcomeGroupOut]{
+			Common: kit.Common{AriaLabel: kit.Lit(d.title), Size: kit.SizeSm}, Rows: jobsRows(rows), Key: func(x OutcomeGroupOut) string { return x.Label }, Dense: true, Stack: true, PageSize: jobsPages(len(rows), 10),
+			Columns: []widgets.Column[OutcomeGroupOut]{
+				{ID: "label", Title: kit.Lit(d.column), RowHeader: true, Value: func(x OutcomeGroupOut) string { return x.Label }},
+				num("sent", "Sent", func(x OutcomeGroupOut) string { return strconv.Itoa(x.Sent) }),
+				num("replies", "Replies", func(x OutcomeGroupOut) string { return strconv.Itoa(x.Replies) }),
+				num("replyRate", "Reply rate", func(x OutcomeGroupOut) string { return jobsPercent(x.ReplyRate) }),
+				num("interviews", "Interviews", func(x OutcomeGroupOut) string { return strconv.Itoa(x.Interviews) }),
+				num("interviewRate", "Interview rate", func(x OutcomeGroupOut) string { return jobsPercent(x.InterviewRate) }),
+			},
+		})))
+	}
+	return jobsPanelOf(title,
+		h.P(jobsNote.Sheet(), h.T("Replies are the ones recorded from employers' email. A rate from a handful of applications can change with the next one.")),
+		h.Div(tables...))
 }
 
 // jobsLabeller gives the applications their version, one line each.
@@ -311,6 +383,10 @@ func JobsMetricsPage(ctx context.Context, _ *router.Context, data rx.Read[JobAna
 				if r.HomeState != "" {
 					home = " Your state is " + r.HomeState + "."
 				}
+				covered := "The profile covers every skill recorded."
+				if len(r.TopRequirements) == 0 {
+					covered = "No skills are recorded yet."
+				}
 				return h.Div(jobsDetailMain.Sheet(),
 					h.Div(jobsKPIStrip.Sheet(),
 						jobsFigure("Jobs saved", strconv.Itoa(r.TotalLeads), fmt.Sprintf("%d to triage, %d dismissed", r.OpenInTriage, r.Dismissed)),
@@ -331,10 +407,11 @@ func JobsMetricsPage(ctx context.Context, _ *router.Context, data rx.Read[JobAna
 							Series: rx.Const([]charts.Series{{Key: "weekly", Name: kit.Lit("Sent"), Points: weeks}}),
 						})),
 					),
+					jobsOutcomes(ctx, r.OutcomeGroups),
 					jobsVariants(ctx, r, toaster, refresh),
 					h.Div(jobsSplit2.Sheet(),
 						jobsReqTable(ctx, "Skills the jobs ask for most", "No skills are recorded yet.", r.TopRequirements),
-						jobsReqTable(ctx, "Skills to learn or to add to the profile", "The profile covers every skill recorded.", r.ProfileGaps),
+						jobsReqTable(ctx, "Skills to learn or to add to the profile", covered, r.ProfileGaps),
 					),
 					h.Div(jobsSplit2.Sheet(),
 						jobsBars(ctx, "How well the saved jobs fit", "Jobs", scores, false),

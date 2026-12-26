@@ -3,6 +3,7 @@
 package jobs
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -20,6 +21,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const jobSelectBase = `SELECT
@@ -131,6 +133,9 @@ func (s *Store) scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	if d, ok := DaysSince(j.FollowUpDate, now); ok {
 		j.FollowUpInDays = -d
 	}
+	if d, ok := DaysSince(j.Deadline, now); ok {
+		j.DeadlineInDays = -d
+	}
 	j.PostingState = PostingState(j.PostingStatus)
 	j.NeedsCheck = PostingNeedsCheck(j.PostingStatus)
 	j.LatestResumeDocID = latestDocID
@@ -142,9 +147,8 @@ func (s *Store) scanJob(row interface{ Scan(...any) error }) (Job, error) {
 // HubStats computes live overview counts for /hub and the Jobs summary strip.
 func (s *Store) HubStats(ctx context.Context) (HubStats, error) {
 	db := s.conn()
-	today := s.todayISO()
-	weekOut := s.now().AddDate(0, 0, 7).Format(time.DateOnly)
 	var st HubStats
+	count := s.hubCounter(&st)
 	rows, err := db.QueryContext(ctx, `SELECT
 		COALESCE(NULLIF(trim(a.status),''), NULLIF(trim(j.status),''), 'Research') AS st,
 		COALESCE(NULLIF(trim(a.follow_up_date),''), NULLIF(trim(j.follow_up_date),''), '') AS fu,
@@ -161,6 +165,23 @@ func (s *Store) HubStats(ctx context.Context) (HubStats, error) {
 		if err := rows.Scan(&status, &fu, &ap, &dis); err != nil {
 			return st, err
 		}
+		count(status, fu, ap, dis != 0)
+	}
+	if err := rows.Err(); err != nil {
+		return st, err
+	}
+	s.countInterviews(ctx, &st)
+	return st, nil
+}
+
+func (s *Store) countInterviews(ctx context.Context, st *HubStats) {
+	_ = s.conn().QueryRowContext(ctx, `SELECT COUNT(*) FROM interviews WHERE scheduled_at >= ?`, s.todayISO()).Scan(&st.UpcomingInterview)
+}
+
+// hubCounter returns the function that adds one job to the counts.
+func (s *Store) hubCounter(st *HubStats) func(status, followUp, applied string, dismissed bool) {
+	today, weekOut := s.todayISO(), s.now().AddDate(0, 0, 7).Format(time.DateOnly)
+	return func(status, fu, ap string, dismissed bool) {
 		st.TotalLeads++
 		switch status {
 		case "Preparing":
@@ -180,32 +201,25 @@ func (s *Store) HubStats(ctx context.Context) (HubStats, error) {
 			st.ActivePipeline++
 		}
 		// A dismissed lead is off the board, so its date is nobody's to do.
-		if dis == 0 && statusStageKind[status] != "closed" && fu != "" && validDate(fu) {
+		if !dismissed && statusStageKind[status] != "closed" && fu != "" && validDate(fu) {
 			if fu < today {
 				st.OverdueFollowUps++
 			} else if fu <= weekOut {
 				st.DueThisWeek++
 			}
 		}
-		if dis == 0 && ap == "" && (status == "Research" || status == "Interested" || status == "") {
+		if !dismissed && ap == "" && (status == "Research" || status == "Interested" || status == "") {
 			st.UnreviewedLeads++
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return st, err
-	}
-	_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM interviews WHERE scheduled_at >= ?`, today).Scan(&st.UpcomingInterview)
-	return st, nil
 }
 
 // QueryJobs returns filtered, sorted jobs (with profile skill counts) for Board and List views.
 func (s *Store) QueryJobs(ctx context.Context, fq FilterQuery) (QueryResult, error) {
 	db := s.conn()
 	today := s.todayISO()
-	stats, err := s.HubStats(ctx)
-	if err != nil {
-		return QueryResult{}, err
-	}
+	var stats HubStats // of every job, so counted on the way
+	count := s.hubCounter(&stats)
 	rows, err := db.QueryContext(ctx, jobSelectBase, today)
 	if err != nil {
 		return QueryResult{}, err
@@ -224,11 +238,13 @@ func (s *Store) QueryJobs(ctx context.Context, fq FilterQuery) (QueryResult, err
 		if j.Priority != "" {
 			prioritiesSet[j.Priority] = true
 		}
+		count(j.Status, strings.TrimSpace(j.FollowUpDate), strings.TrimSpace(j.AppliedDate), j.Dismissed)
 		all = append(all, j)
 	}
 	if err := rows.Err(); err != nil {
 		return QueryResult{}, err
 	}
+	s.countInterviews(ctx, &stats)
 
 	// The required skills the profile has and lacks, from job_requirements.
 	reqCounts, err := s.loadSkillMatches(ctx)
@@ -244,7 +260,88 @@ func (s *Store) QueryJobs(ctx context.Context, fq FilterQuery) (QueryResult, err
 
 	// Apply filters in memory (259–2000 rows is sub-millisecond and guarantees
 	// identical workplace/follow-up semantics across Board, List, and MCP).
-	// Every word has to be somewhere on the job, in any order: "go miami".
+	filtered := filterJobs(all, fq)
+
+	sortJobs(filtered, fq.Sort, fq.Direction)
+
+	industries := make([]string, 0, len(industriesSet))
+	for k := range industriesSet {
+		industries = append(industries, k)
+	}
+	sort.Strings(industries)
+	priorities := []string{"High", "Medium", "Low"}
+
+	total := len(filtered)
+	ids, stages := make([]int64, total), map[string]int{}
+	for i := range filtered {
+		ids[i] = filtered[i].ID
+		stages[filtered[i].Stage]++
+	}
+	out, page, totalPages := pageOfJobs(filtered, fq.Page, fq.PageSize)
+	if fq.PageSize <= 0 && fq.StageRows != nil {
+		out = firstOfStages(filtered, fq.StageRows)
+	}
+
+	return QueryResult{
+		Jobs:       out,
+		Total:      total,
+		Page:       page,
+		PageSize:   fq.PageSize,
+		TotalPages: totalPages,
+		Stats:      stats,
+		Industries: industries,
+		Priorities: priorities,
+
+		StageCounts: stages,
+		IDs:         ids,
+	}, nil
+}
+
+// firstOfStages keeps the first jobs of each stage, as many as rows says, in the
+// order they came.
+func firstOfStages(list []Job, rows map[string]int) []Job {
+	out, taken := []Job{}, map[string]int{}
+	for i := range list {
+		if st := list[i].Stage; taken[st] < rows[st] {
+			taken[st]++
+			out = append(out, list[i])
+		}
+	}
+	return out
+}
+
+// JobState is what a change to several jobs at once can touch.
+type JobState struct {
+	ID                                          int64
+	Status, Priority, AppliedDate, FollowUpDate string
+	Dismissed                                   bool
+}
+
+// JobStates reads where the jobs stand, for taking a change back later. A job
+// that doesn't exist is left out.
+func (s *Store) JobStates(ctx context.Context, ids []int64) ([]JobState, error) {
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]JobState, 0, len(ids))
+	// One parameter however many jobs: SQLite takes 32,766 at most.
+	err = eachRow(ctx, s.conn(), `SELECT j.id, COALESCE(NULLIF(trim(a.status),''), NULLIF(trim(j.status),''), 'Research'), COALESCE(j.priority,''),
+		COALESCE(NULLIF(trim(a.applied_date),''), NULLIF(trim(j.applied_date),''), ''),
+		COALESCE(NULLIF(trim(a.follow_up_date),''), NULLIF(trim(j.follow_up_date),''), ''),
+		EXISTS(SELECT 1 FROM job_dismissals d WHERE d.job_id=j.id)
+		FROM jobs j LEFT JOIN applications a ON a.job_id=j.id WHERE j.id IN (SELECT value FROM json_each(?)) ORDER BY j.id`, func(rows *sql.Rows) error {
+		var j JobState
+		err := rows.Scan(&j.ID, &j.Status, &j.Priority, &j.AppliedDate, &j.FollowUpDate, &j.Dismissed)
+		out = append(out, j)
+		return err
+	}, string(list))
+	return out, err
+}
+
+// filterJobs keeps the jobs that match every part of the filter. Every word of
+// the search has to be somewhere on the job, in any order: "go miami".
+func filterJobs(all []Job, fq FilterQuery) []Job {
 	qWords := strings.Fields(strings.ToLower(fq.Q))
 	var filtered []Job
 	for _, j := range all {
@@ -274,17 +371,10 @@ func (s *Store) QueryJobs(ctx context.Context, fq FilterQuery) (QueryResult, err
 		}
 		if fq.WorkArrangement != "" {
 			wps := ClassifyWorkplace(j.WorkArrangement, j.Location)
-			matched := false
-			if fq.WorkArrangement == notStated && len(wps) == 0 {
-				matched = true
+			if len(wps) == 0 {
+				wps = []string{notStated}
 			}
-			for _, w := range wps {
-				if strings.EqualFold(w, fq.WorkArrangement) {
-					matched = true
-					break
-				}
-			}
-			if !matched {
+			if !slices.ContainsFunc(wps, func(w string) bool { return strings.EqualFold(w, fq.WorkArrangement) }) {
 				continue
 			}
 		}
@@ -300,45 +390,19 @@ func (s *Store) QueryJobs(ctx context.Context, fq FilterQuery) (QueryResult, err
 		}
 		filtered = append(filtered, j)
 	}
+	return filtered
+}
 
-	sortJobs(filtered, fq.Sort, fq.Direction)
-
-	industries := make([]string, 0, len(industriesSet))
-	for k := range industriesSet {
-		industries = append(industries, k)
+// pageOfJobs cuts one page out of the list. A size of 0 means everything.
+func pageOfJobs(list []Job, page, size int) (out []Job, atPage, pages int) {
+	page = max(1, page)
+	if size <= 0 {
+		return list, page, 1
 	}
-	sort.Strings(industries)
-	priorities := []string{"High", "Medium", "Low"}
-
-	total := len(filtered)
-	pageSize := fq.PageSize
-	page := max(1, fq.Page)
-	totalPages := 1
-	out := filtered
-	if pageSize > 0 {
-		totalPages = max(1, (total+pageSize-1)/pageSize)
-		if page > totalPages {
-			page = totalPages
-		}
-		start := (page - 1) * pageSize
-		end := min(total, start+pageSize)
-		if start < total {
-			out = filtered[start:end]
-		} else {
-			out = nil
-		}
-	}
-
-	return QueryResult{
-		Jobs:       out,
-		Total:      total,
-		Page:       page,
-		PageSize:   pageSize,
-		TotalPages: totalPages,
-		Stats:      stats,
-		Industries: industries,
-		Priorities: priorities,
-	}, nil
+	pages = max(1, (len(list)+size-1)/size)
+	page = min(page, pages)
+	start := (page - 1) * size
+	return list[start:min(len(list), start+size)], page, pages
 }
 
 // skillMatch is one posting's required skills, split by whether the profile has them.
@@ -395,13 +459,18 @@ func priorityRank(p string) int {
 	}
 }
 
+// workWords is where the work is done, as the pages show it.
+func workWords(j *Job) string {
+	return cmp.Or(strings.Join(j.WorkBadges, ", "), j.WorkArrangement, j.Location)
+}
+
 func sortJobs(list []Job, key, dir string) {
 	if key == "" {
 		key = "score"
 	}
 	desc := dir == "desc"
 	if dir != "asc" && dir != "desc" {
-		desc = key == "score" || key == "salary" || key == "posted" || key == "updated"
+		desc = key == "score" || key == "salary" || key == "posted" || key == "found" || key == "updated"
 	}
 	cmpStr := func(a, b string) int {
 		if a == "" && b == "" {
@@ -420,7 +489,7 @@ func sortJobs(list []Job, key, dir string) {
 		return r
 	}
 	sort.SliceStable(list, func(i, j int) bool {
-		a, b := list[i], list[j]
+		a, b := &list[i], &list[j] // a Job is large, and this runs for every pair
 		var r int
 		switch key {
 		case "score":
@@ -436,8 +505,11 @@ func sortJobs(list []Job, key, dir string) {
 					r = -r
 				}
 			}
+			if r == 0 {
+				r = priorityRank(a.Priority) - priorityRank(b.Priority)
+			}
 		case "salary":
-			sa, sb := annualizedMin(a), annualizedMin(b)
+			sa, sb := annualizedMin(*a), annualizedMin(*b)
 			if sa == 0 && sb == 0 {
 				r = 0
 			} else if sa == 0 {
@@ -466,12 +538,29 @@ func sortJobs(list []Job, key, dir string) {
 			}
 		case "posted":
 			r = cmpStr(a.PostingDate, b.PostingDate)
+		case "found":
+			r = cmpStr(a.DateFound, b.DateFound)
+		case "deadline":
+			r = cmpStr(a.Deadline, b.Deadline)
 		case "updated":
 			r = cmpStr(a.UpdatedAt, b.UpdatedAt)
 		case "followup":
-			r = cmpStr(a.FollowUpDate, b.FollowUpDate)
+			// A closed job keeps its date, but nobody has to follow it up.
+			due := func(j *Job) string {
+				if j.FollowUpState == "" {
+					return ""
+				}
+				return j.FollowUpDate
+			}
+			r = cmpStr(due(a), due(b))
+		case "applied":
+			r = cmpStr(a.AppliedDate, b.AppliedDate)
+		case "work":
+			r = cmpStr(workWords(a), workWords(b))
 		case "company":
-			r = cmpStr(a.Company, b.Company)
+			if r = cmpStr(a.Company, b.Company); r == 0 {
+				r = cmpStr(a.Title, b.Title)
+			}
 		case "title":
 			r = cmpStr(a.Title, b.Title)
 		case "status":
@@ -547,16 +636,8 @@ func (s *Store) GetJobDetail(ctx context.Context, id int64) (JobDetail, error) {
 	)
 	if err == nil {
 		d.Application = &app
-		// Interviews
-		if rows, err := db.QueryContext(ctx, `SELECT id, application_id, COALESCE(scheduled_at,''), COALESCE(kind,''), COALESCE(interviewer,''), COALESCE(outcome,''), COALESCE(notes,''), COALESCE(updated_at,'') FROM interviews WHERE application_id=? ORDER BY scheduled_at DESC, id DESC`, app.ID); err == nil {
-			for rows.Next() {
-				var x Interview
-				if rows.Scan(&x.ID, &x.ApplicationID, &x.ScheduledAt, &x.Kind, &x.Interviewer, &x.Outcome, &x.Notes, &x.UpdatedAt) == nil {
-					d.Interviews = append(d.Interviews, x)
-				}
-			}
-			_ = rows.Err()
-			rows.Close()
+		if d.Interviews, err = s.loadInterviews(ctx, id); err != nil {
+			return JobDetail{}, err
 		}
 		// Communications
 		if rows, err := db.QueryContext(ctx, `SELECT id, application_id, COALESCE(occurred_at,''), COALESCE(channel,''), COALESCE(direction,''), COALESCE(contact,''), COALESCE(notes,''), COALESCE(updated_at,'') FROM communications WHERE application_id=? ORDER BY occurred_at DESC, id DESC`, app.ID); err == nil {
@@ -602,25 +683,8 @@ func (s *Store) GetJobDetail(ctx context.Context, id int64) (JobDetail, error) {
 	}
 
 	// Submissions & files
-	if rows, err := db.QueryContext(ctx, `SELECT id, job_id, submission_key, submitted_at, recorded_at, confirmation, resume_name, resume_text, letter_name, letter_text, answers FROM submission_history WHERE job_id=? ORDER BY submitted_at DESC, id DESC`, id); err == nil {
-		for rows.Next() {
-			var sub Submission
-			if rows.Scan(&sub.ID, &sub.JobID, &sub.SubmissionKey, &sub.SubmittedAt, &sub.RecordedAt, &sub.Confirmation, &sub.ResumeName, &sub.ResumeText, &sub.LetterName, &sub.LetterText, &sub.Answers) == nil {
-				if frows, err := db.QueryContext(ctx, `SELECT submission_id, kind, filename, length(content) FROM submitted_files WHERE submission_id=?`, sub.ID); err == nil {
-					for frows.Next() {
-						var fi SubmittedFileInfo
-						if frows.Scan(&fi.SubmissionID, &fi.Kind, &fi.Filename, &fi.SizeBytes) == nil {
-							sub.Files = append(sub.Files, fi)
-						}
-					}
-					_ = frows.Err()
-					frows.Close()
-				}
-				d.Submissions = append(d.Submissions, sub)
-			}
-		}
-		_ = rows.Err()
-		rows.Close()
+	if subs, err := s.loadSubmissions(ctx, id); err == nil {
+		d.Submissions = subs
 	}
 
 	// Posting checks
@@ -689,21 +753,12 @@ func (s *Store) GetJobDetail(ctx context.Context, id int64) (JobDetail, error) {
 		_ = rows.Err()
 		rows.Close()
 	}
-	if rows, err := db.QueryContext(ctx, `SELECT kind, name, required, COALESCE(years,0), owner_has FROM job_requirements WHERE job_id=? ORDER BY required DESC, id`, id); err == nil {
-		for rows.Next() {
-			var r JobRequirement
-			var req int
-			if rows.Scan(&r.Kind, &r.Name, &req, &r.Years, &r.OwnerHas) == nil {
-				r.Required = req != 0
-				d.Requirements = append(d.Requirements, r)
-			}
-		}
-		_ = rows.Err()
-		rows.Close()
+	if d.Requirements, err = s.loadRequirements(ctx, id); err != nil {
+		return JobDetail{}, err
 	}
 
 	// Safe credential metadata (NEVER passwords)
-	if rows, err := db.QueryContext(ctx, `SELECT id, site_origin, username, site_name, COALESCE(job_id,0), notes, updated_at FROM generated_credentials WHERE job_id=? OR lower(site_name) LIKE ? ORDER BY site_origin`, id, "%"+strings.ToLower(j.Company)+"%"); err == nil {
+	if rows, err := db.QueryContext(ctx, `SELECT id, site_origin, username, site_name, COALESCE(job_id,0), notes, updated_at FROM generated_credentials WHERE job_id=? OR (?<>'' AND instr(lower(site_name), ?)>0) ORDER BY site_origin`, id, strings.TrimSpace(j.Company), strings.ToLower(strings.TrimSpace(j.Company))); err == nil {
 		for rows.Next() {
 			var cm CredentialMeta
 			if rows.Scan(&cm.ID, &cm.SiteOrigin, &cm.Username, &cm.SiteName, &cm.JobID, &cm.Notes, &cm.UpdatedAt) == nil {
@@ -715,21 +770,15 @@ func (s *Store) GetJobDetail(ctx context.Context, id int64) (JobDetail, error) {
 	}
 
 	// Profile, base résumé, standing answers, ATS check
-	prof, _ := s.LoadProfile(ctx)
-	d.BaseResume = prof.BaseResume
-	if strings.TrimSpace(d.BaseResume) == "" {
-		d.BaseResume = prof.GeneratedText
-	}
+	prof, _ := s.ReadProfile(ctx)
+	d.BaseResume = prof.BaseText()
 	d.StandingAnswers = StandingAnswers(prof, j.CompensationNotes)
 
 	// Combine structured requirements with skills_required / skills_preferred
-	reqStr, prefStr := j.SkillsRequired, j.SkillsPreferred
-	for _, r := range d.Requirements {
-		if r.Required {
-			reqStr = strings.TrimSpace(reqStr + "\n" + r.Name)
-		} else {
-			prefStr = strings.TrimSpace(prefStr + "\n" + r.Name)
-		}
+	reqStr, prefStr, opts := resumeTerms(j.SkillsRequired, j.SkillsPreferred, d.Requirements)
+	opts.ExperienceText, opts.AsOf = j.ExperienceRequired, s.now()
+	if d.YearsMin != nil {
+		opts.MinimumYears = *d.YearsMin
 	}
 	resumeToCheck := d.BaseResume
 	for _, doc := range d.Documents {
@@ -739,7 +788,7 @@ func (s *Store) GetJobDetail(ctx context.Context, id int64) (JobDetail, error) {
 		}
 	}
 	if strings.TrimSpace(resumeToCheck) != "" {
-		chk := CheckResume(resumeToCheck, prof, reqStr, prefStr)
+		chk := CheckResumeWith(resumeToCheck, prof, reqStr, prefStr, opts)
 		d.ResumeCheck = &chk
 		// Without recorded requirements, what the résumé check found is the
 		// best answer there is.
@@ -766,6 +815,8 @@ func (s *Store) GetJobDetail(ctx context.Context, id int64) (JobDetail, error) {
 
 	// Interview prep
 	d.Prep = s.buildInterviewPrep(ctx, j, d.Interviews, d.Requirements, "")
+	d.Prep.AvailableRounds = InterviewRounds()
+	d.Prep.Submissions = prepSubmissions(d.Submissions)
 	if dups, err := s.duplicateForms(ctx); err == nil {
 		d.DuplicateJobIDs = dups[id]
 	}
@@ -774,64 +825,141 @@ func (s *Store) GetJobDetail(ctx context.Context, id int64) (JobDetail, error) {
 
 // --- Triage Queue ---
 
-// TriageQueue returns unreviewed / unapplied leads ordered by best match & priority.
-func (s *Store) TriageQueue(ctx context.Context, stage, q string, minScore int) ([]Job, map[string]int, error) {
-	res, err := s.QueryJobs(ctx, FilterQuery{
-		Q:             q,
-		MinScore:      minScore,
-		ShowDismissed: false,
-		Sort:          "score",
-		Direction:     "desc",
-	})
-	if err != nil {
-		return nil, nil, err
+// TriageResult is the queue of jobs that are not applied to yet.
+type TriageResult struct {
+	Jobs       []Job          `json:"jobs"`
+	Total      int            `json:"total"`  // matching jobs in the chosen stage, on every page
+	Counts     map[string]int `json:"counts"` // matching jobs by stage: all, new, interested, preparing
+	Page       int            `json:"page"`
+	PageSize   int            `json:"pageSize"`
+	TotalPages int            `json:"totalPages"`
+	// What each filter can be set to, counted over the whole queue so that
+	// choosing one does not empty the others.
+	Arrangements []CountRow `json:"arrangements"`
+	Industries   []CountRow `json:"industries"`
+	Priorities   []CountRow `json:"priorities"`
+}
+
+// triageStage is the part of the queue a job is in, or "" once it left it.
+func triageStage(j Job) string {
+	if j.AppliedDate != "" || j.Dismissed {
+		return ""
 	}
-	counts := map[string]int{"all": 0, "new": 0, "interested": 0, "preparing": 0}
+	switch j.Status {
+	case "Interested":
+		return "interested"
+	case "Preparing":
+		return "preparing"
+	case "Research", "":
+		return "new"
+	}
+	return ""
+}
+
+// TriageQuery returns the queue of unapplied leads. Stage is "", "new",
+// "interested" or "preparing"; the other filters are those of the board. Sort
+// is "" or "score" (then priority), "posted", "found", "deadline", "company" or
+// "title"; jobs without the value come last.
+func (s *Store) TriageQuery(ctx context.Context, fq FilterQuery) (TriageResult, error) {
+	res := TriageResult{Jobs: []Job{}, Counts: map[string]int{"all": 0, "new": 0, "interested": 0, "preparing": 0}}
+	all, err := s.QueryJobs(ctx, FilterQuery{})
+	if err != nil {
+		return res, err
+	}
 	var queue []Job
-	for _, j := range res.Jobs {
-		if j.AppliedDate != "" {
+	arrangements, industries, priorities := map[string]int{}, map[string]int{}, map[string]int{}
+	for _, j := range all.Jobs {
+		if triageStage(j) == "" {
 			continue
-		}
-		if j.Status != "Research" && j.Status != "Interested" && j.Status != "Preparing" && j.Status != "" {
-			continue
-		}
-		counts["all"]++
-		switch j.Status {
-		case "Interested":
-			counts["interested"]++
-		case "Preparing":
-			counts["preparing"]++
-		default:
-			counts["new"]++
-		}
-		switch stage {
-		case "new":
-			if j.Status == "Interested" || j.Status == "Preparing" {
-				continue
-			}
-		case "interested":
-			if j.Status != "Interested" {
-				continue
-			}
-		case "preparing":
-			if j.Status != "Preparing" {
-				continue
-			}
 		}
 		queue = append(queue, j)
+		wps := ClassifyWorkplace(j.WorkArrangement, j.Location)
+		if len(wps) == 0 {
+			wps = []string{notStated}
+		}
+		for _, w := range wps {
+			arrangements[w]++
+		}
+		industries[j.Industry]++
+		if j.Priority != "" {
+			priorities[j.Priority]++
+		}
 	}
-	return queue, counts, nil
+	for _, c := range workplaceChoices {
+		if n := arrangements[c.Value]; n > 0 {
+			res.Arrangements = append(res.Arrangements, CountRow{Name: c.Label, Code: c.Value, Count: n})
+		}
+	}
+	res.Industries, res.Priorities = facetRows(industries), facetRows(priorities)
+	slices.SortStableFunc(res.Priorities, func(a, b CountRow) int { return priorityRank(a.Name) - priorityRank(b.Name) })
+
+	stage := fq.Stage
+	if stage == "all" {
+		stage = ""
+	}
+	fq.Stage, fq.Status = "", ""
+	var matched []Job
+	for _, j := range filterJobs(queue, fq) {
+		at := triageStage(j)
+		res.Counts["all"]++
+		res.Counts[at]++
+		if stage == "" || stage == at {
+			matched = append(matched, j)
+		}
+	}
+	sortJobs(matched, fq.Sort, fq.Direction)
+	res.Total, res.PageSize = len(matched), fq.PageSize
+	page, at, pages := pageOfJobs(matched, fq.Page, fq.PageSize)
+	res.Jobs, res.Page, res.TotalPages = append(res.Jobs, page...), at, pages
+	return res, nil
+}
+
+func facetRows(counts map[string]int) []CountRow {
+	out := make([]CountRow, 0, len(counts))
+	for name, n := range counts {
+		out = append(out, CountRow{Name: name, Count: n})
+	}
+	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name) })
+	return out
+}
+
+// TriageQueue returns unreviewed / unapplied leads ordered by best match & priority.
+func (s *Store) TriageQueue(ctx context.Context, stage, q string, minScore int) ([]Job, map[string]int, error) {
+	res, err := s.TriageQuery(ctx, FilterQuery{Stage: stage, Q: q, MinScore: minScore})
+	return res.Jobs, res.Counts, err
 }
 
 // DismissJob hides a lead from Triage & active Board without deleting it.
 func (s *Store) DismissJob(ctx context.Context, id int64) error {
-	_, err := s.conn().ExecContext(ctx, `INSERT OR IGNORE INTO job_dismissals(job_id) VALUES(?)`, id)
-	return err
+	return dismissJob(ctx, s.conn(), id)
+}
+
+func dismissJob(ctx context.Context, db execer, id int64) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO job_dismissals(job_id) VALUES(?) ON CONFLICT(job_id) DO NOTHING`, id)
+	return missingJob(err)
 }
 
 // RestoreJob puts a dismissed lead back into Triage & active Board.
 func (s *Store) RestoreJob(ctx context.Context, id int64) error {
-	_, err := s.conn().ExecContext(ctx, `DELETE FROM job_dismissals WHERE job_id=?`, id)
+	return restoreJob(ctx, s.conn(), id)
+}
+
+func restoreJob(ctx context.Context, db execer, id int64) error {
+	_, err := db.ExecContext(ctx, `DELETE FROM job_dismissals WHERE job_id=?`, id)
+	return err
+}
+
+// execer runs a statement, in a transaction or on its own.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// missingJob turns "no such job" from SQLite's words into ErrNotFound. The
+// tables here only refer to jobs and to rows the caller just made.
+func missingJob(err error) error {
+	if err != nil && strings.Contains(err.Error(), "FOREIGN KEY constraint failed") {
+		return ErrNotFound
+	}
 	return err
 }
 
@@ -866,9 +994,23 @@ type CreateJobIn struct {
 
 // CreateJob inserts a new job lead after validating required fields and URL.
 func (s *Store) CreateJob(ctx context.Context, in CreateJobIn) (int64, error) {
+	if err := cleanFields(
+		textIn{"The company", &in.Company, maxLine}, textIn{"The title", &in.Title, maxLine}, textIn{"The posting URL", &in.URL, maxURL},
+		textIn{"The location", &in.Location, maxLine}, textIn{"The category", &in.Category, maxLine}, textIn{"The industry", &in.Industry, maxLine},
+		textIn{"The work arrangement", &in.WorkArrangement, maxLine}, textIn{"The employment type", &in.EmploymentType, maxLine},
+		textIn{"The priority", &in.Priority, maxLine}, textIn{"The currency", &in.Currency, maxLine}, textIn{"The salary period", &in.SalaryPeriod, maxLine},
+		textIn{"The source", &in.Source, maxLine}, textIn{"The posting status", &in.PostingStatus, maxProse}, textIn{"The next step", &in.NextAction, maxProse},
+		textIn{"The required skills", &in.SkillsRequired, maxProse}, textIn{"The preferred skills", &in.SkillsPreferred, maxProse},
+		textIn{"The notes", &in.Notes, maxProse}, textIn{"The fit notes", &in.FitNotes, maxProse}, textIn{"The gaps and questions", &in.GapsQuestions, maxProse},
+	); err != nil {
+		return 0, err
+	}
 	in.Company = strings.TrimSpace(in.Company)
 	in.Title = strings.TrimSpace(in.Title)
 	in.URL = strings.TrimSpace(in.URL)
+	if in.SalaryMin < 0 || in.SalaryMax < 0 || in.SalaryMin > maxSalary || in.SalaryMax > maxSalary {
+		return 0, InputError("Pay must be from 0 to 1,000,000,000.")
+	}
 	if in.Company == "" || in.Title == "" || !ValidWebURL(in.URL) {
 		return 0, InputError("Company, title, and a valid HTTP(S) posting URL are required.")
 	}
@@ -908,6 +1050,17 @@ func (s *Store) CreateJob(ctx context.Context, in CreateJobIn) (int64, error) {
 
 // UpdateJob updates allowed columns on the jobs table.
 func (s *Store) UpdateJob(ctx context.Context, jobID int64, fields map[string]any) error {
+	return updateJob(ctx, s.conn(), jobID, fields)
+}
+
+// jobLines are the columns of a job that hold one line; the others are prose.
+var jobLines = map[string]bool{
+	"company": true, "title": true, "location": true, "category": true, "industry": true, "priority": true, "work_arrangement": true, "employment_type": true,
+	"seniority": true, "city": true, "region": true, "country": true, "currency": true, "salary_period": true, "source": true, "contact": true, "resume_version": true,
+	"score_confidence": true, "score_version": true,
+}
+
+func updateJob(ctx context.Context, db execer, jobID int64, fields map[string]any) error {
 	allowed := map[string]bool{}
 	for _, k := range strings.Fields("company title url location category industry notes priority work_arrangement employment_type seniority city region country location_eligibility skills_required skills_preferred responsibilities benefits compensation_notes experience_required education_requirement fit_notes gaps_questions salary_min salary_max currency salary_period source posting_status posting_date application_deadline contact next_action resume_version score_total score_role score_qualifications score_location score_pay score_availability score_confidence score_explanation score_as_of score_version") {
 		allowed[k] = true
@@ -939,7 +1092,10 @@ func (s *Store) UpdateJob(ctx context.Context, jobID int64, fields map[string]an
 				default:
 					return InputError(fmt.Sprintf("%s must be a nonnegative integer or null.", k))
 				}
-				if f < 0 || f != float64(int64(f)) {
+				if f > maxSalary {
+					return InputError(fmt.Sprintf("%s must be at most 1,000,000,000.", k))
+				}
+				if !(f >= 0) || f != float64(int64(f)) {
 					return InputError(fmt.Sprintf("%s must be a nonnegative integer or null.", k))
 				}
 				if isScore && f > limit {
@@ -952,6 +1108,19 @@ func (s *Store) UpdateJob(ctx context.Context, jobID int64, fields map[string]an
 			if !ok {
 				return InputError(fmt.Sprintf("%s must be a string or null.", k))
 			}
+			limit := maxProse
+			if jobLines[k] {
+				limit = maxLine
+			} else if k == "url" {
+				limit = maxURL
+			}
+			if err := cleanFields(textIn{k, &sv, limit}); err != nil {
+				return err
+			}
+			if k == "url" {
+				sv = strings.TrimSpace(sv)
+			}
+			v = sv
 			if (k == "company" || k == "title" || k == "url") && strings.TrimSpace(sv) == "" {
 				return InputError(fmt.Sprintf("%s cannot be empty.", k))
 			}
@@ -969,16 +1138,32 @@ func (s *Store) UpdateJob(ctx context.Context, jobID int64, fields map[string]an
 	}
 	sets = append(sets, "updated_at=CURRENT_TIMESTAMP")
 	args = append(args, jobID)
-	res, err := s.conn().ExecContext(ctx, "UPDATE jobs SET "+strings.Join(sets, ",")+" WHERE id=?", args...)
+	res, err := db.ExecContext(ctx, "UPDATE jobs SET "+strings.Join(sets, ",")+" WHERE id=?", args...)
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "unique") {
+		return InputError("Another job already has that posting URL.")
+	}
 	return checkedUpdate(res, err)
 }
 
 // MoveJobStage moves a job to a target Kanban stage ID or exact SQLite status,
 // synchronizing jobs & applications and logging an application_event.
 func (s *Store) MoveJobStage(ctx context.Context, jobID int64, target string) (string, error) {
-	status := DefaultStatusForStage(target)
-	if IsValidStatus(target) {
-		status = target
+	tx, err := s.conn().BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	status, err := s.moveJobStageTx(ctx, tx, jobID, target)
+	if err != nil {
+		return status, err
+	}
+	return status, tx.Commit()
+}
+
+func (s *Store) moveJobStageTx(ctx context.Context, tx *sql.Tx, jobID int64, target string) (string, error) {
+	status := DefaultStatusForStage(strings.TrimSpace(target))
+	if status == "" {
+		return "", InputError("Choose a stage or a status from the list.")
 	}
 	var appliedPtr, followPtr *string
 	if status == "Applied" {
@@ -986,9 +1171,13 @@ func (s *Store) MoveJobStage(ctx context.Context, jobID int64, target string) (s
 		fu := s.now().AddDate(0, 0, 7).Format(time.DateOnly)
 		// Only populate if currently blank
 		var curAp, curFu string
-		_ = s.conn().QueryRowContext(ctx, `SELECT COALESCE(NULLIF(trim(a.applied_date),''), COALESCE(j.applied_date,'')),
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(trim(a.applied_date),''), COALESCE(j.applied_date,'')),
 			COALESCE(NULLIF(trim(a.follow_up_date),''), COALESCE(j.follow_up_date,''))
-			FROM jobs j LEFT JOIN applications a ON a.job_id=j.id WHERE j.id=?`, jobID).Scan(&curAp, &curFu)
+			FROM jobs j LEFT JOIN applications a ON a.job_id=j.id WHERE j.id=?`, jobID).Scan(&curAp, &curFu); errors.Is(err, sql.ErrNoRows) {
+			return status, ErrNotFound
+		} else if err != nil {
+			return status, err
+		}
 		if curAp == "" {
 			appliedPtr = &today
 		}
@@ -996,7 +1185,7 @@ func (s *Store) MoveJobStage(ctx context.Context, jobID int64, target string) (s
 			followPtr = &fu
 		}
 	}
-	err := s.UpdateApplication(ctx, UpdateAppIn{
+	err := s.updateApplicationTx(ctx, tx, UpdateAppIn{
 		JobID:        jobID,
 		Status:       &status,
 		AppliedDate:  appliedPtr,
@@ -1007,9 +1196,13 @@ func (s *Store) MoveJobStage(ctx context.Context, jobID int64, target string) (s
 
 // BulkUpdateJobs applies a bulk action across job IDs: "stage", "priority",
 // "dismiss", "restore", or "followup", whose value is the number of days from
-// today, or empty to clear the date.
+// today, or empty to clear the date. It changes every job or, when one of them
+// cannot be changed, none: half a selection moved is worse than an error.
 func (s *Store) BulkUpdateJobs(ctx context.Context, ids []int64, action, value string) (int, error) {
-	updated := 0
+	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
+	if len(ids) > maxBulkJobs {
+		return 0, InputError(fmt.Sprintf("Change at most %s jobs at once.", thousands(maxBulkJobs)))
+	}
 	var followUp string
 	if action == "followup" && value != "" {
 		days, err := strconv.Atoi(value)
@@ -1018,29 +1211,38 @@ func (s *Store) BulkUpdateJobs(ctx context.Context, ids []int64, action, value s
 		}
 		followUp = s.now().AddDate(0, 0, days).Format(time.DateOnly)
 	}
+	tx, err := s.conn().BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
 	for _, id := range ids {
 		var err error
 		switch action {
 		case "stage", "status":
-			_, err = s.MoveJobStage(ctx, id, value)
+			_, err = s.moveJobStageTx(ctx, tx, id, value)
 		case "priority":
-			err = s.UpdateJob(ctx, id, map[string]any{"priority": value})
+			err = updateJob(ctx, tx, id, map[string]any{"priority": value})
 		case "dismiss":
-			err = s.DismissJob(ctx, id)
+			err = dismissJob(ctx, tx, id)
 		case "restore":
-			err = s.RestoreJob(ctx, id)
+			err = restoreJob(ctx, tx, id)
 		case "followup":
-			err = s.UpdateApplication(ctx, UpdateAppIn{JobID: id, FollowUpDate: &followUp})
+			err = s.updateApplicationTx(ctx, tx, UpdateAppIn{JobID: id, FollowUpDate: &followUp})
 		default:
-			return updated, InputError("Unknown bulk action.")
+			return 0, InputError("Unknown bulk action.")
 		}
 		if err != nil {
-			return updated, err
+			return 0, err
 		}
-		updated++
 	}
-	return updated, nil
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(ids), nil
 }
+
+const maxBulkJobs = 10_000
 
 // UpdateAppIn patches an application row (omitted pointers are preserved).
 type UpdateAppIn struct {
@@ -1059,6 +1261,18 @@ type UpdateAppIn struct {
 
 // UpdateApplication creates or updates the application row & mirrors status/dates to jobs.
 func (s *Store) UpdateApplication(ctx context.Context, in UpdateAppIn) error {
+	tx, err := s.conn().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := s.updateApplicationTx(ctx, tx, in); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) updateApplicationTx(ctx context.Context, tx *sql.Tx, in UpdateAppIn) error {
 	if in.JobID < 1 {
 		return InputError("Invalid job ID.")
 	}
@@ -1076,12 +1290,22 @@ func (s *Store) UpdateApplication(ctx context.Context, in UpdateAppIn) error {
 			return InputError(pair.n + " must use YYYY-MM-DD.")
 		}
 	}
-
-	tx, err := s.conn().BeginTx(ctx, nil)
-	if err != nil {
-		return err
+	for _, f := range []struct {
+		label string
+		text  **string
+		max   int
+	}{
+		{"The contact", &in.Contact, maxLine}, {"The priority", &in.Priority, maxLine}, {"The notes", &in.Notes, maxProse},
+		{"The feeling notes", &in.FeelingNotes, maxProse}, {"The next step", &in.NextAction, maxProse}, {"The résumé variant", &in.ResumeVariant, maxLine},
+	} {
+		if *f.text != nil {
+			v := **f.text // the caller's own text stays as it was
+			if err := cleanFields(textIn{f.label, &v, f.max}); err != nil {
+				return err
+			}
+			*f.text = &v
+		}
 	}
-	defer tx.Rollback()
 
 	var exists int
 	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM jobs WHERE id=?`, in.JobID).Scan(&exists); err != nil {
@@ -1188,7 +1412,7 @@ func (s *Store) UpdateApplication(ctx context.Context, in UpdateAppIn) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *Store) ensureApplicationTx(ctx context.Context, tx *sql.Tx, jobID int64) (int64, error) {
@@ -1210,14 +1434,25 @@ func (s *Store) ensureApplicationTx(ctx context.Context, tx *sql.Tx, jobID int64
 
 // SaveInterview creates or updates an interview record.
 func (s *Store) SaveInterview(ctx context.Context, jobID, recordID int64, scheduledAt, kind, interviewer, outcome, notes string) (int64, error) {
-	if err := validLocalTime(scheduledAt); err != nil {
-		return 0, err
-	}
 	tx, err := s.conn().BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	id, err := s.saveInterviewTx(ctx, tx, jobID, recordID, scheduledAt, kind, interviewer, outcome, notes)
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+func (s *Store) saveInterviewTx(ctx context.Context, tx *sql.Tx, jobID, recordID int64, scheduledAt, kind, interviewer, outcome, notes string) (int64, error) {
+	if err := validLocalTime(scheduledAt); err != nil {
+		return 0, err
+	}
+	if err := cleanFields(textIn{"The kind", &kind, maxLine}, textIn{"The interviewer", &interviewer, maxLine}, textIn{"The outcome", &outcome, maxProse}, textIn{"The notes", &notes, maxProse}); err != nil {
+		return 0, err
+	}
 	aid, err := s.ensureApplicationTx(ctx, tx, jobID)
 	if err != nil {
 		return 0, err
@@ -1228,15 +1463,14 @@ func (s *Store) SaveInterview(ctx context.Context, jobID, recordID int64, schedu
 		if err := checkedUpdate(res, err); err != nil {
 			return 0, err
 		}
-		return recordID, tx.Commit()
+		return recordID, nil
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO interviews(application_id, scheduled_at, kind, interviewer, outcome, notes) VALUES(?,?,?,?,?,?)`,
 		aid, scheduledAt, kind, interviewer, outcome, notes)
 	if err != nil {
 		return 0, err
 	}
-	id, _ := res.LastInsertId()
-	return id, tx.Commit()
+	return res.LastInsertId()
 }
 
 // DeleteInterview removes an interview record.
@@ -1246,17 +1480,28 @@ func (s *Store) DeleteInterview(ctx context.Context, recordID int64) error {
 
 // SaveCommunication creates or updates a communication log entry.
 func (s *Store) SaveCommunication(ctx context.Context, jobID, recordID int64, occurredAt, channel, direction, contact, notes string) (int64, error) {
+	tx, err := s.conn().BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	id, err := s.saveCommunicationTx(ctx, tx, jobID, recordID, occurredAt, channel, direction, contact, notes)
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+func (s *Store) saveCommunicationTx(ctx context.Context, tx *sql.Tx, jobID, recordID int64, occurredAt, channel, direction, contact, notes string) (int64, error) {
 	if occurredAt == "" {
 		occurredAt = s.now().Format("2006-01-02T15:04")
 	}
 	if err := validLocalTime(occurredAt); err != nil {
 		return 0, err
 	}
-	tx, err := s.conn().BeginTx(ctx, nil)
-	if err != nil {
+	if err := cleanFields(textIn{"The channel", &channel, maxLine}, textIn{"The direction", &direction, maxLine}, textIn{"The contact", &contact, maxLine}, textIn{"The notes", &notes, maxProse}); err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
 	aid, err := s.ensureApplicationTx(ctx, tx, jobID)
 	if err != nil {
 		return 0, err
@@ -1267,15 +1512,14 @@ func (s *Store) SaveCommunication(ctx context.Context, jobID, recordID int64, oc
 		if err := checkedUpdate(res, err); err != nil {
 			return 0, err
 		}
-		return recordID, tx.Commit()
+		return recordID, nil
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO communications(application_id, occurred_at, channel, direction, contact, notes) VALUES(?,?,?,?,?,?)`,
 		aid, occurredAt, firstNonEmpty(channel, "Note"), direction, contact, notes)
 	if err != nil {
 		return 0, err
 	}
-	id, _ := res.LastInsertId()
-	return id, tx.Commit()
+	return res.LastInsertId()
 }
 
 // DeleteCommunication removes a communication entry.
@@ -1285,19 +1529,34 @@ func (s *Store) DeleteCommunication(ctx context.Context, recordID int64) error {
 
 // SaveDocument creates or updates a tailored résumé or cover letter draft.
 func (s *Store) SaveDocument(ctx context.Context, jobID, recordID int64, kind, title, content string) (int64, error) {
-	kind = strings.TrimSpace(kind)
-	if kind != "Resume" && kind != "Cover letter" {
-		kind = "Resume"
-	}
-	title = strings.TrimSpace(title)
-	if title == "" {
-		title = kind + " draft"
-	}
 	tx, err := s.conn().BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	id, err := s.saveDocumentTx(ctx, tx, jobID, recordID, kind, title, content)
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+func (s *Store) saveDocumentTx(ctx context.Context, tx *sql.Tx, jobID, recordID int64, kind, title, content string) (int64, error) {
+	// Assistants write "Cover Letter" too, and a letter filed as a résumé would be
+	// checked and sent as one.
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "cover letter", "cover_letter", "letter":
+		kind = "Cover letter"
+	default:
+		kind = "Resume"
+	}
+	if err := cleanFields(textIn{"The title", &title, maxLine}, textIn{"The text", &content, maxProse}); err != nil {
+		return 0, err
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = kind + " draft"
+	}
 	aid, err := s.ensureApplicationTx(ctx, tx, jobID)
 	if err != nil {
 		return 0, err
@@ -1308,7 +1567,7 @@ func (s *Store) SaveDocument(ctx context.Context, jobID, recordID int64, kind, t
 		if err := checkedUpdate(res, err); err != nil {
 			return 0, err
 		}
-		return recordID, tx.Commit()
+		return recordID, nil
 	}
 	// Upsert by title for Resume documents so saving the same tailored title updates cleanly.
 	var existingID int64
@@ -1316,7 +1575,7 @@ func (s *Store) SaveDocument(ctx context.Context, jobID, recordID int64, kind, t
 		if _, err := tx.ExecContext(ctx, `UPDATE application_documents SET content=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`, content, existingID); err != nil {
 			return 0, err
 		}
-		return existingID, tx.Commit()
+		return existingID, nil
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO application_documents(application_id, kind, title, content) VALUES(?,?,?,?)`,
 		aid, kind, title, content)
@@ -1324,7 +1583,7 @@ func (s *Store) SaveDocument(ctx context.Context, jobID, recordID int64, kind, t
 		return 0, err
 	}
 	id, _ := res.LastInsertId()
-	return id, tx.Commit()
+	return id, nil
 }
 
 // GetDocument fetches one application_documents row and the candidate's name for export.
@@ -1353,8 +1612,14 @@ func (s *Store) SaveApplicationLog(ctx context.Context, jobID int64, companySumm
 		return InputError("Invalid job ID.")
 	}
 	for _, v := range []*string{companySummary, jobSummary, fitNotes, notes, sources} {
-		if v != nil && len(*v) > 16000 {
+		if v != nil && utf8.RuneCountInString(*v) > 16000 {
 			return InputError("Each log field must be 16,000 characters or fewer.")
+		}
+	}
+	for _, v := range []**string{&companySummary, &jobSummary, &fitNotes, &notes, &sources} {
+		if *v != nil {
+			c := cleanText(**v)
+			*v = &c
 		}
 	}
 	_, err := s.conn().ExecContext(ctx, `INSERT INTO application_logs(job_id, company_summary, job_summary, fit_notes, notes, sources)
@@ -1368,11 +1633,14 @@ func (s *Store) SaveApplicationLog(ctx context.Context, jobID int64, companySumm
 			updated_at=CURRENT_TIMESTAMP`,
 		jobID, companySummary, jobSummary, fitNotes, notes, sources,
 		companySummary, jobSummary, fitNotes, notes, sources)
-	return err
+	return missingJob(err)
 }
 
 // SaveApplicationAnswer creates or updates a recorded form Q&A for a job.
 func (s *Store) SaveApplicationAnswer(ctx context.Context, jobID, recordID int64, question, answer string) error {
+	if err := cleanFields(textIn{"The question", &question, maxProse}, textIn{"The answer", &answer, maxProse}); err != nil {
+		return err
+	}
 	question, answer = strings.TrimSpace(question), strings.TrimSpace(answer)
 	if jobID < 1 || question == "" || answer == "" {
 		return InputError("Enter both the question and the answer.")
@@ -1384,12 +1652,15 @@ func (s *Store) SaveApplicationAnswer(ctx context.Context, jobID, recordID int64
 	defer tx.Rollback()
 	if recordID > 0 {
 		res, err := tx.ExecContext(ctx, `UPDATE application_answers SET question=?, answer=? WHERE id=? AND job_id=?`, question, answer, recordID, jobID)
+		if err != nil && strings.Contains(err.Error(), "UNIQUE") {
+			return InputError("That question already has that answer.")
+		}
 		if err := checkedUpdate(res, err); err != nil {
 			return err
 		}
 	} else {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO application_answers(job_id, question, answer) VALUES(?,?,?) ON CONFLICT(job_id, question, answer) DO NOTHING`, jobID, question, answer); err != nil {
-			return err
+			return missingJob(err)
 		}
 	}
 	_, _ = tx.ExecContext(ctx, `DELETE FROM application_answer_status WHERE job_id=?`, jobID)
@@ -1418,11 +1689,14 @@ func (s *Store) SetApplicationAnswersComplete(ctx context.Context, jobID int64, 
 	}
 	_, err := s.conn().ExecContext(ctx, `INSERT INTO application_answer_status(job_id, complete) VALUES(?,?)
 		ON CONFLICT(job_id) DO UPDATE SET complete=excluded.complete`, jobID, v)
-	return err
+	return missingJob(err)
 }
 
 // LinkScreeningQuestion links a reusable screening question to a job.
 func (s *Store) LinkScreeningQuestion(ctx context.Context, jobID int64, prompt, scope string) error {
+	if err := cleanFields(textIn{"The question", &prompt, maxProse}); err != nil {
+		return err
+	}
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" || (scope != "employer" && scope != "general") {
 		return InputError("Enter a question and choose employer or general scope.")
@@ -1433,7 +1707,9 @@ func (s *Store) LinkScreeningQuestion(ctx context.Context, jobID int64, prompt, 
 	}
 	defer tx.Rollback()
 	var company string
-	if err := tx.QueryRowContext(ctx, `SELECT trim(company) FROM jobs WHERE id=?`, jobID).Scan(&company); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT trim(company) FROM jobs WHERE id=?`, jobID).Scan(&company); errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	} else if err != nil {
 		return err
 	}
 	employer := ""
@@ -1452,18 +1728,22 @@ func (s *Store) LinkScreeningQuestion(ctx context.Context, jobID int64, prompt, 
 
 // SaveScreeningAnswer updates the reusable answer on a screening_questions row.
 func (s *Store) SaveScreeningAnswer(ctx context.Context, questionID int64, answer string) error {
+	answer = cleanText(answer)
 	return checkedUpdate(s.conn().ExecContext(ctx, `UPDATE screening_questions SET answer=? WHERE id=?`, strings.TrimSpace(answer), questionID))
 }
 
 // SaveFormProgress saves or clears an outstanding browser action & form URL.
 func (s *Store) SaveFormProgress(ctx context.Context, jobID int64, action, formURL string) error {
+	if err := cleanFields(textIn{"The next step", &action, maxProse}, textIn{"The form URL", &formURL, maxURL}); err != nil {
+		return err
+	}
 	formURL = strings.TrimSpace(formURL)
 	if formURL != "" && !ValidWebURL(formURL) {
 		return InputError("Enter an HTTP or HTTPS employer form URL.")
 	}
 	_, err := s.conn().ExecContext(ctx, `INSERT INTO form_progress(job_id, action, form_url) VALUES(?,?,?)
 		ON CONFLICT(job_id) DO UPDATE SET action=excluded.action, form_url=excluded.form_url`, jobID, strings.TrimSpace(action), formURL)
-	return err
+	return missingJob(err)
 }
 
 // --- Posting Liveness Checker (Greenhouse, Lever, Ashby + manual browser check) ---
@@ -1527,19 +1807,24 @@ func formIdentity(raw string) string {
 	return u.String()
 }
 
+// duplicateForms names, for every job, the others that lead to the same posting
+// or form. A dismissed lead still has its twins, but is nobody's twin.
 func (s *Store) duplicateForms(ctx context.Context) (map[int64][]int64, error) {
-	rows, err := s.conn().QueryContext(ctx, `SELECT j.id, j.url, COALESCE(f.form_url,'') FROM jobs j LEFT JOIN form_progress f ON f.job_id=j.id ORDER BY j.id`)
+	rows, err := s.conn().QueryContext(ctx, `SELECT j.id, j.url, COALESCE(f.form_url,''), `+notPursued+`
+		FROM jobs j LEFT JOIN form_progress f ON f.job_id=j.id LEFT JOIN applications a ON a.job_id=j.id ORDER BY j.id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	groups := map[string][]int64{}
+	groups, dropped := map[string][]int64{}, map[int64]bool{}
 	for rows.Next() {
 		var id int64
 		var posting, form string
-		if err := rows.Scan(&id, &posting, &form); err != nil {
+		var gone bool
+		if err := rows.Scan(&id, &posting, &form, &gone); err != nil {
 			return nil, err
 		}
+		dropped[id] = gone
 		first, second := formIdentity(posting), formIdentity(form)
 		if first != "" {
 			groups[first] = append(groups[first], id)
@@ -1549,23 +1834,38 @@ func (s *Store) duplicateForms(ctx context.Context) (map[int64][]int64, error) {
 		}
 	}
 	res := map[int64][]int64{}
+	// Hundreds of leads can share one careers page. Each needs a few of the
+	// others, not a list of all of them.
 	for _, ids := range groups {
 		if len(ids) < 2 {
 			continue
 		}
+		twins := make([]int64, 0, maxTwins+1)
 		for _, id := range ids {
-			for _, other := range ids {
+			if !dropped[id] {
+				twins = append(twins, id)
+			}
+			if len(twins) > maxTwins {
+				break
+			}
+		}
+		for _, id := range ids {
+			for _, other := range twins {
 				if other != id && !slices.Contains(res[id], other) {
 					res[id] = append(res[id], other)
 				}
 			}
 		}
 	}
-	for _, ids := range res {
+	for id, ids := range res {
 		slices.Sort(ids)
+		res[id] = ids[:min(len(ids), maxTwins)]
 	}
 	return res, rows.Err()
 }
+
+// maxTwins is how many jobs with the same form a job names.
+const maxTwins = 20
 
 // CheckPosting checks a public Greenhouse/Lever/Ashby board API (when result=="Check")
 // or records a manual browser check ("Open"/"Closed"/"Unverified"), updating jobs.posting_status.
@@ -1583,15 +1883,29 @@ func (s *Store) CheckPosting(ctx context.Context, jobID int64, result, note stri
 		if (result != "Open" && result != "Closed" && result != "Unverified") || strings.TrimSpace(note) == "" {
 			return PostingCheck{}, InputError("Choose Open, Closed, or Unverified and provide evidence.")
 		}
+		if err := cleanFields(textIn{"The evidence", &note, maxProse}); err != nil {
+			return PostingCheck{}, err
+		}
 		note = "Browser check · " + strings.TrimSpace(note)
 	}
-	res, err := s.conn().ExecContext(ctx, `INSERT INTO posting_checks(job_id, posting_url, result, evidence) VALUES(?,?,?,?)`, jobID, rawURL, result, note)
+	// The check and the status it leads to belong together.
+	tx, err := s.conn().BeginTx(ctx, nil)
 	if err != nil {
 		return PostingCheck{}, err
 	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `INSERT INTO posting_checks(job_id, posting_url, result, evidence) VALUES(?,?,?,?)`, jobID, rawURL, result, note)
+	if err != nil {
+		return PostingCheck{}, missingJob(err)
+	}
 	pcID, _ := res.LastInsertId()
 	today := s.todayISO()
-	_, _ = s.conn().ExecContext(ctx, `UPDATE jobs SET posting_status=?, last_checked=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`, result+" — "+note, today, jobID)
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET posting_status=?, last_checked=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`, result+" — "+note, today, jobID); err != nil {
+		return PostingCheck{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return PostingCheck{}, err
+	}
 	return PostingCheck{
 		ID:         pcID,
 		JobID:      jobID,
@@ -1688,6 +2002,9 @@ func (s *Store) TrackApplication(ctx context.Context, in TrackAppIn) (map[string
 	if !validDate(applied) || !validDate(follow) {
 		return nil, InputError("Dates must use YYYY-MM-DD.")
 	}
+	if err := cleanFields(textIn{"The channel", &in.Via, maxLine}, textIn{"The résumé title", &in.ResumeTitle, maxLine}, textIn{"The notes", &in.Notes, maxProse}); err != nil {
+		return nil, err
+	}
 	tx, err := s.conn().BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -1695,8 +2012,10 @@ func (s *Store) TrackApplication(ctx context.Context, in TrackAppIn) (map[string
 	defer tx.Rollback()
 
 	var company, title string
-	if err := tx.QueryRowContext(ctx, `SELECT company, title FROM jobs WHERE id=?`, in.JobID).Scan(&company, &title); err != nil {
-		return nil, fmt.Errorf("job %d not found", in.JobID)
+	if err := tx.QueryRowContext(ctx, `SELECT company, title FROM jobs WHERE id=?`, in.JobID).Scan(&company, &title); errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	} else if err != nil {
+		return nil, err
 	}
 	aid, err := s.ensureApplicationTx(ctx, tx, in.JobID)
 	if err != nil {
@@ -1791,11 +2110,40 @@ func (s *Store) TrackApplication(ctx context.Context, in TrackAppIn) (map[string
 	}, nil
 }
 
+// answerSnapshot freezes the recorded form answers with a submission, but only
+// once they are marked complete: a partial list would read as everything asked.
+func answerSnapshot(ctx context.Context, tx *sql.Tx, jobID int64) (string, error) {
+	var complete bool
+	err := tx.QueryRowContext(ctx, `SELECT complete FROM application_answer_status WHERE job_id=?`, jobID).Scan(&complete)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !complete) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var entries []string
+	err = eachRow(ctx, tx, `SELECT question, answer FROM application_answers WHERE job_id=? ORDER BY id`, func(rows *sql.Rows) error {
+		var question, answer string
+		if err := rows.Scan(&question, &answer); err != nil {
+			return err
+		}
+		entries = append(entries, "Question: "+question+"\nAnswer: "+answer)
+		return nil
+	}, jobID)
+	if err == nil && len(entries) == 0 {
+		return "No questions were asked.", nil
+	}
+	return strings.Join(entries, "\n\n"), err
+}
+
 func archiveSubmissionTx(ctx context.Context, tx *sql.Tx, jobID int64, s SentMaterials, applied, resumeTitle string) error {
 	key := firstNonEmpty(s.Key, "initial")
 	when := firstNonEmpty(s.SubmittedAt, applied)
-	if _, _, ok := parseWhen(when); !ok {
+	if _, _, ok := parseWhen(when); !ok || len(when) > 40 {
 		return InputError("Enter a valid submission date or timestamp.")
+	}
+	if err := cleanFields(textIn{"The submission key", &key, maxLine}, textIn{"The date", &when, maxLine}, textIn{"The confirmation", &s.Confirmation, maxProse}, textIn{"The answers", &s.Answers, maxProse}); err != nil {
+		return err
 	}
 	payload, _ := json.Marshal(struct {
 		M SentMaterials
@@ -1825,6 +2173,18 @@ func archiveSubmissionTx(ctx context.Context, tx *sql.Tx, jobID int64, s SentMat
 		}
 		return name, content, err
 	}
+	if s.Answers == "" {
+		if s.Answers, err = answerSnapshot(ctx, tx, jobID); err != nil {
+			return err
+		}
+	}
+	// A title that names exactly one saved résumé is as good as its ID.
+	if s.ResumeID == 0 && resumeTitle != "" {
+		if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN count(*)=1 THEN min(d.id) ELSE 0 END FROM application_documents d JOIN applications a ON a.id=d.application_id
+			WHERE a.job_id=? AND d.kind='Resume' AND d.title=?`, jobID, resumeTitle).Scan(&s.ResumeID); err != nil {
+			return err
+		}
+	}
 	rn, rt, err := doc(s.ResumeID, "Resume")
 	if err != nil {
 		return err
@@ -1843,7 +2203,7 @@ func archiveSubmissionTx(ctx context.Context, tx *sql.Tx, jobID int64, s SentMat
 		if file == nil {
 			continue
 		}
-		name := path.Base(strings.ReplaceAll(file.Name, "\\", "/"))
+		name := cutText(path.Base(strings.ReplaceAll(cleanText(file.Name), "\\", "/")), 400)
 		if name == "." || name == "/" || len(file.Content) == 0 || len(file.Content) > 5<<20 {
 			return InputError("Attachment must be named, non-empty, and at most 5 MiB.")
 		}
@@ -1882,11 +2242,21 @@ func (s *Store) ImportEmployerMail(ctx context.Context, in EmployerMailIn) (Mail
 	if target == "" || strings.TrimSpace(in.MessageID) == "" || strings.TrimSpace(in.Company) == "" || strings.TrimSpace(in.Role) == "" {
 		return out, InputError("Supply message_id, company, role, and kind (Receipt, Recruiter reply, Interview, or Rejection).")
 	}
+	if err := cleanFields(textIn{"The message ID", &in.MessageID, maxURL}, textIn{"The summary", &in.Summary, maxProse}, textIn{"The company", &in.Company, maxLine}, textIn{"The role", &in.Role, maxLine}); err != nil {
+		return out, err
+	}
+	in.Received = strings.TrimSpace(in.Received)
 	date, err := time.Parse(time.DateOnly, in.Received)
-	if err != nil {
+	if err != nil || !plausibleYear(date) {
 		return out, InputError("Received date must use YYYY-MM-DD.")
 	}
 	due := strings.TrimSpace(in.FollowUp)
+	if !validDate(due) {
+		return out, InputError("Follow-up date must use YYYY-MM-DD.")
+	}
+	if in.Window < 0 || in.Window > 365 {
+		return out, InputError("The reply window must be 0 to 365.")
+	}
 	if in.Window > 0 {
 		switch in.Unit {
 		case "days":
@@ -1993,7 +2363,7 @@ func prepRoundFor(kind string) string {
 		return "System design"
 	case strings.Contains(k, "cod") || strings.Contains(k, "technical") || strings.Contains(k, "algorithm"):
 		return "Coding"
-	case strings.Contains(k, "behavior") || strings.Contains(k, "manager"):
+	case strings.Contains(k, "behavior") || strings.Contains(k, "behaviour") || strings.Contains(k, "manager"):
 		return "Behavioral"
 	default:
 		return "Recruiter screen"
@@ -2011,12 +2381,170 @@ func prepTerms(s string) map[string]bool {
 	return out
 }
 
+// InterviewRounds lists the rounds there are questions for, in the usual order.
+func InterviewRounds() []string {
+	return []string{"Recruiter screen", "Coding", "System design", "Behavioral"}
+}
+
+// BuildInterviewPrep prepares one round for a job. An empty round follows the
+// next interview, or else the last one. submissionID 0 picks the newest
+// submission; what was sent then comes with the prep, so Earl can read what the
+// interviewer has read.
+func (s *Store) BuildInterviewPrep(ctx context.Context, jobID int64, round string, submissionID int64) (InterviewPrep, error) {
+	round = strings.TrimSpace(round)
+	if round != "" {
+		i := slices.IndexFunc(InterviewRounds(), func(r string) bool { return strings.EqualFold(r, round) })
+		if i < 0 {
+			return InterviewPrep{}, InputError("Choose a listed interview round: " + strings.Join(InterviewRounds(), ", ") + ".")
+		}
+		round = InterviewRounds()[i]
+	}
+	// Only what the prep is made from: the whole job page also audits a résumé.
+	j := Job{ID: jobID}
+	err := s.conn().QueryRowContext(ctx, `SELECT title, COALESCE(skills_required,''), COALESCE(responsibilities,'') FROM jobs WHERE id=?`, jobID).
+		Scan(&j.Title, &j.SkillsRequired, &j.Responsibilities)
+	if errors.Is(err, sql.ErrNoRows) {
+		return InterviewPrep{}, ErrNotFound
+	} else if err != nil {
+		return InterviewPrep{}, err
+	}
+	interviews, err := s.loadInterviews(ctx, jobID)
+	if err != nil {
+		return InterviewPrep{}, err
+	}
+	reqs, err := s.loadRequirements(ctx, jobID)
+	if err != nil {
+		return InterviewPrep{}, err
+	}
+	subs, err := s.loadSubmissions(ctx, jobID)
+	if err != nil {
+		return InterviewPrep{}, err
+	}
+	prep := s.buildInterviewPrep(ctx, j, interviews, reqs, round)
+	prep.AvailableRounds, prep.Submissions = InterviewRounds(), prepSubmissions(subs)
+	return prep.withSubmission(subs, submissionID)
+}
+
+// PrepWithSubmission is the detail's own interview prep with the newest
+// submission in it: what BuildInterviewPrep(ctx, id, "", 0) returns, without
+// reading the job again.
+func (d JobDetail) PrepWithSubmission() InterviewPrep {
+	prep, _ := d.Prep.withSubmission(d.Submissions, 0) // 0 always has an answer
+	return prep
+}
+
+// withSubmission adds what was sent. 0 picks the newest, if there is one.
+func (p InterviewPrep) withSubmission(subs []Submission, id int64) (InterviewPrep, error) {
+	for i := range subs {
+		if id == 0 || subs[i].ID == id {
+			p.Submission = &subs[i]
+			return p, nil
+		}
+	}
+	if id != 0 {
+		return InterviewPrep{}, ErrNotFound
+	}
+	return p, nil
+}
+
+func (s *Store) loadInterviews(ctx context.Context, jobID int64) ([]Interview, error) {
+	out := []Interview{}
+	err := eachRow(ctx, s.conn(), `SELECT i.id, i.application_id, COALESCE(i.scheduled_at,''), COALESCE(i.kind,''), COALESCE(i.interviewer,''), COALESCE(i.outcome,''), COALESCE(i.notes,''), COALESCE(i.updated_at,'')
+		FROM interviews i JOIN applications a ON a.id=i.application_id WHERE a.job_id=? ORDER BY i.scheduled_at DESC, i.id DESC`, func(rows *sql.Rows) error {
+		var x Interview
+		if err := rows.Scan(&x.ID, &x.ApplicationID, &x.ScheduledAt, &x.Kind, &x.Interviewer, &x.Outcome, &x.Notes, &x.UpdatedAt); err != nil {
+			return err
+		}
+		out = append(out, x)
+		return nil
+	}, jobID)
+	return out, err
+}
+
+func (s *Store) loadRequirements(ctx context.Context, jobID int64) ([]JobRequirement, error) {
+	out := []JobRequirement{}
+	err := eachRow(ctx, s.conn(), `SELECT kind, name, required, COALESCE(years,0), owner_has FROM job_requirements WHERE job_id=? ORDER BY required DESC, id`, func(rows *sql.Rows) error {
+		var r JobRequirement
+		if err := rows.Scan(&r.Kind, &r.Name, &r.Required, &r.Years, &r.OwnerHas); err != nil {
+			return err
+		}
+		out = append(out, r)
+		return nil
+	}, jobID)
+	return out, err
+}
+
+// JobName is a job's company and title, for a caller that needs no more of it.
+func (s *Store) JobName(ctx context.Context, id int64) (company, title string, err error) {
+	err = s.conn().QueryRowContext(ctx, `SELECT company, title FROM jobs WHERE id=?`, id).Scan(&company, &title)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return company, title, err
+}
+
+func prepSubmissions(subs []Submission) []PrepSubmission {
+	var out []PrepSubmission
+	for _, sub := range subs {
+		out = append(out, PrepSubmission{ID: sub.ID, SubmittedAt: sub.SubmittedAt, ResumeName: sub.ResumeName})
+	}
+	return out
+}
+
+// nextInterview is the first interview from today on, or else the latest one.
+func nextInterview(interviews []Interview, today string) *Interview {
+	var next, last *Interview
+	for i := range interviews {
+		iv := &interviews[i]
+		if iv.ScheduledAt >= today && (next == nil || iv.ScheduledAt < next.ScheduledAt) {
+			next = iv
+		}
+		if last == nil || iv.ScheduledAt > last.ScheduledAt {
+			last = iv
+		}
+	}
+	if next != nil {
+		return next
+	}
+	return last
+}
+
+// loadSubmissions returns a job's frozen submissions, newest first, and what is
+// known about the files sent with each.
+func (s *Store) loadSubmissions(ctx context.Context, jobID int64) ([]Submission, error) {
+	out := []Submission{}
+	at := map[int64]int{}
+	if err := eachRow(ctx, s.conn(), `SELECT id, job_id, submission_key, submitted_at, recorded_at, confirmation, resume_name, resume_text, letter_name, letter_text, answers
+		FROM submission_history WHERE job_id=? ORDER BY submitted_at DESC, id DESC`, func(rows *sql.Rows) error {
+		var sub Submission
+		if err := rows.Scan(&sub.ID, &sub.JobID, &sub.SubmissionKey, &sub.SubmittedAt, &sub.RecordedAt, &sub.Confirmation, &sub.ResumeName, &sub.ResumeText, &sub.LetterName, &sub.LetterText, &sub.Answers); err != nil {
+			return err
+		}
+		at[sub.ID] = len(out)
+		out = append(out, sub)
+		return nil
+	}, jobID); err != nil {
+		return nil, err
+	}
+	err := eachRow(ctx, s.conn(), `SELECT f.submission_id, f.kind, f.filename, length(f.content) FROM submitted_files f
+		JOIN submission_history h ON h.id=f.submission_id WHERE h.job_id=? ORDER BY f.kind DESC`, func(rows *sql.Rows) error {
+		var fi SubmittedFileInfo
+		if err := rows.Scan(&fi.SubmissionID, &fi.Kind, &fi.Filename, &fi.SizeBytes); err != nil {
+			return err
+		}
+		if i, ok := at[fi.SubmissionID]; ok {
+			out[i].Files = append(out[i].Files, fi)
+		}
+		return nil
+	}, jobID)
+	return out, err
+}
+
 func (s *Store) buildInterviewPrep(ctx context.Context, j Job, interviews []Interview, reqs []JobRequirement, round string) InterviewPrep {
 	scheduled := ""
 	kind := ""
-	if len(interviews) > 0 {
-		kind = interviews[0].Kind
-		scheduled = interviews[0].ScheduledAt
+	if iv := nextInterview(interviews, s.todayISO()); iv != nil {
+		kind, scheduled = iv.Kind, iv.ScheduledAt
 	}
 	if round == "" {
 		round = prepRoundFor(kind)
@@ -2083,54 +2611,4 @@ func (s *Store) buildInterviewPrep(ctx context.Context, j Job, interviews []Inte
 		}
 	}
 	return InterviewPrep{Round: round, Scheduled: scheduled, Questions: qs, Examples: best}
-}
-
-// ListReadiness returns unsubmitted jobs with any browser/screening blockers.
-func (s *Store) ListReadiness(ctx context.Context) ([]map[string]any, error) {
-	dups, _ := s.duplicateForms(ctx)
-	queue, _, err := s.TriageQueue(ctx, "", "", 0)
-	if err != nil {
-		return nil, err
-	}
-	today := s.todayISO()
-	out := make([]map[string]any, 0, len(queue))
-	for _, j := range queue {
-		var formURL, action string
-		_ = s.conn().QueryRowContext(ctx, `SELECT form_url, action FROM form_progress WHERE job_id=?`, j.ID).Scan(&formURL, &action)
-		var unanswered int
-		_ = s.conn().QueryRowContext(ctx, `SELECT COUNT(*) FROM job_questions l JOIN screening_questions q ON q.id=l.question_id WHERE l.job_id=? AND q.answer=''`, j.ID).Scan(&unanswered)
-		state := "Ready"
-		var reasons []string
-		if strings.Contains(strings.ToLower(j.PostingStatus), "closed") {
-			reasons = append(reasons, "Posting closed")
-		}
-		if j.Deadline != "" && validDate(j.Deadline) && j.Deadline < today {
-			reasons = append(reasons, "Deadline passed")
-		}
-		if j.NeedsCheck {
-			reasons = append(reasons, "Verify posting in browser")
-		}
-		if len(dups[j.ID]) > 0 {
-			reasons = append(reasons, fmt.Sprintf("Shared posting with job %v", dups[j.ID]))
-		}
-		if action != "" {
-			reasons = append(reasons, action)
-		}
-		if len(reasons) > 0 {
-			state = "Needs browser action"
-		}
-		if unanswered > 0 {
-			state = "Needs answer"
-			reasons = append(reasons, fmt.Sprintf("%d unanswered screening question(s)", unanswered))
-		}
-		out = append(out, map[string]any{
-			"id":      j.ID,
-			"company": j.Company,
-			"title":   j.Title,
-			"form":    firstNonEmpty(formURL, j.URL),
-			"state":   state,
-			"reason":  strings.Join(reasons, " · "),
-		})
-	}
-	return out, nil
 }

@@ -32,7 +32,11 @@ import (
 const (
 	scanVersion      = 4
 	maxSubtitleBytes = 5 << 20
-	stalePartMaxAge  = 24 * time.Hour
+	// An upload that receives nothing for a minute is dropped, so a part this old
+	// was left by a server that stopped.
+	stalePartMaxAge = 10 * time.Minute
+	// How much room an upload of unknown size asks for at a time.
+	reserveStep = 16 << 20
 )
 
 var (
@@ -622,12 +626,15 @@ func freeUploadName(dir, name string) (string, error) {
 			return cand, nil
 		}
 	}
-	return "", newRoomError(http.StatusConflict, "name_taken", "A file with that name already exists.")
+	return "", newRoomError(http.StatusConflict, "file_exists", "A file with that name already exists.")
 }
 
 func dirSize(dir string) int64 {
 	var total int64
 	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && d.IsDir() && d.Name() == ".incoming" {
+			return filepath.SkipDir
+		}
 		if err != nil || d.IsDir() {
 			return nil
 		}
@@ -705,7 +712,7 @@ func (s *Store) ScanLibrary(ctx context.Context) (ScanResult, error) {
 	if err := os.MkdirAll(s.mediaDir, 0o755); err != nil {
 		return ScanResult{}, err
 	}
-	cleanStaleIncoming(s.mediaDir)
+	s.cleanStaleIncoming()
 
 	var found []discoveredMedia
 	discoverMediaFiles(s.mediaDir, s.mediaDir, 0, &found)
@@ -835,7 +842,7 @@ func (s *Store) ScanLibrary(ctx context.Context) (ScanResult, error) {
 		if faststart {
 			fastInt = 1
 		}
-		_, err = s.db.ExecContext(ctx, `
+		_, err = s.exec(ctx, `
 			INSERT INTO media (id, rel_path, kind, title, duration, width, height, container, vcodec, acodec, size, bitrate, compat, note, faststart, sig, captions, poster, added_at, last_watched_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
@@ -861,8 +868,8 @@ func (s *Store) ScanLibrary(ctx context.Context) (ScanResult, error) {
 		if seen[id] {
 			continue
 		}
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM room_progress WHERE media_id = ?`, id)
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM media WHERE id = ?`, id)
+		_, _ = s.exec(ctx, `DELETE FROM room_progress WHERE media_id = ?`, id)
+		_, _ = s.exec(ctx, `DELETE FROM media WHERE id = ?`, id)
 		res.Removed++
 	}
 
@@ -877,8 +884,9 @@ func (s *Store) ScanLibrary(ctx context.Context) (ScanResult, error) {
 	return res, nil
 }
 
-func cleanStaleIncoming(root string) {
-	incoming := filepath.Join(root, ".incoming")
+// cleanStaleIncoming removes what unfinished uploads left behind.
+func (s *Store) cleanStaleIncoming() {
+	incoming := filepath.Join(s.mediaDir, ".incoming")
 	entries, err := os.ReadDir(incoming)
 	if err != nil {
 		return
@@ -889,6 +897,12 @@ func cleanStaleIncoming(root string) {
 			continue
 		}
 		p := filepath.Join(incoming, e.Name())
+		s.quotaMu.Lock()
+		active := s.activeParts[p]
+		s.quotaMu.Unlock()
+		if active {
+			continue
+		}
 		if fi, err := os.Stat(p); err == nil && fi.ModTime().Before(cutoff) {
 			_ = os.Remove(p)
 		}
@@ -1114,9 +1128,24 @@ func parseOpenEndedRange(hdr string, size int64) (int64, bool) {
 	return start, true
 }
 
-// MediaUsedBytes returns total bytes currently used in the media directory.
+// MediaUsedBytes returns how much the library takes up. Uploads on their way
+// aren't in it: they have their space reserved.
 func (s *Store) MediaUsedBytes() int64 {
 	return dirSize(s.mediaDir)
+}
+
+// reserveSpace sets n bytes aside for an upload, or says how many are free.
+// Asking and taking is one step, so uploads side by side can't both be given
+// the last of it.
+func (s *Store) reserveSpace(n, quota int64) (free int64, ok bool) {
+	s.quotaMu.Lock()
+	defer s.quotaMu.Unlock()
+	free = quota - s.MediaUsedBytes() - s.inFlightBytes
+	if n > free {
+		return max(free, 0), false
+	}
+	s.inFlightBytes += n
+	return free, true
 }
 
 // SaveUpload streams body straight to disk with quota & size-cap enforcement.
@@ -1124,6 +1153,25 @@ type UploadResult struct {
 	Name    string      `json:"name"`
 	MediaID string      `json:"mediaId,omitempty"`
 	Errors  []ScanError `json:"errors,omitempty"`
+}
+
+// videoNamedLike finds the video a subtitle file is named after, as film.en.srt
+// is after film.mp4, or "". The longest name wins, so that film.2.srt goes to
+// film.2.mp4 and not to film.mp4.
+func (s *Store) videoNamedLike(ctx context.Context, fileName string) string {
+	stem := strings.ToLower(strings.TrimSuffix(fileName, filepath.Ext(fileName)))
+	found, longest := "", -1
+	for _, m := range s.ListMediaRecords(ctx) {
+		if m.Kind != "file" {
+			continue
+		}
+		base := filepath.Base(m.RelPath)
+		video := strings.ToLower(strings.TrimSuffix(base, filepath.Ext(base)))
+		if (stem == video || strings.HasPrefix(stem, video+".")) && len(video) > longest {
+			found, longest = m.ID, len(video)
+		}
+	}
+	return found
 }
 
 func (s *Store) SaveUpload(ctx context.Context, rawName, targetMediaID, explicitLang string, body io.Reader, declaredSize int64) (UploadResult, error) {
@@ -1135,18 +1183,7 @@ func (s *Store) SaveUpload(ctx context.Context, rawName, targetMediaID, explicit
 
 	// Link subtitles to targetMediaID or matching video filename.
 	if targetMediaID == "" && subtitleExts[ext] {
-		stemLow := strings.ToLower(name[:len(name)-len(ext)])
-		for _, m := range s.ListMediaRecords(ctx) {
-			if m.Kind != "file" {
-				continue
-			}
-			vBase := filepath.Base(m.RelPath)
-			vStem := strings.ToLower(vBase[:len(vBase)-len(filepath.Ext(vBase))])
-			if stemLow == vStem || strings.HasPrefix(stemLow, vStem+".") {
-				targetMediaID = m.ID
-				break
-			}
-		}
+		targetMediaID = s.videoNamedLike(ctx, name)
 	}
 
 	var subtitleTarget string
@@ -1197,46 +1234,35 @@ func (s *Store) SaveUpload(ctx context.Context, rawName, targetMediaID, explicit
 	}
 
 	quota := s.QuotaBytes()
-	s.quotaMu.Lock()
-	used := s.MediaUsedBytes() + s.inFlightBytes
-	if declaredSize > 0 && used+declaredSize > quota {
-		free := max(int64(0), quota-used)
-		s.quotaMu.Unlock()
+	reserved := max(declaredSize, 0)
+	if free, ok := s.reserveSpace(reserved, quota); !ok {
 		return UploadResult{}, newRoomError(http.StatusInsufficientStorage, "no_space", fmt.Sprintf("Not enough library space (%s free).", FormatSize(free)))
 	}
-	var reserved int64
-	if declaredSize > 0 {
-		reserved = declaredSize
-		s.inFlightBytes += reserved
-	}
-	s.quotaMu.Unlock()
-
-	defer func() {
-		s.quotaMu.Lock()
-		s.inFlightBytes -= reserved
-		if s.inFlightBytes < 0 {
-			s.inFlightBytes = 0
-		}
-		s.quotaMu.Unlock()
-	}()
-
 	incoming := filepath.Join(s.mediaDir, ".incoming")
-	if err := os.MkdirAll(incoming, 0o755); err != nil {
-		return UploadResult{}, err
-	}
 	var rnd [8]byte
 	_, _ = rand.Read(rnd[:])
 	partPath := filepath.Join(incoming, hex.EncodeToString(rnd[:])+".part")
+	s.quotaMu.Lock()
+	s.activeParts[partPath] = true
+	s.quotaMu.Unlock()
+	// However this ends, also in a panic: the part goes (unless it has become the
+	// video) and its space is free again.
 	defer func() {
-		if partPath != "" {
-			_ = os.Remove(partPath)
-		}
+		_ = os.Remove(partPath)
+		s.quotaMu.Lock()
+		delete(s.activeParts, partPath)
+		s.inFlightBytes -= reserved
+		s.quotaMu.Unlock()
 	}()
 
+	if err := os.MkdirAll(incoming, 0o755); err != nil {
+		return UploadResult{}, err
+	}
 	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		return UploadResult{}, err
 	}
+	defer f.Close() // runs before the removal above, which Windows needs
 
 	buf := make([]byte, 256<<10)
 	var received int64
@@ -1245,23 +1271,21 @@ func (s *Store) SaveUpload(ctx context.Context, rawName, targetMediaID, explicit
 		if n > 0 {
 			received += int64(n)
 			if received > limit {
-				f.Close()
 				return UploadResult{}, newRoomError(http.StatusRequestEntityTooLarge, "too_large", fmt.Sprintf("File exceeds the %s upload limit.", FormatSize(limit)))
 			}
-			if received > reserved {
-				extra := received - reserved
-				s.quotaMu.Lock()
-				if s.MediaUsedBytes()+s.inFlightBytes+extra > quota {
-					s.quotaMu.Unlock()
-					f.Close()
+			if extra := received - reserved; extra > 0 {
+				step := max(extra, reserveStep)
+				_, ok := s.reserveSpace(step, quota)
+				if !ok {
+					step = extra
+					_, ok = s.reserveSpace(step, quota)
+				}
+				if !ok {
 					return UploadResult{}, newRoomError(http.StatusInsufficientStorage, "no_space", "Media library storage quota exceeded.")
 				}
-				s.inFlightBytes += extra
-				reserved += extra
-				s.quotaMu.Unlock()
+				reserved += step
 			}
 			if _, werr := f.Write(buf[:n]); werr != nil {
-				f.Close()
 				return UploadResult{}, werr
 			}
 		}
@@ -1269,7 +1293,6 @@ func (s *Store) SaveUpload(ctx context.Context, rawName, targetMediaID, explicit
 			break
 		}
 		if readErr != nil {
-			f.Close()
 			return UploadResult{}, newRoomError(http.StatusRequestTimeout, "upload_dropped", "Upload connection closed early.")
 		}
 	}
@@ -1294,27 +1317,17 @@ func (s *Store) SaveUpload(ctx context.Context, rawName, targetMediaID, explicit
 			return UploadResult{}, err
 		}
 		finalRel = subtitleTarget
-		for _, other := range subtitleOthers {
-			_ = os.Remove(filepath.Join(s.mediaDir, other))
-		}
-	} else {
-		free, err := freeUploadName(s.mediaDir, name)
-		if err != nil {
-			return UploadResult{}, err
-		}
-		finalRel = free
 	}
-
-	destPath := filepath.Join(s.mediaDir, finalRel)
-	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+	if finalRel, err = s.settleUpload(partPath, finalRel, name, &reserved); err != nil {
 		return UploadResult{}, err
 	}
-	if err := os.Rename(partPath, destPath); err != nil {
-		return UploadResult{}, err
+	for _, other := range subtitleOthers {
+		_ = os.Remove(filepath.Join(s.mediaDir, other))
 	}
-	partPath = ""
 
-	scanRes, err := s.ScanLibrary(ctx)
+	// The file is in the library now, whether or not the sender is still there to
+	// hear about it.
+	scanRes, err := s.ScanLibrary(context.WithoutCancel(ctx))
 	if err != nil {
 		return UploadResult{}, err
 	}
@@ -1329,6 +1342,31 @@ func (s *Store) SaveUpload(ctx context.Context, rawName, targetMediaID, explicit
 	}, nil
 }
 
+// settleUpload moves a finished part to its place, rel, or for a new file to the
+// first name like name that is free, and gives back its reservation: from here
+// on the file itself counts. All of it is one step, or two uploads of one name
+// would both find it free and one would replace the other.
+func (s *Store) settleUpload(part, rel, name string, reserved *int64) (string, error) {
+	s.quotaMu.Lock()
+	defer s.quotaMu.Unlock()
+	if rel == "" {
+		var err error
+		if rel, err = freeUploadName(s.mediaDir, name); err != nil {
+			return "", err
+		}
+	}
+	dest := filepath.Join(s.mediaDir, rel)
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return "", err
+	}
+	if err := os.Rename(part, dest); err != nil {
+		return "", err
+	}
+	s.inFlightBytes -= *reserved
+	*reserved = 0
+	return rel, nil
+}
+
 // DeleteMedia deletes a local video (plus its sidecar subtitles & poster) or a YouTube entry.
 func (s *Store) DeleteMedia(ctx context.Context, mediaID string) error {
 	m, ok := s.GetMediaRecord(ctx, mediaID)
@@ -1336,12 +1374,12 @@ func (s *Store) DeleteMedia(ctx context.Context, mediaID string) error {
 		return newRoomError(http.StatusNotFound, "media_not_found", "Video not found.")
 	}
 	if m.Kind == "youtube" {
-		_, err := s.db.ExecContext(ctx, `DELETE FROM youtube_videos WHERE id = ?`, mediaID)
+		_, err := s.exec(ctx, `DELETE FROM youtube_videos WHERE id = ?`, mediaID)
 		if err != nil {
 			return err
 		}
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM room_progress WHERE media_id = ?`, mediaID)
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM media_meta WHERE media_id = ?`, mediaID)
+		_, _ = s.exec(ctx, `DELETE FROM room_progress WHERE media_id = ?`, mediaID)
+		_, _ = s.exec(ctx, `DELETE FROM media_meta WHERE media_id = ?`, mediaID)
 		s.reassignMissingMedia(ctx)
 		return nil
 	}
@@ -1350,22 +1388,32 @@ func (s *Store) DeleteMedia(ctx context.Context, mediaID string) error {
 	if err != nil {
 		return err
 	}
-	safeRemove := func(rel string) {
+	safeRemove := func(rel string) error {
 		if rel == "" {
-			return
+			return nil
 		}
-		cand := filepath.Join(rootReal, filepath.FromSlash(rel))
-		if realP, err := filepath.EvalSymlinks(cand); err == nil {
-			if r, err := filepath.Rel(rootReal, realP); err == nil && r != "." && !strings.HasPrefix(r, "..") && !filepath.IsAbs(r) {
-				_ = os.RemoveAll(realP)
-			}
+		realP, err := filepath.EvalSymlinks(filepath.Join(rootReal, filepath.FromSlash(rel)))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
 		}
+		if err != nil {
+			return err
+		}
+		if r, err := filepath.Rel(rootReal, realP); err != nil || r == "." || strings.HasPrefix(r, "..") || filepath.IsAbs(r) {
+			return fmt.Errorf("%s is outside the library", rel)
+		}
+		return os.RemoveAll(realP)
 	}
 
+	main := m.RelPath
 	if m.Kind == "hls" {
-		safeRemove(filepath.Dir(m.RelPath))
-	} else {
-		safeRemove(m.RelPath)
+		main = filepath.Dir(m.RelPath)
+	}
+	// While the file is still there the next scan would only bring the video back.
+	if err := safeRemove(main); err != nil {
+		return newRoomError(http.StatusConflict, "media_busy", "That video is in use and couldn't be deleted. Try again in a moment.")
+	}
+	if m.Kind != "hls" {
 		for _, c := range m.Captions {
 			safeRemove(c.File)
 		}
@@ -1373,9 +1421,11 @@ func (s *Store) DeleteMedia(ctx context.Context, mediaID string) error {
 			safeRemove(m.Poster)
 		}
 	}
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM media_meta WHERE media_id = ?`, mediaID)
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM room_progress WHERE media_id = ?`, mediaID)
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM media WHERE id = ?`, mediaID)
+	// The file is gone, so the rest happens even if whoever asked has left.
+	ctx = context.WithoutCancel(ctx)
+	_, _ = s.exec(ctx, `DELETE FROM media_meta WHERE media_id = ?`, mediaID)
+	_, _ = s.exec(ctx, `DELETE FROM room_progress WHERE media_id = ?`, mediaID)
+	_, _ = s.exec(ctx, `DELETE FROM media WHERE id = ?`, mediaID)
 	_, err = s.ScanLibrary(ctx)
 	return err
 }
@@ -1430,7 +1480,7 @@ func (s *Store) EnrichMedia(ctx context.Context, mediaID string) (MediaMeta, err
 	if err != nil {
 		return MediaMeta{}, err
 	}
-	_, err = s.db.ExecContext(ctx, `
+	_, err = s.exec(ctx, `
 		INSERT INTO media_meta (media_id, data, fetched_at, model) VALUES (?, ?, ?, ?)
 		ON CONFLICT(media_id) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at, model = excluded.model
 	`, mediaID, string(raw), meta.FetchedAt, meta.Model)
@@ -1447,7 +1497,7 @@ func (s *Store) ForgetMediaMeta(ctx context.Context, mediaID string) error {
 	if _, ok := s.GetMediaRecord(ctx, mediaID); !ok {
 		return newRoomError(http.StatusNotFound, "media_not_found", "Video not found.")
 	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM media_meta WHERE media_id = ?`, mediaID); err != nil {
+	if _, err := s.exec(ctx, `DELETE FROM media_meta WHERE media_id = ?`, mediaID); err != nil {
 		return err
 	}
 	s.notifyMediaChanged(ctx, mediaID)

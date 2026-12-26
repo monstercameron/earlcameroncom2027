@@ -25,15 +25,21 @@ func (r *watchRuntime) takeLibrary(p watch.LibraryPayload) {
 		r.s.library.Set(p)
 		r.s.libItems.SetAll(p.Items)
 		r.s.libReady.Set(true)
+		r.s.libErr.Set("")
 	})
 }
 
 func (r *watchRuntime) LoadLibrary() {
 	fetchJSON(r.roomURL("/library"), "GET", nil, func(status int, body string, err error) {
 		var p watch.LibraryPayload
-		if !r.disposed && err == nil && status == 200 && json.Unmarshal([]byte(body), &p) == nil {
-			r.takeLibrary(p)
+		if r.disposed {
+			return
 		}
+		if err != nil || status != 200 || json.Unmarshal([]byte(body), &p) != nil {
+			r.s.libErr.Set(errCode(body, err))
+			return
+		}
+		r.takeLibrary(p)
 	})
 }
 
@@ -217,8 +223,10 @@ func (r *watchRuntime) PickSubtitle(mediaID string) {
 	inp := js.Global().Get("document").Call("createElement", "input")
 	inp.Set("type", "file")
 	inp.Set("accept", ".vtt,.srt")
-	var stop func()
-	stop = watchListen(inp, "change", func(js.Value) {
+	var picked, canceled func()
+	stop := func() { picked(); canceled() }
+	canceled = watchListen(inp, "cancel", func(js.Value) { stop() })
+	picked = watchListen(inp, "change", func(js.Value) {
 		defer stop()
 		files := inp.Get("files")
 		if files.Length() == 0 {
@@ -268,12 +276,14 @@ func (r *watchRuntime) putFile(file js.Value, name, mediaID string, onProgress f
 		}
 	}
 	// Abort stalled uploads after 60s of zero progress so the queue never hangs.
-	stallTimer = newWatchTimer(func() {
+	// Say why first: abort() reports back at once, as if someone had canceled.
+	drop := func() {
 		if !doneCalled {
-			xhr.Call("abort")
 			end("upload_dropped")
+			xhr.Call("abort")
 		}
-	})
+	}
+	stallTimer = newWatchTimer(drop)
 	stallTimer.after(60_000)
 	last := -1
 	stops = append(stops,
@@ -300,12 +310,7 @@ func (r *watchRuntime) putFile(file js.Value, name, mediaID string, onProgress f
 		watchListen(xhr, "error", func(js.Value) { end("upload_dropped") }),
 		watchListen(xhr, "timeout", func(js.Value) { end("upload_dropped") }),
 		watchListen(xhr, "abort", func(js.Value) { end("canceled") }),
-		watchListen(js.Global(), "offline", func(js.Value) {
-			if !doneCalled {
-				xhr.Call("abort")
-				end("upload_dropped")
-			}
-		}),
+		watchListen(js.Global(), "offline", func(js.Value) { drop() }),
 	)
 	xhr.Call("send", file)
 	return xhr
@@ -344,11 +349,17 @@ func watchSaveData() bool {
 	return !isNil(conn) && conn.Get("saveData").Truthy()
 }
 
-func watchSavedName() string { return watchStored(watchNameStorageKey) }
+// watchSavedName is the name last used here to get into a room, by the owner or
+// by a guest. The place both once shared is emptied: whose name it holds is
+// anyone's guess.
+func watchSavedName(owner bool) string {
+	watchLocal(func(ls js.Value) { ls.Call("removeItem", watchOldNameStorageKey) })
+	return watchStored(watchNameKey(owner))
+}
 
-func watchSaveName(name string) {
-	if s := strings.TrimSpace(name); s != "" {
-		watchStore(watchNameStorageKey, s)
+func watchSaveName(owner bool, name string) {
+	if s := watchTidyName(name); s != "" {
+		watchStore(watchNameKey(owner), s)
 	}
 }
 
@@ -394,6 +405,12 @@ func watchFocus(selector string) {
 	})
 }
 
+// watchFocused reports whether a match has the focus.
+func watchFocused(selector string) bool {
+	el := js.Global().Get("document").Get("activeElement")
+	return !isNil(el) && el.Call("matches", selector).Bool()
+}
+
 // watchInside reports whether an event happened inside a match.
 func watchInside(e h.Event, selector string) bool {
 	raw, ok := e.Raw()
@@ -410,20 +427,29 @@ func watchCoarse() bool { return watchMatches("(pointer: coarse)") }
 func watchOrigin() string { return js.Global().Get("location").Get("origin").String() }
 
 // watchCopyText puts text on the clipboard. Without the clipboard's API, as on
-// a plain-http address, it falls back to the older command.
+// a plain-http address, or where a browser refuses it, it falls back to the
+// older command.
 func watchCopyText(text string, cb func(bool)) {
+	doc := js.Global().Get("document")
+	older := func(js.Value) {
+		had := doc.Get("activeElement")
+		area := doc.Call("createElement", "textarea")
+		area.Set("value", text)
+		area.Set("readOnly", true) // or a phone would bring its keyboard up
+		doc.Get("body").Call("appendChild", area)
+		area.Call("select")
+		ok := doc.Call("execCommand", "copy").Truthy()
+		area.Call("remove")
+		if !isNil(had) && had.Get("focus").Type() == js.TypeFunction {
+			had.Call("focus", map[string]any{"preventScroll": true})
+		}
+		cb(ok)
+	}
 	if clip := js.Global().Get("navigator").Get("clipboard"); !isNil(clip) {
-		watchThen(clip.Call("writeText", text), func(js.Value) { cb(true) }, func(js.Value) { cb(false) })
+		watchThen(clip.Call("writeText", text), func(js.Value) { cb(true) }, older)
 		return
 	}
-	doc := js.Global().Get("document")
-	area := doc.Call("createElement", "textarea")
-	area.Set("value", text)
-	doc.Get("body").Call("appendChild", area)
-	area.Call("select")
-	ok := doc.Call("execCommand", "copy").Bool()
-	area.Call("remove")
-	cb(ok)
+	older(js.Undefined())
 }
 
 // watchCanShare reports whether the device has a share sheet.
@@ -431,8 +457,30 @@ func watchCanShare() bool {
 	return watchCoarse() && js.Global().Get("navigator").Get("share").Type() == js.TypeFunction
 }
 
-func watchShare(title, link string) {
-	watchThen(js.Global().Get("navigator").Call("share", map[string]any{"title": title, "url": link}), nil, nil)
+// watchShareLink opens the phone's share sheet, or copies the link where there
+// is none or it doesn't open. done gets one of the watchLink results.
+func watchShareLink(title, link string, done func(string)) {
+	copyIt := func() {
+		watchCopyText(link, func(ok bool) {
+			if ok {
+				done(watchLinkCopied)
+				return
+			}
+			done(watchLinkFailed)
+		})
+	}
+	if !watchCanShare() {
+		copyIt()
+		return
+	}
+	watchThen(js.Global().Get("navigator").Call("share", map[string]any{"title": title, "url": link}), func(js.Value) { done(watchLinkShared) }, func(err js.Value) {
+		// Closed without choosing, or pressed twice: nothing went wrong.
+		if name := js.Global().Get("String").Invoke(err).String(); strings.HasPrefix(name, "AbortError") || strings.HasPrefix(name, "InvalidStateError") {
+			done(watchLinkCanceled)
+			return
+		}
+		copyIt()
+	})
 }
 
 func fetchJSON(endpoint, method string, body any, cb func(status int, text string, err error)) {
@@ -497,10 +545,28 @@ func errCode(body string, err error) string {
 	return "failed"
 }
 
+// joinRefusal is why someone isn't in a room, or "". Being asked for the PIN
+// comes as an ordinary answer, so that the browser logs no error for it.
+func joinRefusal(status int, body string, err error) string {
+	var ask struct {
+		PinRequired bool `json:"pinRequired"`
+	}
+	if err == nil && status < 400 && (json.Unmarshal([]byte(body), &ask) != nil || !ask.PinRequired) {
+		return ""
+	}
+	return errCode(body, err)
+}
+
 // ---------- Lobby ----------
 
-func watchFetchStatus(cb func(watch.LobbyStatus, error)) {
-	fetchJSON("/watch/api/status", "GET", nil, func(status int, body string, err error) {
+// watchFetchStatus asks how things are at the door, and whether the room with
+// this code, if there is one, wants a PIN.
+func watchFetchStatus(code string, cb func(watch.LobbyStatus, error)) {
+	endpoint := "/watch/api/status"
+	if code != "" {
+		endpoint += "?code=" + url.QueryEscape(code)
+	}
+	fetchJSON(endpoint, "GET", nil, func(status int, body string, err error) {
 		var out watch.LobbyStatus
 		if err == nil && status != 200 {
 			err = fmt.Errorf("status %d", status)
@@ -619,7 +685,7 @@ func watchOpenWaitingSSE(onOpen func()) (stop func()) {
 			return
 		}
 		failures = 0
-		watchFetchStatus(func(st watch.LobbyStatus, err error) {
+		watchFetchStatus("", func(st watch.LobbyStatus, err error) {
 			if stopped {
 				return
 			}
@@ -643,8 +709,12 @@ func watchRoomRequest(in map[string]any, cb func(roomID, errCode string)) {
 		var out struct {
 			RoomID string `json:"roomId"`
 		}
-		if err != nil || status >= 400 || json.Unmarshal([]byte(body), &out) != nil {
-			cb("", errCode(body, err))
+		if code := joinRefusal(status, body, err); code != "" {
+			cb("", code)
+			return
+		}
+		if json.Unmarshal([]byte(body), &out) != nil {
+			cb("", "failed")
 			return
 		}
 		cb(out.RoomID, "")
@@ -652,12 +722,10 @@ func watchRoomRequest(in map[string]any, cb func(roomID, errCode string)) {
 }
 
 func watchLobbyCreate(name, code, pin string, approval bool, mode watch.ControlMode, cb func(roomID, errCode string)) {
-	watchSaveName(name)
 	watchRoomRequest(map[string]any{"name": name, "code": code, "pin": pin, "requireApproval": approval, "controlMode": string(mode)}, cb)
 }
 
 func watchLobbyJoin(code, name, pin string, cb func(roomID, errCode string)) {
-	watchSaveName(name)
 	watchRoomRequest(map[string]any{"roomId": code, "name": name, "pin": pin}, cb)
 }
 

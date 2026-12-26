@@ -1,10 +1,8 @@
 package ui
 
 import (
-	"cmp"
 	"context"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,8 +21,16 @@ type jobsListBundle struct {
 	Workbench JobWorkbenchOut `json:"workbench"`
 }
 
+// jobsListSize is how many jobs a page of the list has.
+const jobsListSize = 25
+
 func loadJobsList(ctx context.Context, rc *router.Context) (jobsListBundle, error) {
-	q, err := JobsQuery.Call(ctx, jobsFilterFromRC(rc, 0))
+	in := jobsFilterFromRC(rc, jobsListSize)
+	in.Direction = jobsListDir(in.Direction != "asc")
+	if rc != nil {
+		in.Page, _ = strconv.Atoi(rc.PeekQuery("page"))
+	}
+	q, err := JobsQuery.Call(ctx, in)
 	if err != nil {
 		return jobsListBundle{}, err
 	}
@@ -35,51 +41,47 @@ func loadJobsList(ctx context.Context, rc *router.Context) (jobsListBundle, erro
 	return jobsListBundle{Query: q, Workbench: wb}, nil
 }
 
-// jobsPriorityRank puts High before Low, and jobs without a priority last.
-func jobsPriorityRank(p string) int {
-	if i := slices.Index([]string{"High", "Medium", "Low"}, p); i >= 0 {
-		return i
+// jobsListDir is the direction the table's header shows, in the server's words.
+// Always said: without one, the server picks what suits the column.
+func jobsListDir(descending bool) string {
+	if descending {
+		return "desc"
 	}
-	return 3
+	return "asc"
 }
 
-// jobsBlankLast compares two values of which either can be missing. A job
-// without a date or a salary belongs at the end, whichever way it is sorted.
-func jobsBlankLast[T cmp.Ordered](a, b T, descending bool) int {
-	var none T
-	switch {
-	case a == b:
-		return 0
-	case a == none || b == none:
-		last := 1
-		if b == none {
-			last = -1
+// jobsListRows is a row for every job that matches, in the server's order. The
+// table counts, pages and selects by them. Only those in cards are filled; the
+// others have their ID alone until their page is opened.
+func jobsListRows(ids []int64, cards map[int64]JobCardOut) []JobCardOut {
+	out := make([]JobCardOut, len(ids))
+	for i, id := range ids {
+		if card, ok := cards[id]; ok {
+			out[i] = card
+		} else {
+			out[i].ID = id
 		}
-		if descending {
-			last = -last
-		}
-		return last
 	}
-	return cmp.Compare(a, b)
+	return out
 }
+
+// jobsListWaits says whether a row is still only an ID. Every job has a stage.
+func jobsListWaits(r JobCardOut) bool { return r.Stage == "" }
 
 // jobsListColumns are the columns of the table. Their IDs are the sort keys in
-// the address.
-func jobsListColumns(sort *rx.Signal[widgets.TableSortState], open func(int64)) []widgets.Column[JobCardOut] {
-	down := func() bool { return sort.Peek().Descending }
+// the address, which the server knows too: it does the sorting, since most rows
+// are not here.
+func jobsListColumns(open func(int64)) []widgets.Column[JobCardOut] {
 	dash := func(v string) h.Node {
 		if v == "" {
 			return h.Span(jobsNote.Sheet(), h.Data("jobs-blank", "true"), h.T("–"))
 		}
 		return h.Span(h.T(v))
 	}
-	return []widgets.Column[JobCardOut]{
+	cols := []widgets.Column[JobCardOut]{
 		{
 			ID: "company", Title: kit.Lit("Job"), RowHeader: true, Sortable: true, MinWidth: widgets.ColumnWidthStandard,
 			Value: func(r JobCardOut) string { return r.Company + " " + r.Title },
-			Less: func(a, b JobCardOut) int {
-				return strings.Compare(strings.ToLower(a.Company+a.Title), strings.ToLower(b.Company+b.Title))
-			},
 			Cell: func(ctx context.Context, r JobCardOut) h.Node {
 				return h.Div(
 					h.A(jobsTableTitle.Sheet(), h.Href("/jobs/"+strconv.FormatInt(r.ID, 10)), h.OnClick(func(e h.Event) {
@@ -96,30 +98,16 @@ func jobsListColumns(sort *rx.Signal[widgets.TableSortState], open func(int64)) 
 		{
 			ID: "score", Title: kit.Lit("Fit"), Sortable: true, NoWrap: true,
 			Value: func(r JobCardOut) string { return strconv.Itoa(r.Score) },
-			Less:  func(a, b JobCardOut) int { return a.Score - b.Score },
 			Cell:  func(ctx context.Context, r JobCardOut) h.Node { return jobsFitMark(r) },
 		},
 		{
 			ID: "status", Title: kit.Lit("Stage"), Sortable: true, NoWrap: true,
 			Value: func(r JobCardOut) string { return r.Status },
-			Less: func(a, b JobCardOut) int {
-				return slices.Index(allJobStatuses, a.Status) - slices.Index(allJobStatuses, b.Status)
-			},
-			Cell: func(ctx context.Context, r JobCardOut) h.Node { return jobsStatusBadge(ctx, r.Status) },
+			Cell:  func(ctx context.Context, r JobCardOut) h.Node { return jobsStatusBadge(ctx, r.Status) },
 		},
 		{
 			ID: "followup", Title: kit.Lit("Follow-up"), Sortable: true, NoWrap: true,
 			Value: func(r JobCardOut) string { return r.FollowUpDate },
-			Less: func(a, b JobCardOut) int {
-				// Closed jobs keep their date but nobody has to follow them up.
-				due := func(j JobCardOut) string {
-					if j.FollowUpState == "" {
-						return ""
-					}
-					return j.FollowUpDate
-				}
-				return jobsBlankLast(due(a), due(b), down())
-			},
 			Cell: func(ctx context.Context, r JobCardOut) h.Node {
 				if tone, text := jobsFollowUp(r); text != "" {
 					return jobsSignalNode(tone, strings.TrimPrefix(text, "Follow up "))
@@ -130,13 +118,11 @@ func jobsListColumns(sort *rx.Signal[widgets.TableSortState], open func(int64)) 
 		{
 			ID: "applied", Title: kit.Lit("Applied"), Sortable: true, NoWrap: true,
 			Value: func(r JobCardOut) string { return r.AppliedDate },
-			Less:  func(a, b JobCardOut) int { return jobsBlankLast(a.AppliedDate, b.AppliedDate, down()) },
 			Cell:  func(ctx context.Context, r JobCardOut) h.Node { return dash(jobsDay(r.AppliedDate)) },
 		},
 		{
 			ID: "salary", Title: kit.Lit("Pay"), Sortable: true, NoWrap: true,
 			Value: func(r JobCardOut) string { return r.SalaryDisplay },
-			Less:  func(a, b JobCardOut) int { return jobsBlankLast(a.PayAnnual, b.PayAnnual, down()) },
 			Cell:  func(ctx context.Context, r JobCardOut) h.Node { return dash(r.SalaryDisplay) },
 		},
 		{
@@ -147,26 +133,72 @@ func jobsListColumns(sort *rx.Signal[widgets.TableSortState], open func(int64)) 
 		{
 			ID: "priority", Title: kit.Lit("Priority"), Sortable: true, NoWrap: true,
 			Value: func(r JobCardOut) string { return r.Priority },
-			Less:  func(a, b JobCardOut) int { return jobsPriorityRank(a.Priority) - jobsPriorityRank(b.Priority) },
 			Cell:  func(ctx context.Context, r JobCardOut) h.Node { return dash(r.Priority) },
 		},
 	}
+	for i := range cols {
+		cell, first := cols[i].Cell, i == 0
+		cols[i].Less = func(a, b JobCardOut) int { return 0 } // the table sorts stably, so this keeps the server's order
+		cols[i].Cell = func(ctx context.Context, r JobCardOut) h.Node {
+			switch {
+			case !jobsListWaits(r):
+				return cell(ctx, r)
+			case first:
+				return h.Span(jobsNote.Sheet(), h.T("Loading…"))
+			}
+			return dash("")
+		}
+	}
+	return cols
+}
+
+// jobsBulkUndo is what takes back a change to several jobs at once. Moves and
+// follow-ups are not here: they fill in dates, which go back job by job.
+func jobsBulkUndo(act string, before []JobCardOut) ([]JobBulkIn, bool) {
+	var out []JobBulkIn
+	put := func(id int64, action, value string) {
+		for i := range out {
+			if out[i].Value == value {
+				out[i].IDs = append(out[i].IDs, id)
+				return
+			}
+		}
+		out = append(out, JobBulkIn{IDs: []int64{id}, Action: action, Value: value})
+	}
+	for _, j := range before {
+		switch act {
+		case "dismiss", "restore":
+			// What already was so before stays so.
+			if j.Dismissed != (act == "dismiss") {
+				put(j.ID, map[string]string{"dismiss": "restore", "restore": "dismiss"}[act], "")
+			}
+		case "priority":
+			put(j.ID, act, j.Priority)
+		default:
+			return nil, false
+		}
+	}
+	return out, true
 }
 
 func JobsListPage(ctx context.Context, rc *router.Context, data rx.Read[jobsListBundle]) h.Node {
 	first := data.Peek()
-	rows := rx.NewEqual(first.Query.Jobs, func(a, b []JobCardOut) bool { return false })
+	cards := map[int64]JobCardOut{} // what has been loaded since the list last changed
+	keep := func(q JobsQueryOut) []JobCardOut {
+		for _, j := range q.Jobs {
+			cards[j.ID] = j
+		}
+		return jobsListRows(q.IDs, cards)
+	}
+	rows, loading := rx.NewEqual(keep(first.Query), func(a, b []JobCardOut) bool { return false }), rx.New(false)
 	wb := rx.NewEqual(first.Workbench, func(a, b JobWorkbenchOut) bool { return false })
 	view := rx.New("table")
-	page := rx.New(1)
+	page := rx.New(max(1, first.Query.Page))
 	f := newJobsFilters(rc)
 	sort := rx.New(widgets.TableSortState{Column: f.sort.Peek(), Descending: f.dir.Peek() != "asc"})
 	if rc != nil {
 		if v := rc.PeekQuery("view"); v == "searches" || v == "research" {
 			view.Set(v)
-		}
-		if n, _ := strconv.Atoi(rc.PeekQuery("page")); n > 1 {
-			page.Set(n)
 		}
 	}
 	selected, bar := kit.NewList(), rx.New(false)
@@ -185,32 +217,46 @@ func JobsListPage(ctx context.Context, rc *router.Context, data rx.Read[jobsList
 		return own
 	}
 	asked := 0
-	refresh := func() {
+	// load gets one page. The table goes there once it is here, so that a new
+	// filter doesn't pass through a page of rows that are still empty.
+	var load func(at int)
+	load = func(at int) {
 		asked++
 		mine := asked
 		in := f.in()
-		in.Sort, in.Direction = "", "" // the table sorts
+		in.Direction, in.Page, in.PageSize = jobsListDir(f.dir.Peek() != "asc"), at, jobsListSize
+		loading.Set(true)
 		app.Go(ctx, func(ctx context.Context) {
 			res, err := JobsQuery.Call(ctx, in)
 			if mine != asked {
 				return
 			}
+			loading.Set(false)
 			if err != nil {
-				jobsFailed(toaster, "The list could not be refreshed", err)
+				toaster.Show(widgets.Toast{ID: "jobs-list-load", Title: kit.Lit("The list could not be loaded"), Text: kit.Lit(messageOf(err)), Tone: widgets.ToneDanger,
+					ActionLabel: kit.Lit("Try again"), OnAction: func() { load(at) }})
 				return
 			}
-			rows.Set(res.Jobs)
+			rx.Batch(ctx, func() {
+				rows.Set(keep(res))
+				if page.Peek() != res.Page {
+					page.Set(res.Page)
+					f.sync()
+				}
+			})
 		})
+	}
+	// refresh is for when jobs have changed: what other pages had is old.
+	refresh := func() {
+		clear(cards)
+		load(page.Peek())
 	}
 	f.changed = func() {
 		// What is selected must be what is seen, or a bulk action would reach
 		// jobs that a filter has hidden.
 		selected.Set(nil)
-		if page.Peek() != 1 {
-			page.Set(1)
-			f.sync()
-		}
-		refresh()
+		clear(cards)
+		load(1)
 	}
 	open := func(id int64) {
 		drawerJobID.Set(id)
@@ -220,17 +266,16 @@ func JobsListPage(ctx context.Context, rc *router.Context, data rx.Read[jobsList
 	bulk := func(action string, keys []string) {
 		act, val, _ := strings.Cut(action, ":")
 		var ids []int64
-		var before []JobCardOut
-		for _, r := range rows.Peek() {
-			if slices.Contains(keys, strconv.FormatInt(r.ID, 10)) {
-				ids, before = append(ids, r.ID), append(before, r)
+		for _, k := range keys {
+			if id, err := strconv.ParseInt(k, 10, 64); err == nil {
+				ids = append(ids, id)
 			}
 		}
 		if len(ids) == 0 {
 			return
 		}
 		app.Go(ctx, func(ctx context.Context) {
-			n, err := JobsBulk.Call(ctx, JobBulkIn{IDs: ids, Action: act, Value: val})
+			res, err := JobsBulk.Call(ctx, JobBulkIn{IDs: ids, Action: act, Value: val})
 			if err != nil {
 				jobsFailed(toaster, "Not every job was changed", err)
 				refresh()
@@ -240,19 +285,20 @@ func JobsListPage(ctx context.Context, rc *router.Context, data rx.Read[jobsList
 			refresh()
 			done := map[string]string{"dismiss": "dismissed", "restore": "restored"}[act]
 			toaster.Show(widgets.Toast{
-				ID: "jobs-bulk", Title: kit.Lit(jobsCount(n, "job", "jobs") + " " + firstNonEmptyUI(done, "changed")), Tone: widgets.ToneSuccess, Duration: 10 * time.Second,
+				ID: "jobs-bulk", Title: kit.Lit(jobsCount(res.Changed, "job", "jobs") + " " + firstNonEmptyUI(done, "changed")), Tone: widgets.ToneSuccess, Duration: 10 * time.Second,
 				ActionLabel: kit.Lit("Undo"),
 				OnAction: func() {
 					app.Go(ctx, func(ctx context.Context) {
 						var err error
-						switch act {
-						case "dismiss":
-							_, err = JobsBulk.Call(ctx, JobBulkIn{IDs: ids, Action: "restore"})
-						case "restore":
-							_, err = JobsBulk.Call(ctx, JobBulkIn{IDs: ids, Action: "dismiss"})
-						default:
-							for _, r := range before {
-								if _, e := JobsUpdate.Call(ctx, JobUpdateIn{JobID: r.ID, Status: &r.Status, Priority: &r.Priority, AppliedDate: &r.AppliedDate, FollowUpDate: &r.FollowUpDate}); e != nil {
+						if calls, ok := jobsBulkUndo(act, res.Before); ok {
+							for _, c := range calls {
+								if _, e := JobsBulk.Call(ctx, c); e != nil {
+									err = e
+								}
+							}
+						} else {
+							for _, r := range res.Before {
+								if _, e := JobsUpdate.Call(ctx, JobUpdateIn{JobID: r.ID, Status: &r.Status, AppliedDate: &r.AppliedDate, FollowUpDate: &r.FollowUpDate}); e != nil {
 									err = e
 								}
 							}
@@ -331,22 +377,38 @@ func JobsListPage(ctx context.Context, rc *router.Context, data rx.Read[jobsList
 				},
 				OnAction: bulk,
 			}),
-			h.Div(h.Data("jobs-list", "true"), widgets.Table(ctx, widgets.TableOpts[JobCardOut]{
-				Common:  kit.Common{AriaLabel: kit.Lit("Jobs")},
-				Columns: jobsListColumns(sort, open), Rows: rows, Key: func(r JobCardOut) string { return strconv.FormatInt(r.ID, 10) },
-				Selection: widgets.SelectMultiple, Selected: selected, PageSize: 25, Page: page, Sort: sort,
-				Dense: true, Ruled: true, Stack: true, Empty: kit.Lit("No job matches these filters."),
-				OnSort: func(col string, desc bool) {
-					f.sort.Set(col)
-					f.dir.Set("asc")
-					if desc {
-						f.dir.Set("")
-					}
-					f.sync()
-				},
-				OnPage:     func(int) { f.sync() },
-				OnRowClick: func(r JobCardOut) { open(r.ID) },
-			})),
+			// A table without rows puts role="status" on the only cell it has, which
+			// leaves its row without one for a screen reader.
+			h.IfElse(func(t *rx.Track) bool { return len(rows.Get(t)) > 0 }, func(ctx context.Context) h.Node {
+				return h.Div(h.Data("jobs-list", "true"), h.BindAttr("aria-busy", func(t *rx.Track) string { return jobsBoolAttr(loading.Get(t)) }), widgets.Table(ctx, widgets.TableOpts[JobCardOut]{
+					Common:  kit.Common{AriaLabel: kit.Lit("Jobs")},
+					Columns: jobsListColumns(open), Rows: rows, Key: func(r JobCardOut) string { return strconv.FormatInt(r.ID, 10) },
+					Selection: widgets.SelectMultiple, Selected: selected, PageSize: jobsListSize, Page: page, Sort: sort,
+					Dense: true, Ruled: true, Stack: true,
+					OnSort: func(col string, desc bool) {
+						f.sort.Set(firstNonEmptyUI(col, "score")) // a third press takes the sorting off
+						f.dir.Set("asc")
+						if desc || col == "" {
+							f.dir.Set("")
+						}
+						f.sync()
+						refresh()
+					},
+					OnPage: func(at int) {
+						f.sync()
+						load(at)
+					},
+					OnRowClick: func(r JobCardOut) { open(r.ID) },
+				}))
+			}, func(ctx context.Context) h.Node {
+				return h.IfElse(func(t *rx.Track) bool { return f.active(t) > 0 }, func(ctx context.Context) h.Node {
+					return widgets.EmptyState(ctx, widgets.EmptyOpts{Leading: cue("search"), Title: kit.Lit("No job matches these filters"), Bordered: true, Compact: true, HeadingLevel: 2,
+						Actions: []widgets.Action{{ID: "clear", Label: kit.Lit("Show every job"), Variant: kit.Secondary, OnClick: f.clear}}})
+				}, func(ctx context.Context) h.Node {
+					return widgets.EmptyState(ctx, widgets.EmptyOpts{Leading: cue("folder"), Title: kit.Lit("No jobs yet"), Text: kit.Lit("Save a posting as a lead, or watch an employer's job board for new ones."), Bordered: true, Compact: true, HeadingLevel: 2,
+						Actions: []widgets.Action{{ID: "new", Label: kit.Lit("Add a lead"), Leading: cue("plus"), Variant: kit.Secondary, OnClick: func() { newLead.Set(true) }}}})
+				})
+			}),
 		)
 	}
 
@@ -383,6 +445,40 @@ type jobsWorkbench struct {
 	data    *rx.Signal[JobWorkbenchOut]
 	toaster *widgets.Toaster
 	tracked func() // after a listing became a job
+	open    map[int64]*rx.Signal[bool]
+}
+
+// editing says whether the form of a search is open. It outlives the row, which
+// is drawn again when another search was checked.
+func (w *jobsWorkbench) editing(id int64) *rx.Signal[bool] {
+	if w.open == nil {
+		w.open = map[int64]*rx.Signal[bool]{}
+	}
+	if w.open[id] == nil {
+		w.open[id] = rx.New(false)
+	}
+	return w.open[id]
+}
+
+// jobsSearchFilters says in words what a search looks for.
+func jobsSearchFilters(s EmployerSearchOut) string {
+	what := []string{"any title"}
+	if words := strings.Join(strings.FieldsFunc(s.Keywords, func(r rune) bool { return r == ',' }), " or "); strings.TrimSpace(words) != "" {
+		what[0] = strings.Join(strings.Fields(words), " ")
+	}
+	if s.Levels != "" {
+		what = append(what, jobsLevels(s.Levels))
+	}
+	if s.Remote {
+		what = append(what, "remote only")
+	}
+	if s.Location != "" {
+		what = append(what, "in "+s.Location)
+	}
+	if s.Days > 0 {
+		what = append(what, "posted within "+jobsDays(s.Days))
+	}
+	return strings.Join(what, ", ")
 }
 
 // call runs one change, says when it failed, and reads the workbench again.
@@ -409,46 +505,95 @@ func (w *jobsWorkbench) call(failed string, busy *rx.Signal[bool], fn func(conte
 	})
 }
 
-func (w *jobsWorkbench) searches(ctx context.Context) h.Node {
-	name, company, board, words, place, days := rx.New(""), rx.New(""), rx.New(""), rx.New(""), rx.New(""), rx.New("14")
-	remote, busy := rx.New(true), rx.New(false)
-	add := func() {
-		n, _ := strconv.Atoi(days.Peek())
-		w.call("The search was not added", busy, func(ctx context.Context) (string, error) {
+// jobsLevels names the levels of a search, stored as digits: "23" is levels 2
+// and 3.
+func jobsLevels(v string) string {
+	d := strings.Split(v, "")
+	switch len(d) {
+	case 0:
+		return ""
+	case 1:
+		return "level " + d[0]
+	}
+	return "levels " + strings.Join(d[:len(d)-1], ", ") + " and " + d[len(d)-1]
+}
+
+// jobsLevelOptions are the levels a board's titles can be told apart by; see
+// listingLevel in the jobs package. Only a number in the title counts, as in
+// Engineer II or L3: "Senior" and "Staff" are words for the title field. All
+// that can be stored is here, so a search made over MCP shows its own levels.
+var jobsLevelOptions = []kit.Option{
+	{Value: "", Label: kit.Lit("Any level")},
+	{Value: "1", Label: kit.Lit("Level 1 only (I, L1)")}, {Value: "2", Label: kit.Lit("Level 2 only (II, L2)")}, {Value: "3", Label: kit.Lit("Level 3 only (III, L3)")},
+	{Value: "12", Label: kit.Lit("Levels 1 and 2 (I or II)")}, {Value: "23", Label: kit.Lit("Levels 2 and 3 (II or III)")},
+	{Value: "13", Label: kit.Lit("Levels 1 and 3 (I or III)")}, {Value: "123", Label: kit.Lit("Levels 1 to 3 (I, II or III)")},
+}
+
+// searchForm adds a search, or changes the one it is given. done runs once it is
+// saved.
+func (w *jobsWorkbench) searchForm(ctx context.Context, old EmployerSearchOut, done func()) h.Node {
+	name, company, board, words, place := rx.New(old.Name), rx.New(old.Company), rx.New(old.BoardURL), rx.New(old.Keywords), rx.New(old.Location)
+	levels, days, remote, busy := rx.New(old.Levels), rx.New(strconv.Itoa(old.Days)), rx.New(old.Remote), rx.New(false)
+	save := func() {
+		n, err := strconv.Atoi(firstNonEmptyUI(days.Peek(), "0"))
+		if err != nil || n < 0 || n > 365 {
+			w.toaster.Show(widgets.Toast{Title: kit.Lit("The search was not saved"), Text: kit.Lit("Enter an age from 0 to 365 days."), Tone: widgets.ToneDanger})
+			return
+		}
+		w.call("The search was not saved", busy, func(ctx context.Context) (string, error) {
 			id, err := JobsSearchSave.Call(ctx, EmployerSearchIn{
-				Name: firstNonEmptyUI(name.Peek(), company.Peek()), Company: company.Peek(), BoardURL: board.Peek(),
-				Keywords: words.Peek(), Location: place.Peek(), Remote: remote.Peek(), Days: n,
+				ID: old.ID, Name: firstNonEmptyUI(name.Peek(), company.Peek()), Company: company.Peek(), BoardURL: board.Peek(),
+				Keywords: words.Peek(), Location: place.Peek(), Levels: levels.Peek(), Remote: remote.Peek(), Days: n,
 			})
 			if err != nil {
 				return "", err
 			}
-			for _, s := range []*rx.Signal[string]{name, company, board, words} {
-				s.Set("")
+			if old.ID == 0 {
+				for _, s := range []*rx.Signal[string]{name, company, board, words} {
+					s.Set("")
+				}
+			}
+			if done != nil {
+				done()
 			}
 			if _, err := JobsSearchCheck.Call(ctx, id); err != nil {
-				return "Search added. Its first check failed", nil
+				return "Search saved. Its first check failed", nil
 			}
-			return "Search added and checked", nil
+			return "Search saved and checked", nil
 		})
 	}
+	button := kit.ButtonOpts{Label: kit.Lit("Add search"), Leading: cue("plus"), Type: kit.TypeSubmit, Busy: busy.Get, BusyLabel: kit.Lit("Checking the board…"), Common: kit.Common{Size: kit.SizeSm}}
+	label := "Add a search"
+	if old.ID > 0 {
+		label = "Change " + old.Name
+		button.Label, button.Leading = kit.Lit("Save changes"), cue("check")
+	}
+	return h.Form(jobsPart.Sheet(), h.FormSubmit(busy.Get, save), h.Aria("label", label),
+		h.Div(jobsFieldGrid.Sheet(),
+			kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Company"), Required: true, Value: company}),
+			kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Board address"), Required: true, Kind: kit.KindURL, InputMode: "url", Placeholder: kit.Lit("https://boards.greenhouse.io/company"), Value: board}),
+			kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Words in the title"), Placeholder: kit.Lit("Go, backend, platform"), Value: words}),
+			kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Location"), Placeholder: kit.Lit("United States"), Value: place}),
+			kit.Select(ctx, kit.SelectOpts{Common: kit.Common{Description: kit.Lit("Goes by the number in the title: Engineer II, L2 and P2 are level 2. With a level chosen, titles without a number are left out, Senior and Staff too.")}, Label: kit.Lit("Seniority"), Value: levels, Options: jobsLevelOptions}),
+			kit.TextField(ctx, kit.TextFieldOpts{Common: kit.Common{Description: kit.Lit("Up to 365. 0 shows postings of any age.")}, Label: kit.Lit("Posted within how many days"), Kind: kit.KindNumber, InputMode: "numeric", Value: days}),
+			kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Name for this search"), Placeholder: kit.Lit("The company, if left empty"), Value: name}),
+		),
+		h.Div(jobsBetweenRow.Sheet(),
+			kit.Checkbox(ctx, kit.CheckboxOpts{Label: kit.Lit("Remote jobs only"), Checked: remote}),
+			h.Div(jobsInlineRow.Sheet(),
+				h.WhenItem(old.ID > 0, kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Cancel"), Variant: kit.Ghost, Common: kit.Common{Size: kit.SizeSm}, OnClick: done})),
+				kit.Button(ctx, button),
+			),
+		),
+	)
+}
+
+func (w *jobsWorkbench) searches(ctx context.Context) h.Node {
 	return h.Div(jobsDetailMain.Sheet(),
 		h.Div(jobsPanel.Sheet(),
 			h.H2(jobsPanelTitle.Sheet(), h.T("Watch an employer's job board")),
 			h.P(jobsNote.Sheet(), h.T("Works with Greenhouse and Ashby boards. New postings that match appear below, ready to save as a lead.")),
-			h.Form(jobsPart.Sheet(), h.FormSubmit(busy.Get, add),
-				h.Div(jobsFieldGrid.Sheet(),
-					kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Company"), Required: true, Value: company}),
-					kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Board address"), Required: true, Kind: kit.KindURL, Placeholder: kit.Lit("https://boards.greenhouse.io/company"), Value: board}),
-					kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Words in the title"), Placeholder: kit.Lit("Go, backend, platform"), Value: words}),
-					kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Location"), Placeholder: kit.Lit("United States"), Value: place}),
-					kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Posted in the last days"), Kind: kit.KindNumber, InputMode: "numeric", Value: days}),
-					kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit("Name for this search"), Placeholder: kit.Lit("The company, if left empty"), Value: name}),
-				),
-				h.Div(jobsBetweenRow.Sheet(),
-					kit.Checkbox(ctx, kit.CheckboxOpts{Label: kit.Lit("Remote jobs only"), Checked: remote}),
-					kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Add search"), Leading: cue("plus"), Type: kit.TypeSubmit, Busy: busy.Get, BusyLabel: kit.Lit("Checking the board…"), Common: kit.Common{Size: kit.SizeSm}}),
-				),
-			),
+			w.searchForm(ctx, EmployerSearchOut{Remote: true, Days: 14}, nil),
 		),
 		h.Key(func(t *rx.Track) string { return fmt.Sprint(w.data.Get(t).Searches) }, func(ctx context.Context, _ string) h.Node {
 			all := w.data.Peek().Searches
@@ -466,18 +611,23 @@ func (w *jobsWorkbench) searches(ctx context.Context) h.Node {
 
 func (w *jobsWorkbench) search(ctx context.Context, s EmployerSearchOut) h.Node {
 	busy := rx.New(false)
+	editing := w.editing(s.ID)
+	about := jobsCount(len(s.Matches), "match", "matches") + ", last checked " + firstNonEmptyUI(jobsDay(s.LastChecked), "never")
 	head := h.Div(jobsBetweenRow.Sheet(),
-		h.Div(
+		h.Div(jobsRecordT.Sheet(),
 			h.H2(jobsPanelTitle.Sheet(), h.T(s.Name)),
-			h.P(jobsNote.Sheet(), h.T(strings.Join([]string{jobsCount(len(s.Matches), "match", "matches"), "last checked " + firstNonEmptyUI(jobsDay(s.LastChecked), "never")}, ", "))),
+			h.P(jobsNote.Sheet(), h.T(about)),
+			h.P(jobsNote.Sheet(), h.T("Looks for "+jobsSearchFilters(s))),
+			h.WhenItem(s.BoardURL != "", h.P(jobsNote.Sheet(), jobsWebLink(ctx, strings.TrimPrefix(s.BoardURL, "https://"), s.BoardURL, kit.LinkOpts{Quiet: true, Inherit: true}))),
 		),
 		h.Div(jobsInlineRow.Sheet(),
-			kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Check now"), Leading: cue("refresh"), Variant: kit.Secondary, Busy: busy.Get, Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Check " + s.Name + " now")}, OnClick: func() {
+			kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Check now"), Leading: cue("refresh"), Variant: kit.Secondary, Busy: busy.Get, Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Check now: " + s.Name)}, OnClick: func() {
 				w.call("The board could not be checked", busy, func(ctx context.Context) (string, error) {
 					n, err := JobsSearchCheck.Call(ctx, s.ID)
 					return jobsCount(n, "posting", "postings") + " read", err
 				})
 			}}),
+			kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Edit"), Leading: cue("edit"), Variant: kit.Ghost, Expanded: editing.Get, Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Edit " + s.Name)}, OnClick: func() { editing.Update(func(v bool) bool { return !v }) }}),
 			kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Delete"), Leading: cue("trash"), Variant: kit.Ghost, ConfirmLabel: kit.Lit("Delete this search?"), Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Delete " + s.Name)}, OnClick: func() {
 				w.call("The search was not deleted", busy, func(ctx context.Context) (string, error) {
 					_, err := JobsSearchDelete.Call(ctx, s.ID)
@@ -486,7 +636,9 @@ func (w *jobsWorkbench) search(ctx context.Context, s EmployerSearchOut) h.Node 
 			}}),
 		),
 	)
-	items := []h.Item{jobsPanel.Sheet(), head}
+	items := []h.Item{jobsPanel.Sheet(), head, h.If(editing.Get, func(ctx context.Context) h.Node {
+		return w.searchForm(ctx, s, func() { editing.Set(false) })
+	})}
 	if s.LastError != "" {
 		items = append(items, widgets.Alert(ctx, widgets.AlertOpts{Tone: widgets.ToneDanger, Title: kit.Lit("The last check failed"), Text: kit.Lit(s.LastError)}))
 	}
@@ -494,7 +646,7 @@ func (w *jobsWorkbench) search(ctx context.Context, s EmployerSearchOut) h.Node 
 		list := []h.Item{jobsRecords.Sheet()}
 		for _, m := range s.Matches {
 			where := []string{}
-			for _, p := range []string{m.Location, jobsDay(m.Published)} {
+			for _, p := range []string{m.Location, jobsLevels(m.Level), jobsDay(m.Published)} {
 				if p != "" {
 					where = append(where, p)
 				}
@@ -503,7 +655,7 @@ func (w *jobsWorkbench) search(ctx context.Context, s EmployerSearchOut) h.Node 
 			if m.JobID > 0 {
 				act = kit.Link(ctx, kit.LinkOpts{Label: kit.Lit("Saved, open it"), Href: fmt.Sprintf("/jobs/%d", m.JobID)})
 			} else {
-				act = kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Save as lead"), Leading: cue("plus"), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Save " + m.Title + " as lead")}, OnClick: func() {
+				act = kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Save as lead"), Leading: cue("plus"), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Save as lead: " + m.Title)}, OnClick: func() {
 					w.call("The posting was not saved", busy, func(ctx context.Context) (string, error) {
 						_, err := JobsSearchTrack.Call(ctx, SearchTrackIn{SearchID: s.ID, ListingID: m.ID})
 						if err == nil {
@@ -514,7 +666,7 @@ func (w *jobsWorkbench) search(ctx context.Context, s EmployerSearchOut) h.Node 
 				}})
 			}
 			list = append(list, h.Li(jobsRecord.Sheet(), h.Data("jobs-record", "true"),
-				h.Div(jobsRecordT.Sheet(), kit.Link(ctx, kit.LinkOpts{Label: kit.Lit(m.Title), Href: m.URL, External: true}), h.P(jobsNote.Sheet(), h.T(strings.Join(where, ", ")))),
+				h.Div(jobsRecordT.Sheet(), jobsWebLink(ctx, m.Title, m.URL, kit.LinkOpts{}), h.P(jobsNote.Sheet(), h.T(strings.Join(where, ", ")))),
 				act))
 		}
 		items = append(items, h.Ul(list...))
@@ -526,7 +678,6 @@ func (w *jobsWorkbench) research(ctx context.Context) h.Node {
 	batch, targets, busy := rx.New(""), rx.New(""), rx.New(false)
 	tasks := rx.NewEqual(w.data.Peek().Tasks, func(a, b []ResearchTaskOut) bool { return false })
 	rx.WatchSync(ctx, func(t *rx.Track) { tasks.Set(w.data.Get(t).Tasks) })
-	tones := map[string]widgets.Tone{"Checked": widgets.ToneSuccess, "Claimed": widgets.ToneWarning}
 	return h.Div(jobsDetailMain.Sheet(),
 		h.Div(jobsPanel.Sheet(),
 			h.H2(jobsPanelTitle.Sheet(), h.T("Queue pages to research")),
@@ -543,21 +694,30 @@ func (w *jobsWorkbench) research(ctx context.Context) h.Node {
 				})
 			}})),
 		),
-		widgets.Table(ctx, widgets.TableOpts[ResearchTaskOut]{
-			Common: kit.Common{AriaLabel: kit.Lit("Research queue")}, Rows: tasks, Key: func(r ResearchTaskOut) string { return strconv.FormatInt(r.ID, 10) },
-			Dense: true, Ruled: true, Stack: true, PageSize: jobsPages(len(w.data.Peek().Tasks), 25), Empty: kit.Lit("The queue is empty."),
-			Columns: []widgets.Column[ResearchTaskOut]{
-				{ID: "target", Title: kit.Lit("Page"), RowHeader: true, Value: func(r ResearchTaskOut) string { return r.Target }, Cell: func(ctx context.Context, r ResearchTaskOut) h.Node {
-					return h.Div(jobsRecordT.Sheet(), kit.Link(ctx, kit.LinkOpts{Label: kit.Lit(strings.TrimPrefix(r.Target, "https://")), Href: r.Target, External: true}))
-				}},
-				{ID: "state", Title: kit.Lit("State"), NoWrap: true, Sortable: true, Value: func(r ResearchTaskOut) string { return r.State }, Cell: func(ctx context.Context, r ResearchTaskOut) h.Node {
-					return widgets.Badge(ctx, widgets.BadgeOpts{Label: kit.Lit(r.State), Tone: tones[r.State], Common: kit.Common{Size: kit.SizeSm}})
-				}},
-				{ID: "batch", Title: kit.Lit("Batch"), Sortable: true, Value: func(r ResearchTaskOut) string { return r.Batch }},
-				{ID: "owner", Title: kit.Lit("Taken by"), Value: func(r ResearchTaskOut) string { return firstNonEmptyUI(r.Owner, "–") }},
-				{ID: "leads", Title: kit.Lit("Leads"), Value: func(r ResearchTaskOut) string { return firstNonEmptyUI(r.Leads, "–") }},
-				{ID: "summary", Title: kit.Lit("Report"), Value: func(r ResearchTaskOut) string { return firstNonEmptyUI(r.Summary, "–") }},
-			},
+		h.IfElse(func(t *rx.Track) bool { return len(tasks.Get(t)) > 0 }, func(ctx context.Context) h.Node { return w.queue(ctx, tasks) }, func(ctx context.Context) h.Node {
+			return widgets.EmptyState(ctx, widgets.EmptyOpts{Leading: cue("folder"), Title: kit.Lit("The queue is empty"), Text: kit.Lit("Pages you add above wait here until an assistant takes them."), Bordered: true, Compact: true, HeadingLevel: 2})
 		}),
 	)
+}
+
+func (w *jobsWorkbench) queue(ctx context.Context, tasks *rx.Signal[[]ResearchTaskOut]) h.Node {
+	tones := map[string]widgets.Tone{"Checked": widgets.ToneSuccess, "Claimed": widgets.ToneWarning}
+	return widgets.Table(ctx, widgets.TableOpts[ResearchTaskOut]{
+		Common: kit.Common{AriaLabel: kit.Lit("Research queue")}, Rows: tasks, Key: func(r ResearchTaskOut) string { return strconv.FormatInt(r.ID, 10) },
+		// Not Ruled: a ruled table that stacks on a phone leaves out the names of
+		// its columns, and this one has values that say nothing without them.
+		Dense: true, Stack: true, PageSize: jobsPages(len(w.data.Peek().Tasks), 25),
+		Columns: []widgets.Column[ResearchTaskOut]{
+			{ID: "target", Title: kit.Lit("Page"), RowHeader: true, Value: func(r ResearchTaskOut) string { return r.Target }, Cell: func(ctx context.Context, r ResearchTaskOut) h.Node {
+				return h.Div(jobsRecordT.Sheet(), jobsWebLink(ctx, strings.TrimPrefix(r.Target, "https://"), r.Target, kit.LinkOpts{}))
+			}},
+			{ID: "state", Title: kit.Lit("State"), NoWrap: true, Sortable: true, Value: func(r ResearchTaskOut) string { return r.State }, Cell: func(ctx context.Context, r ResearchTaskOut) h.Node {
+				return widgets.Badge(ctx, widgets.BadgeOpts{Label: kit.Lit(r.State), Tone: tones[r.State], Common: kit.Common{Size: kit.SizeSm}})
+			}},
+			{ID: "batch", Title: kit.Lit("Batch"), Sortable: true, Value: func(r ResearchTaskOut) string { return r.Batch }},
+			{ID: "owner", Title: kit.Lit("Taken by"), Value: func(r ResearchTaskOut) string { return firstNonEmptyUI(r.Owner, "–") }},
+			{ID: "leads", Title: kit.Lit("Leads"), Value: func(r ResearchTaskOut) string { return firstNonEmptyUI(r.Leads, "–") }},
+			{ID: "summary", Title: kit.Lit("Report"), Value: func(r ResearchTaskOut) string { return firstNonEmptyUI(r.Summary, "–") }},
+		},
+	})
 }

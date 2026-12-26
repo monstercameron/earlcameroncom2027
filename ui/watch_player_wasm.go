@@ -472,14 +472,14 @@ func (r *watchRuntime) showTime(vid js.Value) {
 	}
 }
 
-// setBuffering shows a wait only once it lasts, and tells the room only if it
-// goes on: a seek always waits for a moment.
+// setBuffering shows a wait only once it lasts, and takes it away the moment it
+// is over. The room hears of it only if it goes on: a seek always waits a little.
 func (r *watchRuntime) setBuffering(on bool, kind string) {
 	if on && r.playback.Playing && !r.held {
-		r.clearBufTimer.stop()
 		if kind == "" {
 			kind = "buffering"
 		}
+		waiting := r.mediaPendingKind != "" // since an earlier event
 		if kind == "seeking" || r.mediaPendingKind == "" {
 			r.mediaPendingKind = kind
 		}
@@ -495,11 +495,8 @@ func (r *watchRuntime) setBuffering(on bool, kind string) {
 			if cur := r.s.bufferKind.Peek(); cur != "recovering" && cur != "offline" {
 				r.s.bufferKind.Set(r.mediaPendingKind)
 			}
-		} else {
-			if kind == "buffering" {
-				r.noteNetworkStall()
-			}
-			r.spinTimer.after(350)
+		} else if !waiting {
+			r.spinTimer.after(watchStallMS)
 			r.slowBufTimer.after(3500)
 			r.bufferTimer.after(2500)
 		}
@@ -510,7 +507,13 @@ func (r *watchRuntime) setBuffering(on bool, kind string) {
 	r.bufferTimer.stop()
 	r.mediaPendingKind = ""
 	if r.s.buffering.Peek() {
-		r.clearBufTimer.after(180)
+		r.batch(func() {
+			r.s.buffering.Set(false)
+			r.s.bufferSlow.Set(false)
+			if cur := r.s.bufferKind.Peek(); cur == "buffering" || cur == "seeking" {
+				r.s.bufferKind.Set("")
+			}
+		})
 	}
 	if r.bufferingSent {
 		r.bufferingSent = false
@@ -546,7 +549,6 @@ func (r *watchRuntime) noteNetworkStall() {
 func (r *watchRuntime) clearBufferingNow() {
 	r.spinTimer.stop()
 	r.slowBufTimer.stop()
-	r.clearBufTimer.stop()
 	r.bufferTimer.stop()
 	r.mediaPendingKind = ""
 	r.batch(func() {
@@ -1017,7 +1019,7 @@ func (r *watchRuntime) syncStep() {
 			moved := r.lastProgAt > 0 && math.Abs(ct-r.lastProgTime) > 0.05
 			r.lastProgTime, r.lastProgAt = ct, now
 			r.stallStage = 0
-			if moved && ready >= 3 && !vid.Get("seeking").Bool() && (r.s.buffering.Peek() || r.s.bufferKind.Peek() != "") {
+			if moved && ready >= 3 && !vid.Get("seeking").Bool() && (r.mediaPendingKind != "" || r.s.buffering.Peek() || r.s.bufferKind.Peek() != "") {
 				r.s.bufferKind.Set("")
 				r.setBuffering(false, "")
 			}
@@ -1213,6 +1215,9 @@ func (r *watchRuntime) pickTrack(m *watch.MediaInfo) int {
 }
 
 func (r *watchRuntime) syncSubtitlesTrack(m *watch.MediaInfo) {
+	if cur := r.s.subSettings.Peek(); settleTrack(cur, m.Captions) != cur {
+		r.s.subSettings.Set(settleTrack(cur, m.Captions))
+	}
 	i := r.pickTrack(m)
 	if i < 0 {
 		r.cues, r.loadedCapKey = watch.CueList{}, ""
@@ -1361,6 +1366,15 @@ func (r *watchRuntime) ToggleMute() {
 		return
 	}
 	r.setMuted(next)
+	r.keepSound()
+}
+
+// keepSound remembers the volume for the next room. A mute that was the
+// browser's idea never gets here.
+func (r *watchRuntime) keepSound() {
+	if raw, err := json.Marshal(watchSound{Volume: r.s.volume.Peek(), Muted: r.s.muted.Peek()}); err == nil {
+		watchStore(watchSoundStorageKey, string(raw))
+	}
 }
 
 func (r *watchRuntime) SetVolume(v float64) {
@@ -1376,6 +1390,7 @@ func (r *watchRuntime) SetVolume(v float64) {
 		r.videoEl.Set("volume", v)
 	}
 	r.setMuted(muted)
+	r.keepSound()
 }
 
 // Scrub follows a finger on the timeline without moving the room yet.
@@ -1387,8 +1402,28 @@ func (r *watchRuntime) Scrub(sec float64) {
 }
 
 func (r *watchRuntime) SeekTo(sec float64) {
+	r.seekTimer.stop()
+	// Hold the thumb where it was left until the room has moved too.
+	r.scrubbing = true
+	r.scrubTimer.after(600)
 	r.s.setTime(sec)
 	r.SendCommand(watch.RoomCommand{Type: "seek", Position: sec})
-	// Hold the thumb where it was left until the room has moved too.
-	r.scrubTimer.after(600)
+}
+
+// SeekBy moves the video by some seconds. Presses in a row add up and move the
+// room once, not once each.
+func (r *watchRuntime) SeekBy(by float64) {
+	dur := r.s.duration.Peek()
+	if dur <= 0 || !r.s.canControlPlaySeek(rx.Untracked()) {
+		return
+	}
+	run := r.s.skip.Peek().add(r.s.curTime.Peek(), by, dur, r.s.skipOn.Peek())
+	r.seekGoal = run.To
+	r.Scrub(r.seekGoal)
+	r.batch(func() {
+		r.s.skip.Set(run)
+		r.s.skipOn.Set(run.seconds() != 0) // at either end there is nowhere to go
+	})
+	r.skipTimer.after(900)
+	r.seekTimer.after(350)
 }

@@ -62,6 +62,7 @@ var watchGlobals = []css.GlobalRule{
 		"92%", "opacity: 1; transform: none",
 		"100%", "opacity: 0; transform: none"),
 	watchFrames("ec-watch-breathe", "0%, 100%", "opacity: 1", "50%", "opacity: 0.35"),
+	watchFrames("ec-watch-appear", "0%", "opacity: 0", "100%", "opacity: 1"),
 	watchFrames("ec-watch-spin", "0%", "transform: rotate(0deg)", "100%", "transform: rotate(360deg)"),
 
 	// The room is set in the system's sans. The picture has a theme of its own,
@@ -112,9 +113,11 @@ var watchGlobals = []css.GlobalRule{
 	watchGM(watchNarrow, `[data-ec="watch-console-box"]`, "inline-size: 100%; border: 0; border-radius: 0"),
 	watchGM(watchNarrow, `[data-ec="watch-stage"]`, "max-block-size: calc(var(--watch-vvh, 100dvh) * 0.38); border-radius: 0"),
 	watchGM(watchNarrow, `[data-ec="watch-deck"]`, "padding: 0 0.35rem 0.25rem"),
-	watchGM(watchNarrow, `[data-ec="watch-deck-row"]`, "display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0.15rem"),
+	// Each button starts as wide as its longest word, then they share the rest:
+	// equal shares cut "Reproducir" in two. Very large text may still break.
+	watchGM(watchNarrow, `[data-ec="watch-deck-row"]`, "gap: 0.15rem"),
 	watchGM(watchNarrow, `[data-ec="watch-deck-row"] > span`, "display: none"),
-	watchGM(watchNarrow, `[data-ec="watch-deck-row"] > button`, "min-block-size: 3.25rem; padding: 0.35rem 0.1rem; justify-content: start; font-size: 0.75rem; overflow-wrap: anywhere"),
+	watchGM(watchNarrow, `[data-ec="watch-deck-row"] > button`, "flex: 1 1 min-content; min-block-size: 3.25rem; padding: 0.35rem 0.1rem; justify-content: start; font-size: 0.75rem; overflow-wrap: break-word"),
 	watchGM(watchNarrow, `[data-ec="watch-side"]`, "border-inline-start: 0; border-block-start: var(--fw-border-width) solid var(--fw-border)"),
 	watchGM(watchNarrow, `[data-ec="watch-settings"]`, "inset-block: calc(100% + 0.35rem) auto; inset-inline: 0.5rem; inline-size: auto; max-block-size: calc(var(--watch-vvh, 100dvh) * 0.45)"),
 	watchGM(watchNarrow, `[data-ec="watch-reacts"]`, "display: flex; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none"),
@@ -134,6 +137,12 @@ var watchGlobals = []css.GlobalRule{
 	watchG(watchFull+` [data-ec="watch-dock"]`, "display: flex"),
 	watchG(watchFull+` [data-ec="watch-side-close"]`, "display: inline-flex"),
 	watchG(watchFull+` :is([data-ec="watch-bubbles"], [data-ec="watch-notices"])`, "inset-block-start: 3.75rem"),
+	// Messages over the video make room for what needs a press.
+	watchG(watchRoomed+` [data-ec="watch-stage"]:has([data-ec="watch-notices"] button) [data-ec="watch-bubbles"]`, "inset-block-start: 4rem"),
+	watchG(watchFull+` [data-ec="watch-stage"]:has([data-ec="watch-notices"] button) [data-ec="watch-bubbles"]`, "inset-block-start: 7rem"),
+	// The panel is at its narrowest over a phone's video.
+	watchG(watchFull+` [data-ec="watch-tabs"] [role="tab"]`, "gap: 0.2rem; padding-inline: 0.2rem; font-size: 0.875rem"),
+	watchG(watchFull+` [data-ec="watch-video"]`, "grid-template-columns: 5rem minmax(0, 1fr); column-gap: 0.6rem"),
 	watchG(watchFull+`:not([data-idle="yes"]) [data-ec="watch-cue"]`, "inset-block-end: max(var(--sub-pos, 7%), 7.75rem)"),
 	watchG(watchFull+` [data-ec="watch-status"]`, "inset-block-end: 7.75rem"),
 	watchG(watchFull+`[data-idle="yes"] [data-ec="watch-status"]`, "inset-block-end: 0.75rem"),
@@ -156,11 +165,11 @@ var watchGlobals = []css.GlobalRule{
 	// The subtitles keep their outline; without it they can't be read.
 	watchG(watchLite+watchRoomed+` :not([data-color])`, "box-shadow: none !important; transition: none !important"),
 	watchG(watchLite+`[data-ec="watch-float"]`, "animation-name: ec-watch-fade; animation-duration: 1.8s; will-change: auto"),
-	watchG(watchLite+`[data-ec="watch-bubble"], `+watchLite+`[data-ec="watch-spinner"], `+watchLite+`[data-state="reconnecting"] [data-ec="watch-live-dot"]`, "animation: none; will-change: auto"),
+	watchG(watchLite+`[data-ec="watch-bubble"], `+watchLite+`[data-ec="watch-buffering"], `+watchLite+`[data-ec="watch-spinner"], `+watchLite+`[data-ec="watch-wait"], `+watchLite+`[data-state="reconnecting"] [data-ec="watch-live-dot"]`, "animation: none; will-change: auto"),
 	watchG(`[data-state="reconnecting"] [data-ec="watch-live-dot"]`, "animation: ec-watch-breathe 1.6s ease-in-out infinite"),
 	watchGM("(prefers-reduced-motion: reduce)", `[data-ec="watch-float"]`, "animation-name: ec-watch-fade; animation-duration: 1.8s"),
-	watchGM("(prefers-reduced-motion: reduce)", `[data-ec="watch-bubble"], [data-ec="watch-wait"], [data-ec="watch-spinner"], [data-state="reconnecting"] *`, "animation: none"),
-	watchGM("(prefers-reduced-motion: reduce)", `[data-ec="watch-deck"]`, "transition: none"),
+	watchGM("(prefers-reduced-motion: reduce)", `[data-ec="watch-bubble"], [data-ec="watch-wait"], [data-ec="watch-buffering"], [data-ec="watch-spinner"], [data-state="reconnecting"] *`, "animation: none"),
+	watchGM("(prefers-reduced-motion: reduce)", `[data-ec="watch-deck"], [data-ec="watch-skip"]`, "transition: none"),
 }
 
 const watchFocusRing = "outline: 2px solid var(--lamp-text, var(--fw-blue)); outline-offset: 2px"
@@ -255,10 +264,11 @@ var (
 	watchWideOnly   = sheet("display: inline", "display: none")
 	watchWideFlex   = sheet("--wide: 1", "display: none !important")
 	watchNarrowOnly = sheet("display: none", "display: block")
+	watchLiveBox    = sheet("flex: none; display: inline-flex; align-items: center")
 	watchLive       = typedSheet(css.Decls("flex: none; display: inline-flex; align-items: center; gap: 0.4rem; padding-inline: 0.5rem; font-size: 0.875rem; color: var(--fw-fg-soft); --dot: var(--fw-rose)"),
 		css.AttrSel(`[data-state="live"]`, css.Decls("--dot: var(--fw-emerald)")),
 		css.AttrSel(`[data-state="reconnecting"]`, css.Decls("--dot: var(--lamp)")))
-	watchLiveBtn    = watchBtn("flex: none; gap: 0.4rem; min-block-size: 2.25rem; padding-inline: 0.65rem; border: var(--fw-border-width) solid var(--fw-border-strong); border-radius: 99px; font-size: 0.875rem; color: var(--fw-fg); --dot: var(--fw-rose)",
+	watchLiveBtn = watchBtn("flex: none; gap: 0.4rem; min-block-size: 2.25rem; padding-inline: 0.65rem; border: var(--fw-border-width) solid var(--fw-border-strong); border-radius: 99px; font-size: 0.875rem; color: var(--fw-fg); --dot: var(--fw-rose)",
 		watchHover,
 		css.AttrSel(`[data-state="reconnecting"]`, css.Decls("--dot: var(--lamp)")))
 	watchLiveDot  = sheet("inline-size: 0.55rem; block-size: 0.55rem; border-radius: 50%; background: var(--dot)")
@@ -305,12 +315,16 @@ var (
 	watchTopNotices = sheet("position: absolute; inset-inline: 0; inset-block-start: 0.75rem; z-index: 5; display: grid; justify-items: center; gap: 0.4rem; pointer-events: none")
 	watchConnPill   = watchBtn("gap: 0.45rem; max-inline-size: 90%; min-block-size: 2.25rem; padding: 0.25rem 0.9rem; border-radius: 99px; background: rgb(12 16 20 / 0.86); color: #fff; font-size: 0.875rem; font-weight: 600; pointer-events: auto; --dot: var(--fw-rose)",
 		css.AttrSel(`[data-state="reconnecting"]`, css.Decls("--dot: var(--lamp)")))
-	watchPill       = watchBtn("gap: 0.5rem; max-inline-size: 90%; min-block-size: 2.75rem; padding: 0.3rem 1rem; border-radius: 99px; background: var(--lamp); color: " + watchInk + "; font-size: 0.9375rem; font-weight: 600; pointer-events: auto")
-	watchBufLayer   = sheet("position: absolute; inset: 0; z-index: 4; display: grid; place-items: center; padding: 1rem; pointer-events: none")
-	watchBufCard    = sheet("display: grid; justify-items: center; gap: 0.35rem; max-inline-size: min(24rem, 90%); padding: 0.75rem 1.15rem; border-radius: var(--fw-radius-md); background: rgb(12 16 20 / 0.84); color: #fff; text-align: center")
-	watchBufRow     = sheet("display: inline-flex; align-items: center; gap: 0.6rem; font-size: 0.9875rem; font-weight: 600")
-	watchSpinner    = sheet("flex: none; box-sizing: border-box; inline-size: 1.05rem; block-size: 1.05rem; border: 2px solid rgb(255 255 255 / 0.28); border-top-color: var(--lamp); border-radius: 50%; will-change: transform; animation: ec-watch-spin 0.8s linear infinite")
-	watchBufHint    = sheet("margin: 0; font-size: 0.8125rem; line-height: 1.35; color: rgb(255 255 255 / 0.78)")
+	watchPill     = watchBtn("gap: 0.5rem; max-inline-size: 90%; min-block-size: 2.75rem; padding: 0.3rem 1rem; border-radius: 99px; background: var(--lamp); color: " + watchInk + "; font-size: 0.9375rem; font-weight: 600; pointer-events: auto")
+	watchBufLayer = sheet("position: absolute; inset: 0; z-index: 4; display: grid; place-items: center; padding: 1rem; pointer-events: none; animation: ec-watch-appear 180ms ease-out both")
+	watchBufCard  = sheet("display: grid; justify-items: center; gap: 0.35rem; max-inline-size: min(24rem, 90%); padding: 0.75rem 1.15rem; border-radius: var(--fw-radius-md); background: rgb(12 16 20 / 0.84); color: #fff; text-align: center")
+	watchBufRow   = sheet("display: inline-flex; align-items: center; gap: 0.6rem; font-size: 0.9875rem; font-weight: 600")
+	watchSpinner  = sheet("flex: none; box-sizing: border-box; inline-size: 1.05rem; block-size: 1.05rem; border: 2px solid rgb(255 255 255 / 0.28); border-top-color: var(--lamp); border-radius: 50%; will-change: transform; animation: ec-watch-spin 0.8s linear infinite")
+	watchBufHint  = sheet("margin: 0; font-size: 0.8125rem; line-height: 1.35; color: rgb(255 255 255 / 0.78)")
+	watchSkipCue  = typedSheet(css.Decls("position: absolute; inset-block-start: 50%; transform: translateY(-50%); z-index: 4; display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.45rem 0.9rem; border-radius: 99px; background: rgb(12 16 20 / 0.8); color: #fff; font-size: 1.0625rem; font-weight: 600; font-variant-numeric: tabular-nums; pointer-events: none; opacity: 0; visibility: hidden; transition: opacity 160ms ease-out, visibility 160ms"),
+		css.AttrSel(`[data-side="back"]`, css.Decls("inset-inline-start: 7%")),
+		css.AttrSel(`[data-side="forward"]`, css.Decls("inset-inline-end: 7%")),
+		css.AttrSel(`[data-on="yes"]`, css.Decls("opacity: 1; visibility: visible")))
 	watchCenter     = watchBtn("position: absolute; inset: 0; z-index: 4; flex-direction: column; gap: 0.6rem; padding: 1rem; border-radius: 0; background: rgb(0 0 0 / 0.55); color: #fff; font-size: 1.0625rem; font-weight: 600")
 	watchStatusLine = typedSheet(css.Decls("position: absolute; inset-inline-start: 0.75rem; inset-block-end: 0.75rem; z-index: 3; max-inline-size: 80%; margin: 0; padding: 0.2rem 0.7rem; border-radius: 99px; background: rgb(12 16 20 / 0.8); color: #fff; font-size: 0.875rem; pointer-events: none"))
 
@@ -320,7 +334,8 @@ var (
 	watchDeckRow  = sheet("display: flex; align-items: stretch; gap: 0.25rem; min-inline-size: 0")
 	watchDeckGap  = sheet("flex: 1")
 	watchCtl      = watchBtn("gap: 0.5rem; min-inline-size: 0; min-block-size: 2.75rem; padding-inline: 0.75rem; font-size: 0.9375rem; line-height: 1.15", watchHover, watchPressed,
-		css.AttrSel(`[aria-expanded="true"]`, css.Decls("color: var(--lamp-text); background: var(--lamp-wash)")))
+		css.AttrSel(`[aria-expanded="true"]`, css.Decls("color: var(--lamp-text); background: var(--lamp-wash)")),
+		css.AttrSel(`[data-on="true"]`, css.Decls("color: var(--lamp-text); background: var(--lamp-wash)")))
 	watchPrimary = watchBtn("gap: 0.5rem; min-inline-size: 0; min-block-size: 2.75rem; padding-inline: 1.1rem; background: var(--lamp); color: "+watchInk+"; font-size: 0.9375rem; font-weight: 600; line-height: 1.15",
 		css.Disabled(css.Decls("background: var(--rail); color: var(--fw-fg)")))
 	watchVolume         = sheet("inline-size: 6rem; display: flex; align-items: center")
@@ -334,10 +349,11 @@ var (
 var (
 	watchSide     = sheet("display: flex; flex-direction: column; min-block-size: 0; min-inline-size: 0; background: var(--fw-surface); border-inline-start: var(--fw-border-width) solid var(--fw-border); contain: layout style")
 	watchTabBar   = sheet("flex: none; display: flex; border-block-end: var(--fw-border-width) solid var(--fw-border)")
+	watchTabList  = sheet("flex: 1; display: flex; min-inline-size: 0")
 	watchTab      = watchBtn("flex: 1 1 auto; gap: 0.35rem; min-block-size: 2.9rem; padding-inline: 0.4rem; border-radius: 0; color: var(--fw-fg-soft); font-size: 0.9375rem; box-shadow: inset 0 -3px 0 -1px transparent", css.FocusVisible(css.Decls("outline-offset: -3px")), css.AttrSel(`[aria-selected="true"]`, css.Decls("color: var(--fw-fg); font-weight: 600; background: linear-gradient(var(--lamp), var(--lamp)) no-repeat bottom / 100% 2px")))
 	watchTabClose = watchBtn("display: none; flex: none; inline-size: 2.75rem; min-block-size: 2.75rem")
 	watchPanel    = sheet("flex: 1; min-block-size: 0; display: flex; flex-direction: column")
-	watchScroll   = sheet("flex: 1; min-block-size: 0; overflow-y: auto; overscroll-behavior: contain; display: grid; align-content: start; gap: 1.5rem; padding: 1rem")
+	watchScroll   = typedSheet(css.Decls("flex: 1; min-block-size: 0; overflow-y: auto; overscroll-behavior: contain; display: grid; align-content: start; gap: 1.5rem; padding: 1rem"), css.FocusVisible(css.Decls("outline: 2px solid var(--lamp-text); outline-offset: -2px")))
 
 	watchBlock      = sheet("display: grid; gap: 0.75rem; min-inline-size: 0")
 	watchBlockTitle = sheet("margin: 0; font-family: var(--fw-font-body); font-size: 1rem; font-weight: 600; line-height: 1.3")
@@ -425,6 +441,8 @@ var (
 		css.AttrSel(`[aria-pressed="true"]`, css.Decls("outline: 2px solid var(--lamp-text); outline-offset: -2px")),
 		css.FocusVisible(css.Decls("outline: 3px solid var(--fw-fg); outline-offset: 0")),
 	)
+	// Toasts hang outside the room too.
+	watchToastType   = sheet("font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; overflow-wrap: anywhere")
 	watchDetailsFoot = sheet("display: grid; justify-items: start; gap: var(--fw-space-sm); padding-block-start: var(--fw-space-md); border-block-start: 1px solid color-mix(in srgb, var(--fw-fg) 22%, transparent)")
 	// The dialog hangs outside the room, so it brings the room's type along.
 	watchDetails = sheet("display: grid; gap: var(--fw-space-md); min-inline-size: 0; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 1rem; line-height: 1.55; --fw-text-xs: 0.8125rem; --fw-text-sm: 0.875rem; --fw-font-body: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif")
@@ -440,5 +458,7 @@ var (
 	watchAdminLock   = sheet("display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--fw-space-sm) var(--fw-space-lg); padding: var(--fw-space-md); background: var(--fw-surface); border: var(--fw-border-width) solid var(--fw-border-strong); border-radius: var(--fw-radius-md)")
 	watchAdminCell   = sheet("display: grid; gap: var(--fw-space-2xs); min-inline-size: 0; overflow-wrap: anywhere")
 	watchAdminPeople = sheet("list-style: none; margin: 0; padding: 0; display: grid; gap: var(--fw-space-2xs)")
-	watchAdminPerson = sheet("display: flex; flex-wrap: wrap; align-items: center; gap: var(--fw-space-2xs) var(--fw-space-xs)")
+	// As a list item it keeps its arrow.
+	watchAdminRemoved = typedSheet(css.Decls("display: list-item; inline-size: fit-content; padding-block: var(--fw-space-2xs); font-size: var(--fw-text-sm); color: var(--fw-fg-soft); cursor: pointer"), ds.FocusRing, css.Media(ds.Coarse, css.Decls("padding-block: 0.75rem")))
+	watchAdminPerson  = sheet("display: flex; flex-wrap: wrap; align-items: center; gap: var(--fw-space-2xs) var(--fw-space-xs)")
 )

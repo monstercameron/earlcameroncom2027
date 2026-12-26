@@ -42,7 +42,7 @@ jobs:
           GOTOOLCHAIN: local
         run: |
           go vet ./...
-          GOOS=js GOARCH=wasm go vet ./ui/ ./cmd/client/ ./cmd/private/
+          GOOS=js GOARCH=wasm go vet ./ui/ ./cmd/client/ ./cmd/private/ ./cmd/watch/
       - name: Test
         env:
           GOTOOLCHAIN: local
@@ -70,6 +70,7 @@ jobs:
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha
+            type=semver,pattern=v{{version}}
             type=semver,pattern={{version}}
             type=ref,event=pr
       # Smoke test linux/amd64 with hardened runtime flags before pushing
@@ -86,6 +87,50 @@ jobs:
             REVISION=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  release:
+    if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            exit 0
+          fi
+          flags=()
+          if [[ "${GITHUB_REF_NAME%%+*}" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${flags[@]}"
+
+      # Notify only. No tag, no command, and no payload the box will act on — the
+      # shared secret proves the request came from Actions, and the droplet decides
+      # which immutable v* tag to deploy from git tags + GHCR.
+      - name: Trigger droplet deploy
+        env:
+          HOOK_SECRET: ${{ secrets.EC_DEPLOY_HOOK_SECRET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${HOOK_SECRET}" ]]; then
+            echo "::warning::EC_DEPLOY_HOOK_SECRET is not set — skipping the deploy hook."
+            echo "The droplet's daily ec-autoupdate.timer will pick this release up automatically."
+            exit 0
+          fi
+          code="$(curl -sS -o /dev/stderr -w '%{http_code}' -X POST \
+            -H "X-Ec-Deploy-Token: ${HOOK_SECRET}" \
+            --max-time 30 \
+            https://www.earlcameron.com/internal/deploy-hook || true)"
+          echo "deploy hook responded ${code}"
+          case "${code}" in
+            2*) echo "Deploy requested. Health-gated rollout runs on the droplet." ;;
+            *)  echo "::error::deploy hook rejected the request (${code})"; exit 1 ;;
+          esac
       - name: Smoke test container
         run: |
           set -euo pipefail
@@ -125,6 +170,10 @@ jobs:
           }
           check_status "https://127.0.0.1:8443/" 200
           check_status "https://127.0.0.1:8443/chat" 303
+          check_status "https://127.0.0.1:8443/hub" 303
+          check_status "https://127.0.0.1:8443/jobs" 303
+          check_status "https://127.0.0.1:8443/watch" 200
+          check_status "https://127.0.0.1:8443/watch/admin" 303
           check_status "https://127.0.0.1:8443/blog/rss.xml" 200
           login_body="$(curl -sk -w '\n%{http_code}' https://127.0.0.1:8443/admin/login)"
           login_code="$(echo "$login_body" | tail -n1)"
@@ -163,3 +212,47 @@ jobs:
             REVISION=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  release:
+    if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            exit 0
+          fi
+          flags=()
+          if [[ "${GITHUB_REF_NAME%%+*}" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${flags[@]}"
+
+      # Notify only. No tag, no command, and no payload the box will act on — the
+      # shared secret proves the request came from Actions, and the droplet decides
+      # which immutable v* tag to deploy from git tags + GHCR.
+      - name: Trigger droplet deploy
+        env:
+          HOOK_SECRET: ${{ secrets.EC_DEPLOY_HOOK_SECRET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${HOOK_SECRET}" ]]; then
+            echo "::warning::EC_DEPLOY_HOOK_SECRET is not set — skipping the deploy hook."
+            echo "The droplet's daily ec-autoupdate.timer will pick this release up automatically."
+            exit 0
+          fi
+          code="$(curl -sS -o /dev/stderr -w '%{http_code}' -X POST \
+            -H "X-Ec-Deploy-Token: ${HOOK_SECRET}" \
+            --max-time 30 \
+            https://www.earlcameron.com/internal/deploy-hook || true)"
+          echo "deploy hook responded ${code}"
+          case "${code}" in
+            2*) echo "Deploy requested. Health-gated rollout runs on the droplet." ;;
+            *)  echo "::error::deploy hook rejected the request (${code})"; exit 1 ;;
+          esac

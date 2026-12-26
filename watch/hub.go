@@ -15,8 +15,20 @@ const (
 	reactionWindowMS = 2000
 	reactionBurstMax = 16
 	typingCooldownMS = 1000
-	askAgainAfterMS  = 10_000
-	offlineForgetMS  = 10 * 60 * 1000
+	// One person's messages in a window. Nobody types this fast for long, and
+	// every message costs each phone in the room some work.
+	chatWindowMS    = 10_000
+	chatBurstMax    = 10
+	askAgainAfterMS = 10_000
+	offlineForgetMS = 10 * 60 * 1000
+
+	// What waits for a viewer whose connection is slower than the room. Past
+	// subQueueBusy reactions and typing are left out for them; when it is full
+	// they are cut off, and catch up when they reconnect.
+	subQueue     = 128
+	subQueueBusy = subQueue * 3 / 4
+	// A reaction this old belongs to a moment that has passed.
+	reactionReplayMS = 5000
 )
 
 // SSEEvent is a serialized server-sent event for a room stream.
@@ -27,7 +39,11 @@ type SSEEvent struct {
 	TargetID string // optional: if non-empty, delivered only to this memberID
 	// StateChange marks room-wide state updates so each subscriber gets a personalized snapshot/state.
 	StateChange bool
+	at          int64
 }
+
+// fleeting events are worth nothing a moment later.
+func (ev SSEEvent) fleeting() bool { return ev.Event == "typing" || ev.Event == "reaction" }
 
 type subscriber struct {
 	id       uint64
@@ -71,6 +87,7 @@ type Hub struct {
 	pausers      map[string]pauseMark            // roomID -> pauseMark
 	wants        map[string]map[string]wantEntry // roomID -> memberID -> wantEntry
 	reactionRate map[string][]int64
+	chatRate     map[string][]int64
 	typingRate   map[string]int64
 }
 
@@ -87,6 +104,7 @@ func NewHub() *Hub {
 		pausers:      make(map[string]pauseMark),
 		wants:        make(map[string]map[string]wantEntry),
 		reactionRate: make(map[string][]int64),
+		chatRate:     make(map[string][]int64),
 		typingRate:   make(map[string]int64),
 	}
 }
@@ -120,7 +138,15 @@ func (h *Hub) BroadcastSiteOpen() {
 
 // SubscribeRoom attaches a live SSE client to roomID.
 // Returns the event channel, a replay of missed events after lastEventID, and an unsubscribe func.
+// The channel is closed when the room is gone, or the client fell too far behind.
 func (h *Hub) SubscribeRoom(roomID, memberID string, isOwner bool, lastEventID int64) (<-chan SSEEvent, []SSEEvent, func()) {
+	ch, replay, _, unsub := h.subscribe(roomID, memberID, isOwner, lastEventID)
+	return ch, replay, unsub
+}
+
+// subscribe is SubscribeRoom that also says which event was the latest when the
+// client was attached: everything after it comes through the channel.
+func (h *Hub) subscribe(roomID, memberID string, isOwner bool, lastEventID int64) (<-chan SSEEvent, []SSEEvent, int64, func()) {
 	h.mu.Lock()
 	h.nextSubID++
 	id := h.nextSubID
@@ -128,7 +154,7 @@ func (h *Hub) SubscribeRoom(roomID, memberID string, isOwner bool, lastEventID i
 		id:       id,
 		memberID: memberID,
 		isOwner:  isOwner,
-		ch:       make(chan SSEEvent, 64),
+		ch:       make(chan SSEEvent, subQueue),
 	}
 	if h.subs[roomID] == nil {
 		h.subs[roomID] = make(map[uint64]*subscriber)
@@ -143,9 +169,15 @@ func (h *Hub) SubscribeRoom(roomID, memberID string, isOwner bool, lastEventID i
 		otherListeners = len(h.subs[roomID]) > 1
 	}
 	var replay []SSEEvent
-	if lastEventID > 0 {
-		if ring := h.rings[roomID]; ring != nil {
+	var latest int64
+	if ring := h.rings[roomID]; ring != nil {
+		latest = ring.nextID
+		if lastEventID > 0 {
+			now := NowMS()
 			for _, ev := range ring.events {
+				if ev.Event == "reaction" && now-ev.at > reactionReplayMS {
+					continue
+				}
 				if ev.ID > lastEventID && (ev.TargetID == "" || ev.TargetID == memberID) {
 					replay = append(replay, ev)
 				}
@@ -158,7 +190,7 @@ func (h *Hub) SubscribeRoom(roomID, memberID string, isOwner bool, lastEventID i
 		h.BroadcastState(roomID)
 	}
 
-	unsub := func() {
+	unsub := sync.OnceFunc(func() {
 		var wentOffline, clearedBuffering bool
 		var remaining int
 		h.mu.Lock()
@@ -201,8 +233,8 @@ func (h *Hub) SubscribeRoom(roomID, memberID string, isOwner bool, lastEventID i
 				})
 			}
 		}
-	}
-	return sub.ch, replay, unsub
+	})
+	return sub.ch, replay, latest, unsub
 }
 
 // PublishJSON broadcasts a JSON event to a room (or single TargetID) and records it in the catch-up ring.
@@ -221,13 +253,20 @@ func (h *Hub) BroadcastState(roomID string) int64 {
 
 func (h *Hub) publish(roomID string, ev SSEEvent) int64 {
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	ring := h.rings[roomID]
 	if ring == nil {
-		ring = &roomRing{}
+		if ev.StateChange && len(h.subs[roomID]) == 0 {
+			return 0 // nobody to tell, and the room may just have closed
+		}
+		// IDs go on from the time, so that they still rise after a restart and a
+		// viewer who comes back with an old one misses nothing.
+		ring = &roomRing{nextID: NowMS()}
 		h.rings[roomID] = ring
 	}
 	ring.nextID++
 	ev.ID = ring.nextID
+	ev.at = NowMS()
 	// Only cache concrete non-ephemeral events (skip typing; state changes are served fresh on reconnect).
 	if ev.Event != "typing" && !ev.StateChange {
 		ring.events = append(ring.events, ev)
@@ -235,28 +274,21 @@ func (h *Hub) publish(roomID string, ev SSEEvent) int64 {
 			ring.events = ring.events[len(ring.events)-maxRingEvents:]
 		}
 	}
-	subs := make([]*subscriber, 0, len(h.subs[roomID]))
-	for _, s := range h.subs[roomID] {
+	// Sent while the lock is held, so that everyone gets events in order. No send
+	// waits: one stalled phone must not hold up the room.
+	for id, s := range h.subs[roomID] {
 		if ev.TargetID != "" && s.memberID != ev.TargetID {
 			continue
 		}
-		subs = append(subs, s)
-	}
-	h.mu.Unlock()
-
-	for _, s := range subs {
+		if ev.fleeting() && len(s.ch) >= subQueueBusy {
+			continue
+		}
 		select {
 		case s.ch <- ev:
 		default:
-			// Slow consumer: drop oldest queued item to avoid blocking broadcaster.
-			select {
-			case <-s.ch:
-			default:
-			}
-			select {
-			case s.ch <- ev:
-			default:
-			}
+			// Leaving out a message, a kick or the room's end would go unnoticed.
+			// Cut off, they reconnect to a fresh snapshot.
+			h.cutOff(roomID, id)
 		}
 	}
 	return ev.ID
@@ -343,6 +375,27 @@ func (h *Hub) RecordReaction(memberID, emoji string, now int64) (Reaction, bool)
 		Emoji:    emoji,
 		At:       now,
 	}, true
+}
+
+// AllowChat counts a message of memberID's. When they have sent too many in a
+// short while it isn't counted, and wait is how many milliseconds until the next
+// one can go.
+func (h *Hub) AllowChat(memberID string, now int64) (wait int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	kept := h.chatRate[memberID][:0]
+	for _, ts := range h.chatRate[memberID] {
+		if now-ts < chatWindowMS {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= chatBurstMax {
+		wait = kept[0] + chatWindowMS - now
+	} else {
+		kept = append(kept, now)
+	}
+	h.chatRate[memberID] = kept
+	return wait
 }
 
 // AllowTyping rate-limits typing pings to 1/sec.
@@ -507,6 +560,7 @@ func (h *Hub) ForgetMember(roomID, memberID string) {
 	delete(h.online, memberID)
 	delete(h.offlineSince, memberID)
 	delete(h.reactionRate, memberID)
+	delete(h.chatRate, memberID)
 	delete(h.typingRate, memberID)
 	if w := h.wants[roomID]; w != nil {
 		delete(w, memberID)
@@ -520,6 +574,21 @@ func (h *Hub) ForgetRoom(roomID string) {
 	delete(h.rings, roomID)
 	delete(h.pausers, roomID)
 	delete(h.wants, roomID)
+	for id := range h.subs[roomID] {
+		h.cutOff(roomID, id)
+	}
+}
+
+// cutOff ends one client's stream after what is already queued for it. The
+// caller holds the lock.
+func (h *Hub) cutOff(roomID string, id uint64) {
+	if sub := h.subs[roomID][id]; sub != nil {
+		close(sub.ch)
+		delete(h.subs[roomID], id)
+		if len(h.subs[roomID]) == 0 {
+			delete(h.subs, roomID)
+		}
+	}
 }
 
 // Sweep prunes expired rate-limit entries and stale offline member telemetry.
@@ -529,6 +598,11 @@ func (h *Hub) Sweep(now int64) {
 	for id, times := range h.reactionRate {
 		if len(times) == 0 || now-times[len(times)-1] > 10_000 {
 			delete(h.reactionRate, id)
+		}
+	}
+	for id, times := range h.chatRate {
+		if len(times) == 0 || now-times[len(times)-1] >= chatWindowMS {
+			delete(h.chatRate, id)
 		}
 	}
 	for id, since := range h.offlineSince {

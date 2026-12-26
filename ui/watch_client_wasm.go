@@ -23,7 +23,8 @@ const (
 	watchSubStorageKey     = "ec-watch-subtitles"
 	watchPerfStorageKey    = "ec-watch-perf"
 	watchLeadStorageKey    = "ec-watch-lead"
-	watchNameStorageKey    = "ec-watch-name"
+	watchSoundStorageKey   = "ec-watch-sound"
+	watchOldNameStorageKey = "ec-watch-name" // once shared by the owner and the guests
 	watchChimeStorageKey   = "ec-watch-chime"
 	watchOverlayStorageKey = "ec-watch-overlays"
 	watchPanelStorageKey   = "ec-watch-panel"
@@ -70,18 +71,21 @@ type watchRuntime struct {
 	hasPlayback      bool
 	clockOffset      float64 // server time minus performance.now()
 	hasClock         bool
+	clockRun         int     // the newest calibration; older ones stop
 	netRTT           float64 // smoothed network RTT (ms) for adaptive sync deadband
 	leadSec          float64
-	lastJumpMS   float64
-	appliedRev   int64
-	nudging      bool
-	held         bool
-	autoMuted    bool
-	playPending  bool
-	playBlocked  bool
-	ytAskedAt    float64
-	settledTicks int
-	scrubbing    bool
+	lastJumpMS       float64
+	appliedRev       int64
+	nudging          bool
+	held             bool
+	autoMuted        bool
+	playPending      bool
+	playBlocked      bool
+	ytAskedAt        float64
+	settledTicks     int
+	scrubbing        bool
+	seekGoal         float64 // where the arrow keys have got to
+	hadSnapshot      bool
 	lastMsgID        int64
 	lastEventID      int64
 	tabID            string
@@ -96,20 +100,21 @@ type watchRuntime struct {
 	syncTimer       *watchTimer
 	spinTimer       *watchTimer
 	slowBufTimer    *watchTimer
-	clearBufTimer   *watchTimer
 	bufferTimer     *watchTimer
 	idleTimer       *watchTimer
 	retryTimer      *watchTimer
 	connectTimer    *watchTimer
 	mediaRetryTimer *watchTimer
 	scrubTimer      *watchTimer
+	seekTimer       *watchTimer
+	skipTimer       *watchTimer
 	errTimer        *watchTimer
 
-	bufferingSent  bool
-	healthReported string
-	struggled      bool
-	stallStamps    []float64 // recent buffering stall timestamps (for auto-lite on poor links)
-	saverByLite    bool
+	bufferingSent    bool
+	healthReported   string
+	struggled        bool
+	stallStamps      []float64 // recent buffering stall timestamps (for auto-lite on poor links)
+	saverByLite      bool
 	lastDropped      int
 	lastTotalFrame   int
 	lastFrameCheckAt float64
@@ -120,9 +125,9 @@ type watchRuntime struct {
 	disconnectedAt float64
 	hiddenAt       float64
 	stopWaiting    func()
-	bc          js.Value
-	audio       js.Value
-	cleanups    []func()
+	bc             js.Value
+	audio          js.Value
+	cleanups       []func()
 
 	pseudoFS     bool
 	shortScreen  bool
@@ -134,6 +139,10 @@ type watchRuntime struct {
 	typingOn     bool
 	typingTimers map[string]*watchTimer
 	floatCounter int
+
+	moveSeq   int // counts what this person asked of the video
+	chimedAt  float64
+	floatedAt float64
 
 	uploadFiles  map[string]js.Value
 	uploadXHR    js.Value
@@ -167,23 +176,14 @@ func newWatchRuntime(s *watchRoomState) *watchRuntime {
 				r.s.bufferKind.Set(kind)
 			}
 		})
+		if kind == "buffering" {
+			r.noteNetworkStall()
+		}
 	})
 	r.slowBufTimer = newWatchTimer(func() {
 		if !r.disposed && r.s.buffering.Peek() {
 			r.s.bufferSlow.Set(true)
 		}
-	})
-	r.clearBufTimer = newWatchTimer(func() {
-		if r.disposed {
-			return
-		}
-		r.batch(func() {
-			r.s.buffering.Set(false)
-			r.s.bufferSlow.Set(false)
-			if cur := r.s.bufferKind.Peek(); cur == "buffering" || cur == "seeking" {
-				r.s.bufferKind.Set("")
-			}
-		})
 	})
 	r.bufferTimer = newWatchTimer(func() {
 		if !r.disposed && !r.bufferingSent && r.s.connected.Peek() {
@@ -202,6 +202,22 @@ func newWatchRuntime(s *watchRoomState) *watchRuntime {
 	})
 	r.mediaRetryTimer = newWatchTimer(r.runMediaRetry)
 	r.scrubTimer = newWatchTimer(func() { r.scrubbing = false })
+	r.seekTimer = newWatchTimer(func() {
+		if r.disposed {
+			return
+		}
+		r.SeekTo(r.seekGoal)
+		// A slider that has the focus says its new value by itself.
+		if !watchFocused(`[data-ec="watch-seek"]`) && r.s.skipOn.Peek() {
+			r.s.skipSay.Set(r.s.skip.Peek().say(r.s.lang))
+		}
+	})
+	r.skipTimer = newWatchTimer(func() {
+		r.batch(func() {
+			r.s.skipOn.Set(false)
+			r.s.skipSay.Set("")
+		})
+	})
 	r.errTimer = newWatchTimer(func() { r.s.roomErr.Set("") })
 	r.loadPrefs()
 	return r
@@ -310,22 +326,28 @@ func (r *watchRuntime) listen(target js.Value, event string, fn func(js.Value)) 
 // batch makes one pass over the page of several changes.
 func (r *watchRuntime) batch(fn func()) { rx.Batch(r.ctx, fn) }
 
-func watchStored(key string) string {
-	ls := js.Global().Get("localStorage")
-	if isNil(ls) {
-		return ""
+// watchLocal uses the browser's storage, if there is one. Where it is full or
+// blocked, as in some private windows, every step may throw, even asking for it.
+// Go can recover only from what a call throws: a plain Get would end the
+// program, so it goes through Reflect.
+func watchLocal(use func(ls js.Value)) {
+	defer func() { _ = recover() }()
+	if ls := js.Global().Get("Reflect").Call("get", js.Global(), "localStorage"); !isNil(ls) {
+		use(ls)
 	}
-	if raw := ls.Call("getItem", key); raw.Type() == js.TypeString {
-		return raw.String()
-	}
-	return ""
+}
+
+func watchStored(key string) (value string) {
+	watchLocal(func(ls js.Value) {
+		if raw := ls.Call("getItem", key); raw.Type() == js.TypeString {
+			value = raw.String()
+		}
+	})
+	return value
 }
 
 func watchStore(key, value string) {
-	defer func() { _ = recover() }() // a full or blocked storage throws
-	if ls := js.Global().Get("localStorage"); !isNil(ls) {
-		ls.Call("setItem", key, value)
-	}
+	watchLocal(func(ls js.Value) { ls.Call("setItem", key, value) })
 }
 
 func perfNow() float64 { return js.Global().Get("performance").Call("now").Float() }
@@ -339,6 +361,9 @@ func (r *watchRuntime) loadPrefs() {
 			r.s.subSettings.Set(cleanSubSettings(sub))
 		}
 	}
+	sound := readWatchSound(watchStored(watchSoundStorageKey))
+	r.s.volume.Set(sound.Volume)
+	r.s.muted.Set(sound.Muted)
 	r.s.soundChime.Set(watchStored(watchChimeStorageKey) != "off")
 	r.s.hideOverlays.Set(watchStored(watchOverlayStorageKey) == "off")
 	r.s.panelOpen.Set(watchStored(watchPanelStorageKey) != "closed")
@@ -360,6 +385,7 @@ func (r *watchRuntime) SetChime(on bool) {
 	r.s.soundChime.Set(on)
 	watchStore(watchChimeStorageKey, onOff(on))
 	if on {
+		r.chimedAt = 0
 		r.playChime()
 	}
 }
@@ -532,7 +558,7 @@ func (r *watchRuntime) Start(ctx context.Context) {
 
 	// Someone who hasn't joined goes to the door without first being refused the
 	// room, which the browser would log as an error.
-	watchFetchStatus(func(st watch.LobbyStatus, err error) {
+	watchFetchStatus(r.s.roomCode, func(st watch.LobbyStatus, err error) {
 		if r.disposed {
 			return
 		}
@@ -541,7 +567,6 @@ func (r *watchRuntime) Start(ctx context.Context) {
 			r.connect()
 			return
 		}
-		r.s.loaded.Set(true)
 		r.atDoor(st)
 	})
 }
@@ -579,7 +604,7 @@ func (r *watchRuntime) Destroy() {
 	for _, t := range r.typingTimers {
 		t.release()
 	}
-	for _, t := range []*watchTimer{r.subTimer, r.syncTimer, r.spinTimer, r.slowBufTimer, r.clearBufTimer, r.bufferTimer, r.idleTimer, r.retryTimer, r.connectTimer, r.mediaRetryTimer, r.scrubTimer, r.errTimer} {
+	for _, t := range []*watchTimer{r.subTimer, r.syncTimer, r.spinTimer, r.slowBufTimer, r.bufferTimer, r.idleTimer, r.retryTimer, r.connectTimer, r.mediaRetryTimer, r.scrubTimer, r.seekTimer, r.skipTimer, r.errTimer} {
 		t.release()
 	}
 	if !isNil(r.bc) {
@@ -717,7 +742,7 @@ func (r *watchRuntime) rest() {
 	// Controls that hold the focus, an open settings box or a paused video keep
 	// them on screen.
 	active := js.Global().Get("document").Get("activeElement")
-	busy := !isNil(active) && !isNil(active.Call("closest", `[data-ec="watch-deck"], [data-ec="watch-settings"]`)) && active.Call("matches", ":focus-visible").Bool()
+	busy := !isNil(active) && !isNil(active.Call("closest", `[data-ec="watch-deck"], [data-ec="watch-settings"], [data-ec="watch-dock"]`)) && active.Call("matches", ":focus-visible").Bool()
 	if busy || r.s.settings.Peek() || !r.s.playing.Peek() || r.s.held.Peek() {
 		r.idleTimer.after(3500)
 		return
@@ -754,33 +779,76 @@ func (r *watchRuntime) setPseudoFS(on bool) {
 	r.updateShape()
 }
 
-// shortcut handles the keys a video player usually has.
+// watchFocusKinds tells watchShortcut where a key was pressed. The first that
+// the target is, or lies in, counts.
+var watchFocusKinds = []struct{ kind, selector string }{
+	{"dialog", `[role="dialog"], dialog`},
+	{"slider", `input[type="range"], [role="slider"]`},
+	{"choice", `[role="tab"], [role="radio"], input[type="radio"]`},
+	{"press", `button, a[href], summary, [role="switch"], input[type="checkbox"], input[type="file"]`},
+	{"field", `input, textarea, select, [contenteditable]`},
+}
+
+// shortcut handles the keys a video player usually has. A browser that fills in
+// a form sends key events without a key, so nothing is taken for granted here.
 func (r *watchRuntime) shortcut(e js.Value) {
-	if e.Get("ctrlKey").Bool() || e.Get("metaKey").Bool() || e.Get("altKey").Bool() || e.Get("defaultPrevented").Bool() || !r.s.inTheater(rx.Untracked()) {
+	is := func(field string) bool { return e.Get(field).Truthy() }
+	key := e.Get("key")
+	if key.Type() != js.TypeString || is("ctrlKey") || is("metaKey") || is("altKey") || is("defaultPrevented") || is("isComposing") || !r.s.inTheater(rx.Untracked()) {
 		return
 	}
-	if t := e.Get("target"); !isNil(t) && t.Get("closest").Type() == js.TypeFunction &&
-		!isNil(t.Call("closest", `input, textarea, select, button, a, [contenteditable], [role="dialog"], [role="radio"], [role="tab"]`)) {
-		if key := e.Get("key").String(); key != "Escape" {
-			return
+	press := watchKeyPress{Key: key.String(), Repeat: is("repeat"), Shift: is("shiftKey")}
+	if t := e.Get("target"); !isNil(t) && t.Get("closest").Type() == js.TypeFunction {
+		for _, k := range watchFocusKinds {
+			if !isNil(t.Call("closest", k.selector)) {
+				press.In = k.kind
+				break
+			}
 		}
 	}
-	switch strings.ToLower(e.Get("key").String()) {
-	case " ", "k":
+	if press.In != "field" && press.In != "dialog" {
+		r.Poke() // any key brings the controls back, or a keyboard couldn't reach them
+	}
+	switch watchShortcut(press) {
+	case "play":
 		e.Call("preventDefault")
 		r.PressPlay()
-	case "f":
-		r.ToggleFullscreen()
-	case "m":
+	case "mute":
 		r.ToggleMute()
+	case "fullscreen":
+		r.ToggleFullscreen()
+	case "back":
+		e.Call("preventDefault")
+		r.SeekBy(-watchSeekStep)
+	case "forward":
+		e.Call("preventDefault")
+		r.SeekBy(watchSeekStep)
 	case "escape":
-		if r.pseudoFS {
-			r.setPseudoFS(false)
-		}
-	default:
-		return
+		r.escape()
+	case "escapeField":
+		r.closeSettings()
 	}
-	r.Poke()
+}
+
+func (r *watchRuntime) closeSettings() bool {
+	if !r.s.settings.Peek() {
+		return false
+	}
+	r.s.settings.Set(false)
+	watchFocus(`[data-ec="watch-settings-btn"]`)
+	return true
+}
+
+// escape closes what lies on top, one thing for each press.
+func (r *watchRuntime) escape() {
+	switch {
+	case r.closeSettings():
+	case r.s.immersive.Peek() && r.s.sideOpen.Peek():
+		r.s.sideOpen.Set(false)
+		watchFocus(`[data-ec="watch-side-toggle"]`)
+	case r.pseudoFS:
+		r.setPseudoFS(false)
+	}
 }
 
 // ---------- Clock ----------
@@ -789,10 +857,12 @@ func (r *watchRuntime) shortcut(e js.Value) {
 // most: they had the least time to go wrong.
 func (r *watchRuntime) calibrateClock(samples int) {
 	type sample struct{ rtt, offset float64 }
+	r.clockRun++
+	run := r.clockRun
 	var got []sample
 	var step func(int)
 	step = func(left int) {
-		if r.disposed {
+		if r.disposed || run != r.clockRun {
 			return
 		}
 		if left > 0 {
@@ -803,12 +873,7 @@ func (r *watchRuntime) calibrateClock(samples int) {
 					ServerTime int64 `json:"serverTime"`
 				}
 				if err == nil && json.Unmarshal([]byte(body), &out) == nil && out.ServerTime > 0 {
-					rtt := back - sent
-					// Reject congested/queued pings once we already have a clock offset
-					// so a Range download spike can never poison playback sync.
-					if !r.hasClock || rtt < 1500 {
-						got = append(got, sample{rtt, float64(out.ServerTime) - (sent+back)/2})
-					}
+					got = append(got, sample{back - sent, float64(out.ServerTime) - (sent+back)/2})
 				}
 				step(left - 1)
 			})
@@ -826,20 +891,17 @@ func (r *watchRuntime) calibrateClock(samples int) {
 		} else {
 			r.netRTT = r.netRTT*0.7 + chosen.rtt*0.3
 		}
-		if r.hasClock && math.Abs(chosen.offset-r.clockOffset) > 500 && chosen.rtt > 250 {
-			return
-		}
-		r.nudgeClock(chosen.offset, 0.2)
+		r.nudgeClock(chosen.offset, chosen.rtt)
 	}
 	step(samples)
 }
 
-func (r *watchRuntime) nudgeClock(offset, weight float64) {
+func (r *watchRuntime) nudgeClock(offset, rtt float64) {
 	if !r.hasClock {
 		r.clockOffset, r.hasClock = offset, true
 		return
 	}
-	r.clockOffset = r.clockOffset*(1-weight) + offset*weight
+	r.clockOffset = watchClockStep(r.clockOffset, offset, rtt)
 }
 
 func (r *watchRuntime) serverNowMS() int64 {
@@ -964,15 +1026,8 @@ func (r *watchRuntime) connect() {
 			return
 		}
 		switch resp.Get("status").Int() {
-		case 401, 403, 404: // not in the room yet: the door is on screen instead
-			r.teardownPlayer() // the video would play on without its page
-			r.batch(func() {
-				r.s.loaded.Set(true)
-				r.s.joined.Set(false)
-				r.s.connected.Set(false)
-				r.s.reconnecting.Set(false)
-			})
-			r.checkDoor()
+		case 401, 403, 404: // not in the room
+			r.outside()
 		default:
 			r.lost(c)
 		}
@@ -982,6 +1037,17 @@ func (r *watchRuntime) connect() {
 			r.lost(c)
 		}
 	})
+}
+
+// outside puts the door on screen in place of the room.
+func (r *watchRuntime) outside() {
+	r.teardownPlayer() // the video would play on without its page
+	r.batch(func() {
+		r.s.joined.Set(false)
+		r.s.connected.Set(false)
+		r.s.reconnecting.Set(false)
+	})
+	r.checkDoor()
 }
 
 func (r *watchRuntime) openStream(c *watchConn, resp js.Value) {
@@ -1092,8 +1158,8 @@ func (r *watchRuntime) handleEvent(c *watchConn, name string, data []byte) {
 			return
 		}
 		if c.first && snap.ServerTime > 0 {
-			if rtt := r.sseLastByte - c.sentAt; rtt >= 0 && rtt < 1000 {
-				r.nudgeClock(float64(snap.ServerTime)-(c.sentAt+r.sseLastByte)/2, 0.15)
+			if rtt := r.sseLastByte - c.sentAt; rtt >= 0 {
+				r.nudgeClock(float64(snap.ServerTime)-(c.sentAt+r.sseLastByte)/2, rtt)
 			}
 		}
 		r.batch(func() { r.applySnapshot(snap, name == "snapshot") })
@@ -1132,9 +1198,19 @@ func (r *watchRuntime) handleEvent(c *watchConn, name string, data []byte) {
 		var p struct {
 			MemberID string `json:"memberId"`
 			Left     bool   `json:"left"`
+			Denied   bool   `json:"denied"`
 		}
-		if json.Unmarshal(data, &p) == nil && p.MemberID == r.s.youID.Peek() && !p.Left {
-			r.end("kicked")
+		if json.Unmarshal(data, &p) == nil && p.MemberID == r.s.youID.Peek() && !r.ended {
+			switch {
+			case p.Left: // in another tab
+				c.abort()
+				r.conn = nil
+				r.outside()
+			case p.Denied:
+				r.end("denied")
+			default:
+				r.end("kicked")
+			}
 		}
 
 	case "closed":
@@ -1165,7 +1241,12 @@ func (r *watchRuntime) applySnapshot(snap watch.RoomSnapshot, full bool) {
 	s.hasPin.Set(snap.HasPin)
 	s.requireApproval.Set(snap.RequireApproval)
 	s.members.SetAll(snap.Members)
+	if r.hadSnapshot && len(snap.Pending) > s.pending.PeekLen() && s.soundChime.Peek() {
+		r.playChime() // someone is at the door
+	}
 	s.pending.SetAll(snap.Pending)
+	s.removed.SetAll(snap.Removed)
+	s.hostAway.Set(snap.HostAway)
 	s.pausedBy.Set(snap.PausedBy)
 
 	names, mine := "", false
@@ -1185,9 +1266,22 @@ func (r *watchRuntime) applySnapshot(snap watch.RoomSnapshot, full bool) {
 	s.bufferingIDs.Set(slices.Clone(snap.Buffering))
 
 	if full {
+		missed := 0
 		for _, m := range snap.Messages {
-			r.addMessage(m)
+			if r.addMessage(m) && m.AuthorID != snap.YouID {
+				missed++
+			}
 		}
+		// What was said while the connection was down counts as unread; what was
+		// said before someone came in doesn't.
+		if missed > 0 && r.hadSnapshot {
+			if s.tab.Peek() != "chat" || !s.panelShown(rx.Untracked()) {
+				s.unread.Set(s.unread.Peek() + missed)
+			} else if s.chatAway.Peek() {
+				s.chatNew.Set(true)
+			}
+		}
+		r.hadSnapshot = r.hadSnapshot || snap.YouApproved
 	}
 
 	// A new revision is a play, pause or seek for everyone: it ends "Pause me",
@@ -1288,6 +1382,13 @@ func (r *watchRuntime) floatReaction(rxn watch.Reaction) {
 	if r.s.hideOverlays.Peek() || js.Global().Get("document").Get("hidden").Bool() {
 		return
 	}
+	if now := perfNow(); r.s.liteActive.Peek() {
+		// A burst of them is what stalls the video on a weak phone.
+		if now-r.floatedAt < 400 {
+			return
+		}
+		r.floatedAt = now
+	}
 	r.floatCounter++
 	rnd := js.Global().Get("Math").Call("random").Float()
 	item := watchFloatItemData{
@@ -1378,6 +1479,11 @@ func (r *watchRuntime) showTyping(memberID string, on bool) {
 }
 
 func (r *watchRuntime) playChime() {
+	now := perfNow()
+	if r.chimedAt > 0 && now-r.chimedAt < 1500 {
+		return // one will do for a lively chat
+	}
+	r.chimedAt = now
 	if isNil(r.audio) {
 		ctor := js.Global().Get("AudioContext")
 		if isNil(ctor) {
@@ -1394,16 +1500,16 @@ func (r *watchRuntime) playChime() {
 		watchThen(ac.Call("resume"), nil, nil)
 		return
 	}
-	osc, gain, now := ac.Call("createOscillator"), ac.Call("createGain"), ac.Get("currentTime").Float()
+	osc, gain, at := ac.Call("createOscillator"), ac.Call("createGain"), ac.Get("currentTime").Float()
 	osc.Set("type", "sine")
-	osc.Get("frequency").Call("setValueAtTime", 660, now)
-	osc.Get("frequency").Call("exponentialRampToValueAtTime", 880, now+0.09)
-	gain.Get("gain").Call("setValueAtTime", 0.06, now)
-	gain.Get("gain").Call("exponentialRampToValueAtTime", 0.0001, now+0.22)
+	osc.Get("frequency").Call("setValueAtTime", 660, at)
+	osc.Get("frequency").Call("exponentialRampToValueAtTime", 880, at+0.09)
+	gain.Get("gain").Call("setValueAtTime", 0.06, at)
+	gain.Get("gain").Call("exponentialRampToValueAtTime", 0.0001, at+0.22)
 	osc.Call("connect", gain)
 	gain.Call("connect", ac.Get("destination"))
-	osc.Call("start", now)
-	osc.Call("stop", now+0.23)
+	osc.Call("start", at)
+	osc.Call("stop", at+0.23)
 }
 
 // ---------- Commands ----------
@@ -1445,6 +1551,11 @@ func (r *watchRuntime) send(cmd watch.RoomCommand, quiet bool) {
 }
 
 func (r *watchRuntime) sendAttempt(cmd watch.RoomCommand, quiet, allowRetry bool) {
+	moves := cmd.Type == "play" || cmd.Type == "pause" || cmd.Type == "seek"
+	if moves {
+		r.moveSeq++
+	}
+	seq := r.moveSeq
 	fetchJSON(r.roomURL(""), "POST", cmd, func(status int, body string, err error) {
 		if r.disposed || (err == nil && status < 400) {
 			return
@@ -1452,7 +1563,8 @@ func (r *watchRuntime) sendAttempt(cmd watch.RoomCommand, quiet, allowRetry bool
 		transient := err != nil || status == 502 || status == 503 || status == 504
 		if allowRetry && transient && isRetryableWatchCmd(cmd.Type) && watchIsOnline() {
 			watchAfter(700, func() {
-				if !r.disposed && !r.ended {
+				// An old seek sent again would undo what was pressed since.
+				if !r.disposed && !r.ended && (!moves || seq == r.moveSeq) {
 					r.sendAttempt(cmd, quiet, false)
 				}
 			})
@@ -1470,13 +1582,36 @@ func (r *watchRuntime) fail(code string) {
 	}
 	r.s.roomErr.Set(code)
 	r.errTimer.after(6000)
+	r.Poke() // it stands among the controls, which may be resting
+}
+
+func (r *watchRuntime) Fail(code string) { r.fail(code) }
+
+// SendThen sends a command and says how it went: "" or an error code, which is
+// on screen by then.
+func (r *watchRuntime) SendThen(cmd watch.RoomCommand, done func(errCode string)) {
+	fetchJSON(r.roomURL(""), "POST", cmd, func(status int, body string, err error) {
+		if r.disposed {
+			return
+		}
+		code := ""
+		if err != nil || status >= 400 {
+			code = errCode(body, err)
+			r.fail(code)
+		}
+		done(code)
+	})
 }
 
 // checkDoor finds out whether the site is locked, and if so waits for it to
 // open instead of asking again and again.
 func (r *watchRuntime) checkDoor() {
-	watchFetchStatus(func(st watch.LobbyStatus, err error) {
-		if !r.disposed && err == nil {
+	watchFetchStatus(r.s.roomCode, func(st watch.LobbyStatus, err error) {
+		switch {
+		case r.disposed:
+		case err != nil:
+			r.s.loaded.Set(true) // the form says what is wrong once it is sent
+		default:
 			r.atDoor(st)
 		}
 	})
@@ -1485,49 +1620,70 @@ func (r *watchRuntime) checkDoor() {
 // atDoor shows the form, or while the site is locked the wait for it.
 func (r *watchRuntime) atDoor(st watch.LobbyStatus) {
 	locked := st.SiteLocked && !st.IsOwner
-	r.s.siteLocked.Set(locked)
+	// All at once, so that the form starts with the right name and fields.
+	r.batch(func() {
+		r.s.isOwner.Set(st.IsOwner)
+		if st.NeedsPin {
+			r.s.needsPin.Set(true)
+		}
+		r.s.siteLocked.Set(locked)
+		r.s.loaded.Set(true)
+	})
 	if !locked || r.stopWaiting != nil {
 		return
 	}
 	r.stopWaiting = watchOpenWaitingSSE(func() {
 		r.stopWaiting = nil
-		if !r.disposed {
-			r.s.siteLocked.Set(false)
+		if r.disposed {
+			return
 		}
+		// Only now does the server say whether this room has a PIN.
+		watchFetchStatus(r.s.roomCode, func(st watch.LobbyStatus, err error) {
+			switch {
+			case r.disposed:
+			case err != nil:
+				r.s.siteLocked.Set(false)
+			default:
+				r.atDoor(st)
+			}
+		})
 	})
 }
 
 func (r *watchRuntime) JoinRoom(name, pin string, done func(errCode string)) {
-	watchSaveName(name)
 	fetchJSON("/watch/api/rooms", "POST", map[string]any{"roomId": r.s.roomCode, "name": name, "pin": pin}, func(status int, body string, err error) {
 		if r.disposed {
 			return
 		}
-		if err != nil || status >= 400 {
-			code := errCode(body, err)
+		if code := joinRefusal(status, body, err); code != "" {
 			switch code {
 			case "pin_required":
-				if !r.s.needsPin.Peek() {
-					r.s.needsPin.Set(true)
-				} else {
-					code = "pin_wrong"
-				}
+				r.s.needsPin.Set(true)
 			case "site_locked":
 				r.checkDoor()
 			}
 			done(code)
 			return
 		}
+		watchSaveName(r.s.isOwner.Peek(), name)
 		done("")
 		r.reconnect()
 	})
 }
 
-// Leave tells the room, then goes on; a slow answer doesn't hold anyone back.
+// Leave tells the room, then goes on. It waits a moment for the answer, or the
+// lobby would still list the room; a slow one doesn't hold anyone back.
 func (r *watchRuntime) Leave(then func()) {
 	r.ended = true
-	r.send(watch.RoomCommand{Type: "leave"}, true)
-	then()
+	gone := false
+	once := func() {
+		if !gone {
+			gone = true
+			then()
+		}
+	}
+	fetchJSON(r.roomURL(""), "POST", watch.RoomCommand{Type: "leave"}, func(int, string, error) { once() })
+	watchAfter(800, once)
 }
 
 func (r *watchRuntime) CloseRoom(then func()) {
@@ -1559,7 +1715,9 @@ func (r *watchRuntime) PressPlay() {
 	case s.playing.Peek():
 		r.HoldLocal()
 	case s.media.Peek() == nil:
-		s.showTab("library")
+		if s.isHost(u) { // a guest has nothing to choose there
+			s.showTab("library")
+		}
 	case s.canControlPlaySeek(u):
 		// This press lets the browser play sound; the server's answer comes too
 		// late to count as one.

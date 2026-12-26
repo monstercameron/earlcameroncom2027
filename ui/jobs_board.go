@@ -3,6 +3,8 @@ package ui
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"time"
 
@@ -16,14 +18,24 @@ import (
 )
 
 func loadJobsBoard(ctx context.Context, rc *router.Context) (JobsQueryOut, error) {
-	return JobsQuery.Call(ctx, jobsFilterFromRC(rc, 0))
+	in := jobsFilterFromRC(rc, 0)
+	in.Stage = "" // here the stage picks a column, it does not filter
+	in.StageRows = map[string]int{}
+	for _, st := range jobStages {
+		in.StageRows[st.ID] = jobsColumnFirst
+	}
+	return JobsQuery.Call(ctx, in)
 }
 
-// jobsColumnFirst is how many cards a column draws at first. A column can hold
-// seventy, and nobody reads past the first screens of a sorted list.
-const jobsColumnFirst = 20
+// jobsColumnFirst is how many cards a column has at first, and jobsColumnMore how
+// many its button adds. A column can hold thousands, and nobody reads past the
+// first screens of a sorted list, so the rest stay on the server.
+const (
+	jobsColumnFirst = 20
+	jobsColumnMore  = 100
+)
 
-// jobsBoard is the state of /jobs: every job that matches, in six columns.
+// jobsBoard is the state of /jobs: the first jobs of each stage, in six columns.
 type jobsBoard struct {
 	ctx     context.Context
 	data    *rx.Signal[JobsQueryOut]
@@ -31,7 +43,8 @@ type jobsBoard struct {
 	toaster *widgets.Toaster
 	density *rx.Signal[string]
 	stage   *rx.Signal[string]         // the one stage a phone shows
-	limit   map[string]*rx.Signal[int] // how many cards each column draws
+	limit   map[string]*rx.Signal[int] // how many cards each column has
+	more    *rx.Signal[string]         // the column that waits for more cards
 	picked  *rx.Signal[int64]          // the card the keyboard is on, or the drawer is open for
 	drawer  *rx.Signal[bool]
 	jobID   *rx.Signal[int64]
@@ -45,20 +58,47 @@ func jobsCardID(id int64) string { return "job-" + strconv.FormatInt(id, 10) }
 
 // refresh asks for the board again. Only the latest answer counts: a slow one
 // must not undo what was filtered or moved since.
-func (b *jobsBoard) refresh() {
+func (b *jobsBoard) refresh() { b.ask(nil) }
+
+// ask is refresh, and runs then, if set, once the answer is on the page.
+func (b *jobsBoard) ask(then func()) {
 	b.asked++
 	mine := b.asked
 	in := b.filters.in()
+	in.StageRows = map[string]int{}
+	for id, n := range b.limit {
+		in.StageRows[id] = n.Peek()
+	}
 	app.Go(b.ctx, func(ctx context.Context) {
 		res, err := JobsQuery.Call(ctx, in)
 		if mine != b.asked {
 			return
 		}
+		b.more.Set("")
 		if err != nil {
 			jobsFailed(b.toaster, "The board could not be refreshed", err)
 			return
 		}
 		b.data.Set(res)
+		if then != nil {
+			then()
+		}
+	})
+}
+
+// showMore gets the next cards of a column, and puts the keyboard on the first of
+// them: the button it was on moves away, or is gone.
+func (b *jobsBoard) showMore(stage string) {
+	if b.more.Peek() != "" {
+		return
+	}
+	had, _ := b.column(rx.Untracked(), stage)
+	b.more.Set(stage)
+	b.limit[stage].Set(len(had) + jobsColumnMore)
+	b.ask(func() {
+		if cards, _ := b.column(rx.Untracked(), stage); len(cards) > len(had) {
+			rx.After(b.ctx, 50*time.Millisecond, func() { jobsFocusByID(jobsCardID(cards[len(had)].ID)) })
+		}
 	})
 }
 
@@ -74,12 +114,18 @@ func (b *jobsBoard) find(id int64) (JobCardOut, bool) {
 // put changes one card at once, before the server has answered.
 func (b *jobsBoard) put(card JobCardOut) {
 	b.asked++ // an answer that is on its way is older than this
+	b.more.Set("")
 	d := b.data.Peek()
-	d.Jobs = append([]JobCardOut(nil), d.Jobs...)
-	for i := range d.Jobs {
-		if d.Jobs[i].ID == card.ID {
-			d.Jobs[i] = card
+	d.Jobs, d.StageCounts = slices.Clone(d.Jobs), maps.Clone(d.StageCounts)
+	for i, old := range d.Jobs {
+		if old.ID != card.ID {
+			continue
 		}
+		if old.Stage != card.Stage && d.StageCounts != nil {
+			d.StageCounts[old.Stage]--
+			d.StageCounts[card.Stage]++
+		}
+		d.Jobs[i] = card
 	}
 	b.data.Set(d)
 }
@@ -130,15 +176,16 @@ func (b *jobsBoard) open(id int64) {
 	b.drawer.Set(true)
 }
 
-// column are the cards of a stage that are drawn.
+// column are the cards of a stage that are here, and how many jobs it has.
 func (b *jobsBoard) column(t *rx.Track, stage string) (cards []JobCardOut, total int) {
-	for _, j := range b.data.Get(t).Jobs {
+	d := b.data.Get(t)
+	for _, j := range d.Jobs {
 		if j.Stage == stage {
 			cards = append(cards, j)
 		}
 	}
-	total = len(cards)
-	if n := b.limit[stage].Get(t); n < total {
+	total = max(len(cards), d.StageCounts[stage])
+	if n := b.limit[stage].Get(t); n < len(cards) {
 		cards = cards[:n]
 	}
 	return cards, total
@@ -180,6 +227,9 @@ func (b *jobsBoard) key(e h.Event) {
 		}
 		return
 	}
+	if jobsFocusIn(jobsOwnLetters) {
+		return
+	}
 	switch e.Key() {
 	case "j", "J":
 		b.step(1)
@@ -202,7 +252,7 @@ func (b *jobsBoard) key(e h.Event) {
 func jobsCardSame(a, b JobCardOut) bool {
 	return a.ID == b.ID && a.UpdatedAt == b.UpdatedAt && a.Status == b.Status && a.Stage == b.Stage && a.Priority == b.Priority &&
 		a.HasScore == b.HasScore && a.Score == b.Score && a.FollowUpDate == b.FollowUpDate && a.FollowUpInDays == b.FollowUpInDays &&
-		a.AppliedDate == b.AppliedDate && a.NextAction == b.NextAction && a.PostingState == b.PostingState && a.SalaryDisplay == b.SalaryDisplay &&
+		a.AppliedDate == b.AppliedDate && a.Deadline == b.Deadline && a.DeadlineInDays == b.DeadlineInDays && a.NextAction == b.NextAction && a.PostingState == b.PostingState && a.SalaryDisplay == b.SalaryDisplay &&
 		a.HasTailoredResume == b.HasTailoredResume && a.NextInterviewAt == b.NextInterviewAt && a.Title == b.Title && a.Company == b.Company &&
 		jobsWork(a) == jobsWork(b) && jobsMissing(a) == jobsMissing(b)
 }
@@ -250,7 +300,7 @@ func (b *jobsBoard) card(ctx context.Context, item rx.Read[JobCardOut]) h.Node {
 		h.Key(func(t *rx.Track) string {
 			// The item only changes when the card would look different.
 			j := item.Get(t)
-			return fmt.Sprint(j.UpdatedAt, j.Status, j.Priority, j.Score, j.FollowUpDate, j.AppliedDate, j.NextAction, j.PostingState, j.HasTailoredResume, j.NextInterviewAt, j.Title)
+			return fmt.Sprint(j.UpdatedAt, j.Status, j.Priority, j.Score, j.FollowUpDate, j.AppliedDate, j.Deadline, j.DeadlineInDays, j.NextAction, j.PostingState, j.HasTailoredResume, j.NextInterviewAt, j.Title)
 		}, func(ctx context.Context, _ string) h.Node { return b.face(ctx, item.Peek()) }),
 	)
 }
@@ -266,6 +316,10 @@ func (b *jobsBoard) face(ctx context.Context, j JobCardOut) h.Node {
 	// The column already says the stage; only another status is news.
 	if st := jobsStageOf(j.Status); j.Status != st.DefaultStatus && j.Status != "" {
 		flags = append(flags, h.Strong(h.T(j.Status)))
+	}
+	// A date weeks away is no news on a card. What closes soon goes first.
+	if tone, text := jobsDeadlineMark(j); tone != "none" && text != "" {
+		flags = append(flags, jobsSignalNode(tone, text))
 	}
 	for _, n := range jobsSignals(j) {
 		flags = append(flags, n)
@@ -287,6 +341,7 @@ func (b *jobsBoard) face(ctx context.Context, j JobCardOut) h.Node {
 
 func (b *jobsBoard) col(ctx context.Context, st jobStageInfo) h.Node {
 	total := func(t *rx.Track) int { _, n := b.column(t, st.ID); return n }
+	rest := func(t *rx.Track) int { cards, n := b.column(t, st.ID); return n - len(cards) }
 	return h.Section(jobsKanbanCol.Sheet(), h.Data("jobs-col", "true"), h.Data("jobs-stage", st.ID), h.Aria("labelledby", "jobs-col-"+st.ID),
 		h.BindAttr("data-here", func(t *rx.Track) string { return jobsBoolAttr(b.stage.Get(t) == st.ID) }),
 		h.BindAttr("data-drop-over", func(t *rx.Track) string { return jobsBoolAttr(b.over.Get(t) == st.ID) }),
@@ -325,10 +380,11 @@ func (b *jobsBoard) col(ctx context.Context, st jobStageInfo) h.Node {
 					return "No jobs in this stage"
 				}))
 			}),
-			h.If(func(t *rx.Track) bool { return total(t) > b.limit[st.ID].Get(t) }, func(ctx context.Context) h.Node {
+			h.If(func(t *rx.Track) bool { return rest(t) > 0 }, func(ctx context.Context) h.Node {
 				return h.Div(jobsMoreBox.Sheet(), kit.Button(ctx, kit.ButtonOpts{
-					Label:   kit.Fn(func(t *rx.Track) string { return fmt.Sprintf("Show %d more", total(t)-b.limit[st.ID].Get(t)) }),
-					Variant: kit.Ghost, Common: kit.Common{Size: kit.SizeSm}, OnClick: func() { b.limit[st.ID].Set(1 << 20) },
+					Label:   kit.Fn(func(t *rx.Track) string { return fmt.Sprintf("Show %d more", min(jobsColumnMore, rest(t))) }),
+					Variant: kit.Ghost, Common: kit.Common{Size: kit.SizeSm}, OnClick: func() { b.showMore(st.ID) },
+					Busy: func(t *rx.Track) bool { return b.more.Get(t) == st.ID }, BusyLabel: kit.Lit("Loading…"),
 				}))
 			}),
 		),
@@ -339,7 +395,7 @@ func JobsBoardPage(ctx context.Context, rc *router.Context, data rx.Read[JobsQue
 	b := &jobsBoard{
 		ctx: ctx, data: rx.NewEqual(data.Peek(), func(a, b JobsQueryOut) bool { return false }), filters: newJobsFilters(rc),
 		toaster: widgets.NewToaster(ctx, widgets.ToasterOpts{Position: widgets.ToastBottomEnd}),
-		density: rx.New("detailed"), stage: rx.New("leads"), limit: map[string]*rx.Signal[int]{},
+		density: rx.New("detailed"), stage: rx.New("leads"), limit: map[string]*rx.Signal[int]{}, more: rx.New(""),
 		picked: rx.New(int64(0)), drawer: rx.New(false), jobID: rx.New(int64(0)), newLead: rx.New(false),
 		dragged: rx.New(int64(0)), over: rx.New(""),
 	}
@@ -358,7 +414,13 @@ func JobsBoardPage(ctx context.Context, rc *router.Context, data rx.Read[JobsQue
 	}
 	f := b.filters
 	f.stage.Set("") // here the stage picks a column, it does not filter
-	f.changed = b.refresh
+	f.changed = func() {
+		// Other jobs: each column starts from its top again.
+		for _, n := range b.limit {
+			n.Set(jobsColumnFirst)
+		}
+		b.refresh()
+	}
 	f.own = func() map[string]string {
 		own := map[string]string{"density": "", "stage": ""}
 		if b.density.Peek() == "compact" {
@@ -406,6 +468,7 @@ func JobsBoardPage(ctx context.Context, rc *router.Context, data rx.Read[JobsQue
 					jobsFactText(stat(func(s JobsStatsOut) int { return s.ActivePipeline }), "in progress"),
 					jobsFactToggle(stat(func(s JobsStatsOut) int { return s.OverdueFollowUps }), "overdue", is(f.follow, "overdue"), func() { f.toggle(f.follow, "overdue") }),
 					jobsFactToggle(stat(func(s JobsStatsOut) int { return s.DueThisWeek }), "due this week", is(f.follow, "week"), func() { f.toggle(f.follow, "week") }),
+					jobsFactLink("/jobs/today", stat(func(s JobsStatsOut) int { return s.TodayOpen }), "to do today"),
 					jobsFactLink("/jobs/triage", stat(func(s JobsStatsOut) int { return s.UnreviewedLeads }), "to triage"),
 				),
 			),
@@ -425,7 +488,7 @@ func JobsBoardPage(ctx context.Context, rc *router.Context, data rx.Read[JobsQue
 			),
 			h.Div(jobsCountRow.Sheet(),
 				h.Span(h.Role("status"), h.Text(func(t *rx.Track) string {
-					n := len(b.data.Get(t).Jobs)
+					n := b.data.Get(t).Total
 					if f.active(t) > 0 {
 						return jobsCount(n, "job matches", "jobs match")
 					}

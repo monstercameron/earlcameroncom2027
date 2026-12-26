@@ -27,7 +27,7 @@ var watchTabs = []struct{ id, icon, label string }{
 // edge in full screen. A tab is built the first time it is opened and kept
 // after that, so going back to the chat doesn't build every message again.
 func (r *watchRoom) panel(ctx context.Context) h.Node {
-	tabs := []h.Item{watchTabBar.Sheet(), h.Data("ec", "watch-tabs"), h.Attr("role", "tablist"), h.Attr("aria-label", r.t("panelLabel")),
+	tabs := []h.Item{watchTabList.Sheet(), h.Attr("role", "tablist"), h.Attr("aria-label", r.t("panelLabel")),
 		h.OnKeyDown(func(e h.Event) {
 			at := slices.IndexFunc(watchTabs, func(t struct{ id, icon, label string }) bool { return t.id == r.tab.Peek() })
 			switch e.Key() {
@@ -82,14 +82,18 @@ func (r *watchRoom) panel(ctx context.Context) h.Node {
 			h.If(opened.Get, build[tb.id]),
 		))
 	}
-	tabs = append(tabs, h.Button(watchTabClose.Sheet(), h.Attr("type", "button"), h.Data("ec", "watch-side-close"), h.Attr("aria-label", r.t("closePanel")), h.OnClick(func(h.Event) { r.sideOpen.Set(false) }), wicon(ctx, "close")))
-	return h.Aside(append(slices.Insert(panels, 2, h.Item(h.Div(tabs...))), h.Attr("aria-label", r.t("panelLabel")))...)
+	bar := h.Div(watchTabBar.Sheet(), h.Data("ec", "watch-tabs"), h.Div(tabs...),
+		h.Button(watchTabClose.Sheet(), h.Attr("type", "button"), h.Data("ec", "watch-side-close"), h.Attr("aria-label", r.t("closePanel")), h.OnClick(func(h.Event) {
+			r.sideOpen.Set(false)
+			watchFocus(`[data-ec="watch-side-toggle"]`)
+		}), wicon(ctx, "close")))
+	return h.Aside(append(slices.Insert(panels, 2, h.Item(bar)), h.Attr("aria-label", r.t("panelLabel")))...)
 }
 
 // ---------- Chat ----------
 
 func (r *watchRoom) chatPanel(ctx context.Context) h.Node {
-	reactions := []h.Item{watchReacts.Sheet(), h.Data("ec", "watch-reacts"), h.Attr("role", "toolbar"), h.Attr("aria-label", r.t("reactionsLabel"))}
+	reactions := []h.Item{watchReacts.Sheet(), h.Data("ec", "watch-reacts"), h.Attr("role", "group"), h.Attr("aria-label", r.t("reactionsLabel"))}
 	for _, e := range watch.Reactions {
 		reactions = append(reactions, r.reactBtn(e))
 	}
@@ -112,6 +116,10 @@ func (r *watchRoom) chatPanel(ctx context.Context) h.Node {
 		h.Div(watchChatFoot.Sheet(),
 			h.If(r.chatNew.Get, func(ctx context.Context) h.Node {
 				return h.Button(watchNewPill.Sheet(), h.Attr("type", "button"), h.OnClick(func(h.Event) { r.rt.ScrollChat(0) }), h.T(r.t("newMessages")))
+			}),
+			// The phone's keyboard hides the controls, and with them what went wrong.
+			h.If(func(t *rx.Track) bool { return r.keyboard.Get(t) && r.roomErr.Get(t) != "" }, func(context.Context) h.Node {
+				return h.P(watchDeckErr.Sheet(), h.Attr("role", "alert"), h.Text(func(t *rx.Track) string { return watchErrText(r.lang, r.roomErr.Get(t)) }))
 			}),
 			h.P(watchTyping.Sheet(), h.Data("ec", "watch-typing"), h.Attr("aria-live", "polite"), h.Text(r.typingText.Get)),
 			h.Div(reactions...),
@@ -277,7 +285,7 @@ func (r *watchRoom) composer(ctx context.Context) h.Node {
 				h.Button(watchCompBtn.Sheet(), h.Attr("type", "button"), h.Attr("aria-label", r.t("cancelReply")), keep, h.OnClick(func(h.Event) { r.replyTo.Set(0) }), wicon(ctx, "close")))
 		}),
 		h.Div(watchCompRow.Sheet(),
-			h.Input(watchInput.Sheet(), h.Data("ec", "watch-input"), h.Attr("type", "text"), h.Attr("autocomplete", "off"), h.Attr("enterkeyhint", "send"), h.Attr("maxlength", "1000"),
+			h.Input(watchInput.Sheet(), h.Data("ec", "watch-input"), h.Attr("type", "text"), h.Attr("autocomplete", "off"), h.Attr("enterkeyhint", "send"), h.Attr("maxlength", strconv.Itoa(watch.MaxMessageRunes)),
 				h.Attr("aria-label", r.t("chatLabel")), h.Attr("placeholder", r.t("chatPlaceholder")), h.BindValue(r.draft),
 				h.OnInput(func(e h.Event) { r.rt.Typing(e.Value() != "") }),
 				h.OnBlur(func(h.Event) { r.rt.Typing(false) }),
@@ -287,6 +295,7 @@ func (r *watchRoom) composer(ctx context.Context) h.Node {
 						e.PreventDefault()
 						complete(first())
 					case e.Key() == "Escape" && r.replyTo.Peek() != 0:
+						e.PreventDefault() // so that it closes nothing else
 						r.replyTo.Set(0)
 					}
 				}),
@@ -321,8 +330,9 @@ func (r *watchRoom) peoplePanel(ctx context.Context) h.Node {
 							return r.t("copied")
 						}
 						return r.t("copyCodeBtn")
-					}), Leading: cue("copy"), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeSm}, OnClick: func() { watchCopyText(r.roomCode, markCode) },
+					}), Leading: cue("copy"), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeSm}, OnClick: func() { watchCopyText(r.roomCode, r.copied(markCode)) },
 				}),
+				watchCopiedNote(r.lang, codeCopied),
 			),
 		),
 		h.If(func(t *rx.Track) bool { return r.isHost(t) && r.pending.Len(t) > 0 }, func(context.Context) h.Node {
@@ -338,8 +348,15 @@ func (r *watchRoom) peoplePanel(ctx context.Context) h.Node {
 				}
 				return fmt.Sprintf(r.t("herePeople"), n, r.members.Len(t))
 			})),
+			h.If(r.hostAway.Get, func(context.Context) h.Node {
+				return h.P(watchSmall.Sheet(), h.Data("ec", "watch-host-away"), h.T(r.t("hostAwayNote")))
+			}),
 			h.Ul(watchList.Sheet(), h.ForEach(r.members, r.memberRow)),
 		),
+		h.If(func(t *rx.Track) bool { return r.isHost(t) && r.removed.Len(t) > 0 }, func(context.Context) h.Node {
+			return h.Section(watchBlock.Sheet(), h.Data("ec", "watch-removed"), h.Attr("aria-label", r.t("removedPeople")), h.H2(watchBlockTitle.Sheet(), h.T(r.t("removedPeople"))),
+				h.P(watchSmall.Sheet(), h.T(r.t("removedNote"))), h.Ul(watchList.Sheet(), h.ForEach(r.removed, r.removedRow)))
+		}),
 		h.IfElse(r.isHost, r.hostRules, func(context.Context) h.Node {
 			return h.Section(watchBlock.Sheet(), h.H2(watchBlockTitle.Sheet(), h.T(r.t("controlModeLabel"))), h.P(watchZero.Sheet(), h.Text(func(t *rx.Track) string { return r.t("mode_" + string(r.controlMode.Get(t)) + "_note") })))
 		}),
@@ -360,6 +377,15 @@ func (r *watchRoom) pendingRow(ctx context.Context, row rx.Read[watch.RoomMember
 	return h.Li(watchPerson.Sheet(), h.Span(watchPersonName.Sheet(), h.T(m.Name)),
 		kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit(r.t("approve")), Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit(r.t("approve") + " " + m.Name)}, OnClick: decide(true)}),
 		kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit(r.t("deny")), Variant: kit.Ghost, Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit(r.t("deny") + " " + m.Name)}, OnClick: decide(false)}),
+	)
+}
+
+func (r *watchRoom) removedRow(ctx context.Context, row rx.Read[watch.RoomMember]) h.Node {
+	m := row.Peek()
+	return h.Li(watchPerson.Sheet(), h.Span(watchPersonName.Sheet(), h.T(m.Name)),
+		kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit(r.t("allowBack")), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit(r.t("allowBack") + ": " + m.Name)}, OnClick: func() {
+			r.rt.SendCommand(watch.RoomCommand{Type: "allowBack", MemberID: m.ID})
+		}}),
 	)
 }
 
@@ -419,25 +445,40 @@ func (r *watchRoom) memberRow(ctx context.Context, row rx.Read[watch.RoomMember]
 
 // hostRules are who may control the video, and who may come in.
 func (r *watchRoom) hostRules(ctx context.Context) h.Node {
-	mode, pin := rx.New(string(r.controlMode.Peek())), rx.New("")
+	mode, pin, pinBusy := rx.New(string(r.controlMode.Peek())), rx.New(""), rx.New(false)
+	pinSaved, markSaved := watchCopied(ctx)
 	savePin := func() {
-		if strings.TrimSpace(pin.Peek()) == "" {
+		if pinBusy.Peek() || strings.TrimSpace(pin.Peek()) == "" {
 			return
 		}
-		r.rt.SendCommand(watch.RoomCommand{Type: "setPin", Pin: pin.Peek()})
-		pin.Set("")
+		pinBusy.Set(true)
+		r.rt.SendThen(watch.RoomCommand{Type: "setPin", Pin: pin.Peek()}, func(code string) {
+			pinBusy.Set(false)
+			if code == "" { // a PIN that wasn't saved stays, to try again
+				pin.Set("")
+				markSaved(true)
+			}
+		})
 	}
 	return h.Section(watchBlock.Sheet(), h.Data("ec", "watch-rules"), h.Attr("aria-label", r.t("roomSettings")),
 		// Someone else may change the rule while this is on screen.
 		h.Attach(func(t *rx.Track, _ *h.ElRef) func() { mode.Set(string(r.controlMode.Get(t))); return nil }),
 		h.H2(watchBlockTitle.Sheet(), h.T(r.t("roomSettings"))),
 		kit.RadioGroup(ctx, kit.RadioGroupOpts{Legend: kit.Lit(r.t("controlModeLabel")), Name: "room_control_mode", Value: mode, Options: watchModeOptions(r.lang), OnChange: func(v string) {
-			r.rt.SendCommand(watch.RoomCommand{Type: "setControlMode", ControlMode: watch.ControlMode(v)})
+			r.rt.SendThen(watch.RoomCommand{Type: "setControlMode", ControlMode: watch.ControlMode(v)}, func(code string) {
+				if code != "" { // back to the rule that holds
+					mode.Set(string(r.controlMode.Peek()))
+				}
+			})
 		}}),
 		kit.Switch(ctx, kit.SwitchOpts{Label: kit.Lit(r.t("requireApproval")), On: r.requireApproval, OnChange: func(v bool) {
-			r.rt.SendCommand(watch.RoomCommand{Type: "setRequireApproval", RequireApproval: &v})
+			r.rt.SendThen(watch.RoomCommand{Type: "setRequireApproval", RequireApproval: &v}, func(code string) {
+				if code != "" {
+					r.requireApproval.Set(!v)
+				}
+			})
 		}}),
-		h.Form(watchPinRow.Sheet(), h.FormSubmit(nil, savePin),
+		h.Form(watchPinRow.Sheet(), h.FormSubmit(pinBusy.Get, savePin),
 			kit.TextField(ctx, kit.TextFieldOpts{
 				Label: kit.Fn(func(t *rx.Track) string {
 					if r.hasPin.Get(t) {
@@ -448,6 +489,12 @@ func (r *watchRoom) hostRules(ctx context.Context) h.Node {
 			}),
 			kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit(r.t("savePin")), Type: kit.TypeSubmit, Variant: kit.Secondary}),
 		),
+		h.P(watchSmall.Sheet(), h.Data("ec", "watch-status"), h.Attr("role", "status"), h.Text(func(t *rx.Track) string {
+			if pinSaved.Get(t) {
+				return r.t("pinSaved")
+			}
+			return ""
+		})),
 		h.If(r.hasPin.Get, func(ctx context.Context) h.Node {
 			return h.Div(watchRow.Sheet(), h.Span(watchSmall.Sheet(), h.T(r.t("hasPinNote"))),
 				kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit(r.t("removePin")), Variant: kit.Ghost, Common: kit.Common{Size: kit.SizeSm}, OnClick: func() { r.rt.SendCommand(watch.RoomCommand{Type: "setPin"}) }}))
@@ -473,7 +520,19 @@ func (r *watchRoom) libraryPanel(ctx context.Context) h.Node {
 			}
 		})
 	}
-	return h.Div(watchScroll.Sheet(), h.Data("ec", "watch-library"), h.OnMount(func(context.Context, *h.ElRef) { r.rt.LoadLibrary() }),
+	// A guest finds no button in here, so the list itself takes the focus, or a
+	// keyboard couldn't scroll it.
+	forGuest := func(value string) rx.Getter[string] {
+		return func(t *rx.Track) string {
+			if r.isHost(t) {
+				return ""
+			}
+			return value
+		}
+	}
+	return h.Div(watchScroll.Sheet(), h.Data("ec", "watch-library"),
+		h.BindAttr("tabindex", forGuest("0")), h.BindAttr("role", forGuest("group")), h.BindAttr("aria-label", forGuest(r.t("tabLibrary"))),
+		h.OnMount(func(context.Context, *h.ElRef) { r.rt.LoadLibrary() }),
 		h.If(r.isHost, func(ctx context.Context) h.Node {
 			return h.Form(watchBlock.Sheet(), h.FormSubmit(linkBusy.Get, addLink),
 				h.Div(watchPinRow.Sheet(),
@@ -497,7 +556,17 @@ func (r *watchRoom) libraryPanel(ctx context.Context) h.Node {
 				}),
 				h.Ul(watchList.Sheet(), h.ForEach(r.libItems, r.videoCard)),
 			)
-		}, func(context.Context) h.Node { return h.P(watchQuiet.Sheet(), h.T(r.t("libraryLoading"))) }),
+		}, func(context.Context) h.Node {
+			return h.IfElse(func(t *rx.Track) bool { return r.libErr.Get(t) == "" }, func(context.Context) h.Node {
+				return h.P(watchQuiet.Sheet(), h.T(r.t("libraryLoading")))
+			}, func(ctx context.Context) h.Node {
+				return h.Div(watchBlock.Sheet(), watchErr(r.lang, r.libErr.Get),
+					h.Div(watchRow.Sheet(), kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit(r.t("retry")), Leading: cue("refresh"), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeSm}, OnClick: func() {
+						r.libErr.Set("")
+						r.rt.LoadLibrary()
+					}})))
+			})
+		}),
 	)
 }
 
@@ -605,19 +674,22 @@ func (r *watchRoom) videoCard(ctx context.Context, row rx.Read[watch.MediaInfo])
 			}),
 		),
 		h.Div(watchVideoText.Sheet(),
-			h.H3(watchVideoTitle.Sheet(), h.Text(func(t *rx.Track) string { return row.Get(t).Title })),
+			h.H2(watchVideoTitle.Sheet(), h.Text(func(t *rx.Track) string { return row.Get(t).Title })),
 			h.P(watchSmall.Sheet(), h.Text(func(t *rx.Track) string { return r.videoFacts(row.Get(t)) })),
 			h.If(func(t *rx.Track) bool { return row.Get(t).Compat == watch.CompatConvert }, func(context.Context) h.Node { return h.P(watchWarn.Sheet(), h.T(r.t("mayNotPlay"))) }),
 		),
 		h.Div(watchVideoActs.Sheet(),
 			h.IfElse(current, func(context.Context) h.Node { return h.Span(watchNow.Sheet(), h.T(r.t("nowPlaying"))) }, func(ctx context.Context) h.Node {
 				return h.If(r.isHost, func(ctx context.Context) h.Node {
-					return kit.Button(ctx, kit.ButtonOpts{Label: kit.Fn(func(t *rx.Track) string {
+					label := func(t *rx.Track) string {
 						if m := row.Get(t); m.Bookmark > 5 {
 							return fmt.Sprintf(r.t("resumeFrom"), watch.FormatDuration(m.Bookmark))
 						}
 						return r.t("playThis")
-					}), Leading: cue("play"), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeSm}, OnClick: func() { r.rt.SendCommand(watch.RoomCommand{Type: "load", MediaID: id}) }})
+					}
+					// One for each video: the name says which.
+					name := kit.Fn(func(t *rx.Track) string { return label(t) + ": " + row.Get(t).Title })
+					return kit.Button(ctx, kit.ButtonOpts{Label: kit.Fn(label), Leading: cue("play"), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeSm, AriaLabel: name}, OnClick: func() { r.rt.SendCommand(watch.RoomCommand{Type: "load", MediaID: id}) }})
 				})
 			}),
 			h.If(hasMore, func(ctx context.Context) h.Node {
@@ -714,7 +786,7 @@ func (r *watchRoom) subsPanel(ctx context.Context) h.Node {
 	nudge := func(by float64, label, sign string) h.Node {
 		return h.Button(watchStep.Sheet(), h.Attr("type", "button"), h.Attr("aria-label", r.t(label)), h.OnClick(func(h.Event) {
 			r.changeSubs(func(s *watchSubSettings) { s.Delay = math.Max(-30, math.Min(30, math.Round((s.Delay+by)*10)/10)) })
-		}), h.T(sign))
+		}), h.Span(h.Attr("aria-hidden", "true"), h.T(sign)))
 	}
 
 	presets := []h.Item{watchPresets.Sheet(), h.Attr("role", "group"), h.Attr("aria-label", r.t("subsPresets"))}
@@ -775,7 +847,11 @@ func (r *watchRoom) subsPanel(ctx context.Context) h.Node {
 			r.subSlider("subsOpacity", 0.3, 1, 0.05, func(s watchSubSettings) float64 { return s.Opacity }, func(s *watchSubSettings, v float64) { s.Opacity = v }, percent),
 		),
 		h.Div(watchRow.Sheet(), kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit(r.t("subsReset")), Leading: cue("refresh"), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeSm}, OnClick: func() {
-			r.changeSubs(func(s *watchSubSettings) { d := defaultWatchSubSettings(); d.TrackIndex = s.TrackIndex; *s = d })
+			r.changeSubs(func(s *watchSubSettings) {
+				d := defaultWatchSubSettings()
+				d.TrackIndex, d.Lang, d.Label = s.TrackIndex, s.Lang, s.Label
+				*s = d
+			})
 		}})),
 	)
 }
@@ -788,7 +864,7 @@ func (r *watchRoom) tracks(ctx context.Context, m *watch.MediaInfo) h.Node {
 		return h.P(watchZero.Sheet(), h.T(r.t("subsYouTube")))
 	}
 	track := func(i int, label string) h.Node {
-		return r.pick(func(s watchSubSettings) bool { return s.TrackIndex == i }, func(s *watchSubSettings) { s.TrackIndex = i }, h.T(label))
+		return r.pick(func(s watchSubSettings) bool { return s.TrackIndex == i }, func(s *watchSubSettings) { *s = chooseTrack(*s, m.Captions, i) }, h.T(label))
 	}
 	choices := []h.Item{watchChips.Sheet(), h.Attr("role", "group"), h.Attr("aria-label", r.t("subsTrack"))}
 	if len(m.Captions) > 0 {
@@ -807,7 +883,7 @@ func (r *watchRoom) tracks(ctx context.Context, m *watch.MediaInfo) h.Node {
 		manage = append(manage, h.If(func(t *rx.Track) bool { i := r.subSettings.Get(t).TrackIndex; return i >= 0 && i < len(m.Captions) }, func(ctx context.Context) h.Node {
 			return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit(r.t("deleteSubs")), ConfirmLabel: kit.Lit(r.t("deleteSubsSure")), Leading: cue("trash"), Variant: kit.Ghost, Common: kit.Common{Size: kit.SizeSm}, OnClick: func() {
 				i := r.subSettings.Peek().TrackIndex
-				r.changeSubs(func(s *watchSubSettings) { s.TrackIndex = -2 })
+				r.changeSubs(func(s *watchSubSettings) { *s = chooseTrack(*s, nil, -2) })
 				r.rt.DeleteSubtitle(m.ID, i)
 			}})
 		}))

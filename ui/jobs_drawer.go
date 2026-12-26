@@ -32,7 +32,7 @@ type jobsTracker struct {
 
 func newJobsTracker(ctx context.Context, toaster *widgets.Toaster, saved func()) *jobsTracker {
 	tr := &jobsTracker{ctx: ctx, toaster: toaster, saved: saved, fields: map[string]*rx.Signal[string]{}, stored: map[string]string{}, busy: rx.New(0)}
-	for _, k := range []string{"status", "priority", "applied", "follow", "next", "contact", "variant", "feeling", "notes"} {
+	for _, k := range []string{"status", "priority", "deadline", "applied", "follow", "next", "contact", "variant", "feeling", "notes"} {
 		tr.fields[k] = rx.New("")
 	}
 	return tr
@@ -40,7 +40,7 @@ func newJobsTracker(ctx context.Context, toaster *widgets.Toaster, saved func())
 
 func jobsTracked(d JobDetailOut) map[string]string {
 	v := map[string]string{
-		"status": d.Job.Status, "priority": d.Job.Priority, "applied": d.Job.AppliedDate, "follow": d.Job.FollowUpDate,
+		"status": d.Job.Status, "priority": d.Job.Priority, "deadline": d.Job.Deadline, "applied": d.Job.AppliedDate, "follow": d.Job.FollowUpDate,
 		"next": d.Job.NextAction, "contact": d.Job.Contact, "variant": d.Job.ResumeVariant, "feeling": d.Job.Feeling, "notes": "",
 	}
 	if d.Application != nil {
@@ -66,7 +66,7 @@ func (tr *jobsTracker) load(d JobDetailOut) {
 func (tr *jobsTracker) flush() {
 	in := JobUpdateIn{JobID: tr.id}
 	into := map[string]**string{
-		"status": &in.Status, "priority": &in.Priority, "applied": &in.AppliedDate, "follow": &in.FollowUpDate, "next": &in.NextAction,
+		"status": &in.Status, "priority": &in.Priority, "deadline": &in.Deadline, "applied": &in.AppliedDate, "follow": &in.FollowUpDate, "next": &in.NextAction,
 		"contact": &in.Contact, "variant": &in.ResumeVariant, "feeling": &in.Feeling, "notes": &in.Notes,
 	}
 	before := map[string]string{}
@@ -95,7 +95,12 @@ func (tr *jobsTracker) flush() {
 	id := tr.id
 	tr.busy.Update(func(n int) int { return n + 1 })
 	app.Go(tr.ctx, func(ctx context.Context) {
-		_, err := JobsUpdate.Call(ctx, in)
+		// Following a link leaves the field and the page at once. The change still
+		// has to arrive.
+		_, err := JobsUpdate.Call(context.WithoutCancel(ctx), in)
+		if ctx.Err() != nil {
+			return
+		}
 		tr.busy.Update(func(n int) int { return n - 1 })
 		if err != nil {
 			jobsFailed(tr.toaster, "The change was not saved", err)
@@ -118,7 +123,7 @@ func (tr *jobsTracker) choose(ctx context.Context, key, label string, opts []kit
 }
 
 func (tr *jobsTracker) date(ctx context.Context, key, label string) h.Node {
-	return kit.DateField(ctx, kit.DateFieldOpts{Label: kit.Lit(label), Kind: kit.DateDay, Value: tr.fields[key], Clearable: true, OnChange: func(string) { tr.flush() }})
+	return kit.DateField(ctx, kit.DateFieldOpts{Label: kit.Lit(label), Kind: kit.DateDay, Value: tr.fields[key], Clearable: true, Validate: jobsFullYear, OnChange: func(string) { tr.flush() }})
 }
 
 func (tr *jobsTracker) text(ctx context.Context, key, label string, rows int) h.Node {
@@ -325,6 +330,9 @@ func jobsDetailDrawer(ctx context.Context, open *rx.Signal[bool], jobID *rx.Sign
 				return h.None()
 			}
 			line := []h.Item{jobsKeyFacts.Sheet(), jobsFitMark(d.Job), jobsStatusBadge(ctx, d.Job.Status)}
+			if tone, text := jobsDeadlineMark(d.Job); text != "" {
+				line = append(line, jobsSignalNode(tone, text))
+			}
 			for _, n := range jobsSignals(d.Job) {
 				line = append(line, n)
 			}
@@ -380,8 +388,20 @@ func jobsDetailDrawer(ctx context.Context, open *rx.Signal[bool], jobID *rx.Sign
 			Open:   open, Width: widgets.WidthLg, Dismissible: true, CloseOnOutside: true,
 			// Escape can close it with the cursor still in a field.
 			OnOpenChange: func(on bool) {
-				if !on {
-					tr.flush()
+				if on {
+					return
+				}
+				tr.flush()
+				// The link that opened it gets the focus back, unless a change drew the
+				// list again. Then it goes to the job's new link, now or once the last
+				// change has done the same.
+				job := strconv.FormatInt(jobID.Peek(), 10)
+				for _, wait := range []time.Duration{200 * time.Millisecond, time.Second} {
+					rx.After(ctx, wait, func() {
+						if !open.Peek() && jobsFocusLost() {
+							jobsFocusFirst(`main a[href="/jobs/` + job + `"], main a[href^="/jobs/` + job + `?"]`)
+						}
+					})
 				}
 			},
 			Title: kit.Fn(func(t *rx.Track) string {
@@ -415,11 +435,11 @@ func jobsDetailDrawer(ctx context.Context, open *rx.Signal[bool], jobID *rx.Sign
 							h.Div(jobsInlineRow.Sheet(),
 								kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Open full page"), Leading: cue("expand"), Common: kit.Common{Size: kit.SizeSm},
 									HrefFn: func(t *rx.Track) string { return "/jobs/" + strconv.FormatInt(jobID.Get(t), 10) }}),
-								h.If(func(t *rx.Track) bool { d := job(t); return d != nil && d.Job.URL != "" }, func(ctx context.Context) h.Node {
+								h.If(func(t *rx.Track) bool { d := job(t); return d != nil && jobsWebURL(d.Job.URL) != "" }, func(ctx context.Context) h.Node {
 									return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Open posting"), Trailing: cue("external"), External: true, Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeSm},
 										HrefFn: func(t *rx.Track) string {
 											if d := job(t); d != nil {
-												return d.Job.URL
+												return jobsWebURL(d.Job.URL)
 											}
 											return ""
 										}})
@@ -431,6 +451,7 @@ func jobsDetailDrawer(ctx context.Context, open *rx.Signal[bool], jobID *rx.Sign
 									tr.choose(ctx, "status", "Stage", jobsStatusOptions()),
 									tr.choose(ctx, "priority", "Priority", jobsPriorityOptions("Not set")),
 									tr.date(ctx, "follow", "Follow up on"),
+									tr.date(ctx, "deadline", "Application deadline"),
 								),
 								h.Div(jobsInlineRow.Sheet(), h.Span(jobsNote.Sheet(), h.T("Follow up in")), tr.snooze(ctx)),
 								tr.text(ctx, "next", "Next step", 2),

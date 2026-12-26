@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +41,8 @@ type RoomError struct {
 	Status  int    `json:"-"`
 	Code    string `json:"code"`
 	Message string `json:"error"`
+	// RetryAfter is how many seconds to wait before trying again, if that helps.
+	RetryAfter int `json:"retryAfter,omitempty"`
 }
 
 func (e *RoomError) Error() string { return e.Message }
@@ -96,8 +99,14 @@ type Store struct {
 	captionCacheMu sync.RWMutex
 	captionCache   map[string]string
 
+	// What uploads hold of the library's space, and which files they write to.
 	quotaMu       sync.Mutex
 	inFlightBytes int64
+	activeParts   map[string]bool
+	quotaForTest  int64
+
+	pins     *pinGuard
+	addrSalt string
 }
 
 // Open initializes the Screening Room SQLite database, migrates schema, and recovers
@@ -111,6 +120,8 @@ func Open(dataDir string, opts ...Option) (*Store, error) {
 		log:          slog.Default(),
 		extracted:    make(map[string]bool),
 		captionCache: make(map[string]string),
+		activeParts:  make(map[string]bool),
+		pins:         newPinGuard(),
 	}
 	if s.accelPrefix == "" {
 		s.accelPrefix = strings.TrimSpace(os.Getenv("MEDIA_ACCEL_PREFIX"))
@@ -144,6 +155,10 @@ func Open(dataDir string, opts ...Option) (*Store, error) {
 	if err := s.initSchema(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+	if err := s.loadAddrSalt(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("watch salt: %w", err)
 	}
 	if err := s.recoverPlayingRooms(context.Background()); err != nil {
 		_ = db.Close()
@@ -205,8 +220,20 @@ func (s *Store) initSchema(ctx context.Context) error {
 			name TEXT NOT NULL,
 			approved INTEGER NOT NULL DEFAULT 1,
 			joined_at INTEGER NOT NULL DEFAULT 0,
+			addr_hash TEXT NOT NULL DEFAULT '',
 			UNIQUE(room_id, session_hash)
 		)`,
+		`CREATE TABLE IF NOT EXISTS room_bans (
+			id TEXT PRIMARY KEY,
+			room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+			session_hash TEXT NOT NULL,
+			name TEXT NOT NULL,
+			name_key TEXT NOT NULL,
+			addr_hash TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			until_at INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS room_bans_room ON room_bans(room_id)`,
 		`CREATE TABLE IF NOT EXISTS messages (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
@@ -283,6 +310,7 @@ func (s *Store) initSchema(ctx context.Context) error {
 		{"rooms", "control_mode", `ALTER TABLE rooms ADD COLUMN control_mode TEXT NOT NULL DEFAULT 'default'`},
 		{"members", "approved", `ALTER TABLE members ADD COLUMN approved INTEGER NOT NULL DEFAULT 1`},
 		{"members", "joined_at", `ALTER TABLE members ADD COLUMN joined_at INTEGER NOT NULL DEFAULT 0`},
+		{"members", "addr_hash", `ALTER TABLE members ADD COLUMN addr_hash TEXT NOT NULL DEFAULT ''`},
 		{"messages", "reply_to_id", `ALTER TABLE messages ADD COLUMN reply_to_id INTEGER NOT NULL DEFAULT 0`},
 		{"messages", "video_timestamp", `ALTER TABLE messages ADD COLUMN video_timestamp REAL`},
 		{"messages", "spoiler", `ALTER TABLE messages ADD COLUMN spoiler INTEGER NOT NULL DEFAULT 0`},
@@ -413,6 +441,31 @@ func (s *Store) setSetting(ctx context.Context, key, val string) error {
 	return err
 }
 
+// exec runs one statement as the only writer. Everything that writes goes through
+// writeMu: a write from elsewhere would fail whoever is in the middle of a
+// transaction.
+func (s *Store) exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.db.ExecContext(ctx, query, args...)
+}
+
+// inTx runs fn in a transaction, as the only writer, and keeps what it did
+// unless it fails.
+func (s *Store) inTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // SiteLocked reports whether guest access to /watch is currently locked.
 func (s *Store) SiteLocked(ctx context.Context) bool {
 	if v, ok := s.getSetting(ctx, "site_locked"); ok {
@@ -454,6 +507,9 @@ func (s *Store) QuotaGB() float64 {
 
 // QuotaBytes returns the media library quota in bytes.
 func (s *Store) QuotaBytes() int64 {
+	if s.quotaForTest > 0 {
+		return s.quotaForTest
+	}
 	return int64(s.QuotaGB() * float64(1<<30))
 }
 
@@ -859,11 +915,16 @@ func (s *Store) getRoomRow(ctx context.Context, id string) (roomRow, bool) {
 }
 
 func (s *Store) saveProgress(ctx context.Context, roomID, mediaID string, pos, duration float64, now int64) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.saveProgressLocked(ctx, roomID, mediaID, pos, duration, now)
+}
+
+// saveProgressLocked is saveProgress for a caller that holds writeMu.
+func (s *Store) saveProgressLocked(ctx context.Context, roomID, mediaID string, pos, duration float64, now int64) {
 	if mediaID == "" || math.IsNaN(pos) || math.IsInf(pos, 0) {
 		return
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	if pos < 1 || (duration > 0 && pos >= math.Max(0, duration-10)) {
 		_, _ = s.db.ExecContext(ctx, `DELETE FROM room_progress WHERE room_id = ? AND media_id = ?`, roomID, mediaID)
 		return
@@ -930,6 +991,7 @@ type CreateOrJoinOptions struct {
 	RequireApproval bool   // when creating: guests must be approved by host
 	ControlMode     ControlMode
 	SessionToken    string // existing guest cookie token (optional)
+	Addr            string // where the request comes from (ClientAddr), to slow down guessed PINs
 	IsOwner         bool   // true when request carries verified ec_admin owner cookie
 }
 
@@ -956,17 +1018,15 @@ func sessionKeyFor(token string, isOwner bool) (tok, hash string) {
 }
 
 // CreateOrJoinRoom creates a new room (when RoomID == "") or joins an existing room.
+// Only the owner creates one: whoever opens a room is its host, and a host may
+// rescan the library, add to it and have videos looked up.
 func (s *Store) CreateOrJoinRoom(ctx context.Context, opts CreateOrJoinOptions) (JoinResult, error) {
-	name := strings.TrimSpace(opts.Name)
+	name := cleanDisplayName(opts.Name)
 	if name == "" {
-		if opts.IsOwner {
-			name = "Host"
-		} else {
+		if !opts.IsOwner {
 			return JoinResult{}, newRoomError(http.StatusBadRequest, "name_required", "Enter your display name.")
 		}
-	}
-	if len([]rune(name)) > 32 {
-		name = string([]rune(name)[:32])
+		name = "Host"
 	}
 
 	// Lock check for guests (already-joined members can still rejoin their room).
@@ -975,7 +1035,7 @@ func (s *Store) CreateOrJoinRoom(ctx context.Context, opts CreateOrJoinOptions) 
 		alreadyIn := false
 		if opts.RoomID != "" {
 			var exists int
-			err := s.db.QueryRowContext(ctx, `SELECT 1 FROM members WHERE room_id = ? AND session_hash = ?`, opts.RoomID, hash).Scan(&exists)
+			err := s.db.QueryRowContext(ctx, `SELECT 1 FROM members WHERE room_id = ? AND session_hash = ?`, NormalizeRoomID(opts.RoomID), hash).Scan(&exists)
 			alreadyIn = err == nil && exists == 1
 		}
 		if !alreadyIn {
@@ -983,136 +1043,32 @@ func (s *Store) CreateOrJoinRoom(ctx context.Context, opts CreateOrJoinOptions) 
 		}
 	}
 
-	now := NowMS()
-	var roomID string
-	var memberID string
-	approved := true
+	if opts.RoomID == "" && !opts.IsOwner {
+		return JoinResult{}, newRoomError(http.StatusForbidden, "owner_required", "Only the owner can open rooms.")
+	}
 
-	s.writeMu.Lock()
-	tx, err := s.db.BeginTx(ctx, nil)
+	in := entry{CreateOrJoinOptions: opts, name: name, hash: hash, addrHash: s.addrHash(opts.Addr), now: NowMS()}
+	var firstMedia string
+	if opts.RoomID == "" {
+		firstMedia = s.defaultMediaID(ctx)
+	}
+	var roomID, memberID string
+	var approved bool
+	err := s.inTx(ctx, func(tx *sql.Tx) (err error) {
+		if opts.RoomID == "" {
+			approved = true
+			roomID, memberID, err = openRoom(ctx, tx, in, firstMedia)
+			return err
+		}
+		if roomID = NormalizeRoomID(opts.RoomID); !IsRoomID(roomID) {
+			return newRoomError(http.StatusNotFound, "room_not_found", "Room not found. Check the code and try again.")
+		}
+		memberID, approved, err = s.enterRoom(ctx, tx, roomID, in)
+		return err
+	})
 	if err != nil {
-		s.writeMu.Unlock()
 		return JoinResult{}, err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	if opts.RoomID != "" {
-		roomID = NormalizeRoomID(opts.RoomID)
-		if !IsRoomID(roomID) {
-			s.writeMu.Unlock()
-			return JoinResult{}, newRoomError(http.StatusNotFound, "room_not_found", "Room not found. Check the code and try again.")
-		}
-		var hostID, storedPin string
-		var reqApp int
-		err := tx.QueryRowContext(ctx, `SELECT host_id, pin_hash, require_approval FROM rooms WHERE id = ?`, roomID).Scan(&hostID, &storedPin, &reqApp)
-		if err != nil {
-			s.writeMu.Unlock()
-			return JoinResult{}, newRoomError(http.StatusNotFound, "room_not_found", "Room not found. Check the code and try again.")
-		}
-		var existingID string
-		var existingApproved int
-		existingErr := tx.QueryRowContext(ctx, `SELECT id, approved FROM members WHERE room_id = ? AND session_hash = ?`, roomID, hash).Scan(&existingID, &existingApproved)
-		isExisting := existingErr == nil
-
-		if !isExisting {
-			if !opts.IsOwner && storedPin != "" && !verifyPin(storedPin, opts.Pin) {
-				s.writeMu.Unlock()
-				return JoinResult{}, newRoomError(http.StatusForbidden, "pin_required", "Enter the room PIN to join.")
-			}
-			var count int
-			_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM members WHERE room_id = ?`, roomID).Scan(&count)
-			if count >= maxRoomMembers {
-				s.writeMu.Unlock()
-				return JoinResult{}, newRoomError(http.StatusConflict, "room_full", "This room is full.")
-			}
-			memberID = newUUID()
-			if reqApp != 0 && !opts.IsOwner && count > 0 {
-				approved = false
-			}
-			appInt := 0
-			if approved {
-				appInt = 1
-			}
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO members (id, room_id, session_hash, name, approved, joined_at) VALUES (?, ?, ?, ?, ?, ?)
-			`, memberID, roomID, hash, name, appInt, now); err != nil {
-				s.writeMu.Unlock()
-				return JoinResult{}, err
-			}
-			if count == 0 || (hostID == "" && approved) {
-				_, _ = tx.ExecContext(ctx, `UPDATE rooms SET host_id = ?, last_active_at = ?, revision = revision + 1 WHERE id = ?`, memberID, now, roomID)
-			} else {
-				_, _ = tx.ExecContext(ctx, `UPDATE rooms SET last_active_at = ? WHERE id = ?`, now, roomID)
-			}
-		} else {
-			memberID = existingID
-			approved = existingApproved != 0 || opts.IsOwner
-			appInt := 0
-			if approved {
-				appInt = 1
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE members SET name = ?, approved = ? WHERE id = ?`, name, appInt, memberID); err != nil {
-				s.writeMu.Unlock()
-				return JoinResult{}, err
-			}
-			if hostID == "" && approved {
-				_, _ = tx.ExecContext(ctx, `UPDATE rooms SET host_id = ?, last_active_at = ?, revision = revision + 1 WHERE id = ?`, memberID, now, roomID)
-			} else {
-				_, _ = tx.ExecContext(ctx, `UPDATE rooms SET last_active_at = ? WHERE id = ?`, now, roomID)
-			}
-		}
-	} else {
-		// Create a new room.
-		if opts.CustomCode != "" {
-			cleaned := CleanCodeInput(opts.CustomCode)
-			if !IsCustomCode(cleaned) {
-				s.writeMu.Unlock()
-				return JoinResult{}, newRoomError(http.StatusBadRequest, "invalid_code", "Use 4 to 20 letters, numbers, dashes, or underscores.")
-			}
-			roomID = cleaned
-			var exists int
-			if tx.QueryRowContext(ctx, `SELECT 1 FROM rooms WHERE id = ?`, roomID).Scan(&exists) == nil {
-				s.writeMu.Unlock()
-				return JoinResult{}, newRoomError(http.StatusConflict, "code_taken", "That room code is already in use.")
-			}
-		} else {
-			roomID = newToken(16) // 22 base64url chars
-		}
-		mode := opts.ControlMode
-		if !ValidControlMode(mode) {
-			mode = ControlDefault
-		}
-		memberID = newUUID()
-		pHash := pinHash(opts.Pin)
-		reqApp := 0
-		if opts.RequireApproval {
-			reqApp = 1
-		}
-		defMedia := s.defaultMediaID(ctx)
-		var mediaArg any
-		if defMedia != "" {
-			mediaArg = defMedia
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO rooms (id, host_id, playing, position, anchor_at, revision, media_id, owner_session_hash, last_active_at, pin_hash, require_approval, control_mode)
-			VALUES (?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?, ?)
-		`, roomID, memberID, now, mediaArg, hash, now, pHash, reqApp, string(mode)); err != nil {
-			s.writeMu.Unlock()
-			return JoinResult{}, err
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO members (id, room_id, session_hash, name, approved, joined_at) VALUES (?, ?, ?, ?, 1, ?)
-		`, memberID, roomID, hash, name, now); err != nil {
-			s.writeMu.Unlock()
-			return JoinResult{}, err
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		s.writeMu.Unlock()
-		return JoinResult{}, err
-	}
-	s.writeMu.Unlock()
 
 	s.hub.BroadcastState(roomID)
 	snap, err := s.RoomSnapshot(ctx, roomID, memberID, opts.IsOwner, 0)
@@ -1125,6 +1081,154 @@ func (s *Store) CreateOrJoinRoom(ctx context.Context, opts CreateOrJoinOptions) 
 		Member:   RoomMember{ID: memberID, Name: name, Approved: approved},
 		Snapshot: snap,
 	}, nil
+}
+
+// AsksPin says whether whoever holds token has to give a PIN to enter a room, so
+// that the door can show the field at once. A room that isn't there reads like one
+// without a PIN, and trying to join says as much to anyone.
+func (s *Store) AsksPin(ctx context.Context, code, token string) bool {
+	roomID := NormalizeRoomID(code)
+	if !IsRoomID(roomID) {
+		return false
+	}
+	_, hash := sessionKeyFor(token, false)
+	var one int
+	return s.db.QueryRowContext(ctx, `
+		SELECT 1 FROM rooms r WHERE r.id = ? AND r.pin_hash <> ''
+		  AND NOT EXISTS (SELECT 1 FROM members m WHERE m.room_id = r.id AND m.session_hash = ?)
+	`, roomID, hash).Scan(&one) == nil
+}
+
+// entry is someone at a room's door, with their name tidied.
+type entry struct {
+	CreateOrJoinOptions
+	name, hash, addrHash string
+	now                  int64
+}
+
+// openRoom makes a new room, with the owner in it as its host.
+func openRoom(ctx context.Context, tx *sql.Tx, in entry, mediaID string) (roomID, memberID string, err error) {
+	if in.CustomCode != "" {
+		roomID = CleanCodeInput(in.CustomCode)
+		if !IsCustomCode(roomID) {
+			return "", "", newRoomError(http.StatusBadRequest, "invalid_code", "Use 4 to 20 letters, numbers, dashes, or underscores.")
+		}
+		var exists int
+		if tx.QueryRowContext(ctx, `SELECT 1 FROM rooms WHERE id = ?`, roomID).Scan(&exists) == nil {
+			return "", "", newRoomError(http.StatusConflict, "code_taken", "That room code is already in use.")
+		}
+	} else {
+		roomID = newToken(16) // 22 base64url chars
+	}
+	mode := in.ControlMode
+	if !ValidControlMode(mode) {
+		mode = ControlDefault
+	}
+	memberID = newUUID()
+	var media any
+	if mediaID != "" {
+		media = mediaID
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO rooms (id, host_id, playing, position, anchor_at, revision, media_id, owner_session_hash, last_active_at, pin_hash, require_approval, control_mode)
+		VALUES (?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?, ?)
+	`, roomID, memberID, in.now, media, in.hash, in.now, pinHash(in.Pin), in.RequireApproval, string(mode)); err != nil {
+		return "", "", err
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO members (id, room_id, session_hash, name, approved, joined_at, addr_hash) VALUES (?, ?, ?, ?, 1, ?, ?)
+	`, memberID, roomID, in.hash, in.name, in.now, in.addrHash)
+	return roomID, memberID, err
+}
+
+// enterRoom lets someone into a room there is, or back into it.
+func (s *Store) enterRoom(ctx context.Context, tx *sql.Tx, roomID string, in entry) (memberID string, approved bool, err error) {
+	var hostID, storedPin string
+	var needsApproval bool
+	if err := tx.QueryRowContext(ctx, `SELECT host_id, pin_hash, require_approval FROM rooms WHERE id = ?`, roomID).Scan(&hostID, &storedPin, &needsApproval); err != nil {
+		return "", false, newRoomError(http.StatusNotFound, "room_not_found", "Room not found. Check the code and try again.")
+	}
+	var oldName string
+	err = tx.QueryRowContext(ctx, `SELECT id, name, approved FROM members WHERE room_id = ? AND session_hash = ?`, roomID, in.hash).Scan(&memberID, &oldName, &approved)
+	known := err == nil
+	if err != nil && err != sql.ErrNoRows {
+		return "", false, err
+	}
+
+	if !known && !in.IsOwner {
+		if err := banned(ctx, tx, roomID, in.hash, in.name, in.addrHash, in.now); err != nil {
+			return "", false, err
+		}
+		if err := s.checkPin(roomID, storedPin, in); err != nil {
+			return "", false, err
+		}
+	}
+	// After the PIN, so that guessing at names tells a stranger nothing.
+	if !known || nameKey(oldName) != nameKey(in.name) {
+		taken, err := nameTaken(ctx, tx, roomID, memberID, in.name)
+		if err != nil {
+			return "", false, err
+		}
+		if taken {
+			return "", false, newRoomError(http.StatusConflict, "name_taken", "Someone in the room already uses that name.")
+		}
+	}
+
+	if known {
+		approved = approved || in.IsOwner
+		if _, err := tx.ExecContext(ctx, `UPDATE members SET name = ?, approved = ?, addr_hash = ? WHERE id = ?`, in.name, approved, in.addrHash, memberID); err != nil {
+			return "", false, err
+		}
+	} else {
+		var count int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM members WHERE room_id = ?`, roomID).Scan(&count); err != nil {
+			return "", false, err
+		}
+		if count >= maxRoomMembers && !in.IsOwner {
+			return "", false, newRoomError(http.StatusConflict, "room_full", "This room is full.")
+		}
+		memberID = newUUID()
+		// Also while nobody is in: an empty room must not let the next stranger past
+		// the door and make them its host. The owner can let them in from Watch Admin.
+		approved = in.IsOwner || !needsApproval
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO members (id, room_id, session_hash, name, approved, joined_at, addr_hash) VALUES (?, ?, ?, ?, ?, ?, ?)
+		`, memberID, roomID, in.hash, in.name, approved, in.now, in.addrHash); err != nil {
+			return "", false, err
+		}
+	}
+
+	// A room nobody runs goes to whoever comes in. The owner also takes over from a
+	// host who isn't there, but never from one who is.
+	host := hostID
+	if approved && (hostID == "" || (in.IsOwner && !s.hub.IsOnline(hostID))) {
+		host = memberID
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE rooms SET host_id = ?, last_active_at = ? WHERE id = ?`, host, in.now, roomID)
+	return memberID, approved, err
+}
+
+// checkPin compares the PIN someone gave, unless they have guessed too often.
+// Asking what the PIN is, by giving none, isn't a guess. enterRoom runs one at a
+// time, so guesses sent all at once are counted like any others.
+func (s *Store) checkPin(roomID, stored string, in entry) error {
+	if stored == "" {
+		return nil
+	}
+	if strings.TrimSpace(in.Pin) == "" {
+		return newRoomError(http.StatusForbidden, "pin_required", "Enter the room PIN to join.")
+	}
+	if wait := s.pins.wait(roomID, in.Addr, in.now); wait > 0 {
+		e := newRoomError(http.StatusTooManyRequests, "pin_throttled", "Too many wrong PINs. Wait a few minutes and try again.")
+		e.RetryAfter = secondsUp(wait)
+		return e
+	}
+	if !verifyPin(stored, in.Pin) {
+		s.pins.fail(roomID, in.Addr, in.now)
+		return newRoomError(http.StatusForbidden, "pin_wrong", "That PIN isn't right.")
+	}
+	s.pins.pass(roomID, in.Addr)
+	return nil
 }
 
 // Membership identifies a verified participant inside a room.
@@ -1162,12 +1266,11 @@ func (s *Store) RoomSnapshot(ctx context.Context, roomID, memberID string, isOwn
 		return RoomSnapshot{}, newRoomError(http.StatusNotFound, "room_not_found", "Room not found.")
 	}
 	approved, pending := s.listMembers(ctx, roomID, room.mediaID)
-	youApproved := isOwner
-	for _, m := range approved {
-		if m.ID == memberID {
-			youApproved = true
-			break
-		}
+	is := func(m RoomMember) bool { return m.ID == memberID }
+	youApproved := isOwner || slices.ContainsFunc(approved, is)
+	if !youApproved && !slices.ContainsFunc(pending, is) {
+		// Removed since the caller last looked.
+		return RoomSnapshot{}, newRoomError(http.StatusUnauthorized, "join_required", "Join this room to continue.")
 	}
 
 	snap := RoomSnapshot{
@@ -1189,13 +1292,19 @@ func (s *Store) RoomSnapshot(ctx context.Context, roomID, memberID string, isOwn
 		ServerTime: NowMS(),
 	}
 
-	// Unapproved guests receive minimal waiting-room snapshot (no media URLs or chat history).
+	// Whoever waits to be let in learns nothing about the room: not who is in it,
+	// what they watch or how far along they are.
 	if !youApproved {
+		snap.Members = nil
+		snap.Playback = Playback{}
 		return snap, nil
 	}
 
 	if memberID == room.hostID || isOwner {
 		snap.Pending = pending
+		snap.Removed = s.listBans(ctx, roomID)
+	} else {
+		snap.HostAway = !s.hostHere(ctx, room)
 	}
 	if rec, ok := s.GetMediaRecord(ctx, room.mediaID); ok {
 		info := s.toMediaInfo(ctx, rec, room.id)
@@ -1209,6 +1318,17 @@ func (s *Store) RoomSnapshot(ctx context.Context, roomID, memberID string, isOwn
 		snap.Messages = s.listMessages(ctx, roomID, sinceMsgID)
 	}
 	return snap, nil
+}
+
+// hostHere reports whether anyone who may run the room is connected: its host, or
+// the site's owner.
+func (s *Store) hostHere(ctx context.Context, room roomRow) bool {
+	if room.hostID != "" && s.hub.IsOnline(room.hostID) {
+		return true
+	}
+	var owner string
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM members WHERE room_id = ? AND session_hash = ?`, room.id, hashSecret(ownerSessionKey)).Scan(&owner)
+	return err == nil && s.hub.IsOnline(owner)
 }
 
 func (s *Store) listMessages(ctx context.Context, roomID string, sinceID int64) []RoomMessage {
@@ -1249,6 +1369,54 @@ func (s *Store) isHostOrOwner(ms Membership) bool {
 	return ms.IsOwner || (ms.Member.ID != "" && ms.Member.ID == ms.Room.hostID)
 }
 
+// inRoom runs fn as the only writer, with the room and the member as they are
+// now. What the caller read before may be old: someone else pressed pause, or
+// the member was removed.
+func (s *Store) inRoom(ctx context.Context, ms Membership, fn func(Membership) error) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	gone := newRoomError(http.StatusUnauthorized, "join_required", "Join this room to continue.")
+	room, ok := s.getRoomRow(ctx, ms.Room.id)
+	if !ok {
+		return gone
+	}
+	ms.Room = room
+	if err := s.db.QueryRowContext(ctx, `SELECT name, approved FROM members WHERE room_id = ? AND id = ?`, room.id, ms.Member.ID).Scan(&ms.Member.Name, &ms.Member.Approved); err != nil {
+		if err == sql.ErrNoRows {
+			return gone
+		}
+		return err
+	}
+	if ms.Member.Approved = ms.Member.Approved || ms.IsOwner; !ms.Member.Approved {
+		return newRoomError(http.StatusForbidden, "pending_approval", "Waiting for the host to approve your entry.")
+	}
+	return fn(ms)
+}
+
+// setRule changes one of the room's rules. It leaves the revision alone: that
+// belongs to the video, and a new one ends everybody's "Pause me".
+func (s *Store) setRule(ctx context.Context, ms Membership, column string, value any, refusal string) error {
+	err := s.inRoom(ctx, ms, func(ms Membership) error {
+		if !s.isHostOrOwner(ms) {
+			return newRoomError(http.StatusForbidden, "host_only", refusal)
+		}
+		_, err := s.db.ExecContext(ctx, `UPDATE rooms SET `+column+` = ?, last_active_at = ? WHERE id = ?`, value, NowMS(), ms.Room.id)
+		return err
+	})
+	if err == nil {
+		s.hub.BroadcastState(ms.Room.id)
+	}
+	return err
+}
+
+// isOwnersPlace reports whether memberID is the site's owner. A guest who hosts
+// can't put them out of their own room.
+func (s *Store) isOwnersPlace(ctx context.Context, roomID, memberID string) bool {
+	var session string
+	err := s.db.QueryRowContext(ctx, `SELECT session_hash FROM members WHERE room_id = ? AND id = ?`, roomID, memberID).Scan(&session)
+	return err == nil && session == hashSecret(ownerSessionKey)
+}
+
 // ApplyCommand validates and executes a real-time room command.
 func (s *Store) ApplyCommand(ctx context.Context, ms Membership, cmd RoomCommand) error {
 	if cmd.Type == "leave" {
@@ -1265,8 +1433,13 @@ func (s *Store) ApplyCommand(ctx context.Context, ms Membership, cmd RoomCommand
 		if text == "" {
 			return newRoomError(http.StatusBadRequest, "empty_message", "Write a message first.")
 		}
-		if len([]rune(text)) > 500 {
-			text = string([]rune(text)[:500])
+		if len([]rune(text)) > MaxMessageRunes {
+			text = string([]rune(text)[:MaxMessageRunes])
+		}
+		if wait := s.hub.AllowChat(ms.Member.ID, now); wait > 0 {
+			e := newRoomError(http.StatusTooManyRequests, "chat_slow_down", "You're sending messages very fast. Wait a few seconds, then send it again.")
+			e.RetryAfter = secondsUp(wait)
+			return e
 		}
 		spoilerInt := 0
 		if cmd.Spoiler {
@@ -1276,24 +1449,28 @@ func (s *Store) ApplyCommand(ctx context.Context, ms Membership, cmd RoomCommand
 		if cmd.VideoTimestamp != nil && !math.IsNaN(*cmd.VideoTimestamp) && !math.IsInf(*cmd.VideoTimestamp, 0) && *cmd.VideoTimestamp >= 0 {
 			vtsArg = *cmd.VideoTimestamp
 		}
-		s.writeMu.Lock()
-		res, err := s.db.ExecContext(ctx, `
-			INSERT INTO messages (room_id, author_id, text, sent_at, reply_to_id, video_timestamp, spoiler)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
-		`, ms.Room.id, ms.Member.ID, text, now, cmd.ReplyToID, vtsArg, spoilerInt)
-		if err == nil {
+		var id int64
+		err := s.inRoom(ctx, ms, func(cur Membership) error {
+			ms = cur
+			res, err := s.db.ExecContext(ctx, `
+				INSERT INTO messages (room_id, author_id, text, sent_at, reply_to_id, video_timestamp, spoiler)
+				VALUES (?, ?, ?, ?, ?, ?, ?)
+			`, ms.Room.id, ms.Member.ID, text, now, cmd.ReplyToID, vtsArg, spoilerInt)
+			if err != nil {
+				return err
+			}
+			id, _ = res.LastInsertId()
 			_, _ = s.db.ExecContext(ctx, `
 				DELETE FROM messages WHERE room_id = ? AND id < (
 					SELECT id FROM messages WHERE room_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?
 				)
 			`, ms.Room.id, ms.Room.id, maxRoomMessages-1)
 			_, _ = s.db.ExecContext(ctx, `UPDATE rooms SET last_active_at = ? WHERE id = ?`, now, ms.Room.id)
-		}
-		s.writeMu.Unlock()
+			return nil
+		})
 		if err != nil {
 			return err
 		}
-		id, _ := res.LastInsertId()
 		msg := RoomMessage{
 			ID:             id,
 			AuthorID:       ms.Member.ID,
@@ -1309,7 +1486,7 @@ func (s *Store) ApplyCommand(ctx context.Context, ms Membership, cmd RoomCommand
 
 	case "react":
 		emoji := strings.TrimSpace(cmd.Emoji)
-		if emoji == "" || len(emoji) > 16 {
+		if !IsReaction(emoji) {
 			return newRoomError(http.StatusBadRequest, "bad_reaction", "Invalid reaction.")
 		}
 		rxn, ok := s.hub.RecordReaction(ms.Member.ID, emoji, now)
@@ -1378,12 +1555,7 @@ func (s *Store) ApplyCommand(ctx context.Context, ms Membership, cmd RoomCommand
 		if !ok {
 			return newRoomError(http.StatusNotFound, "media_not_found", "That video is not in the library.")
 		}
-		if ms.Room.mediaID == nextRec.ID {
-			return nil
-		}
-		s.switchRoomMedia(ctx, ms.Room, nextRec, now)
-		s.hub.BroadcastState(ms.Room.id)
-		return nil
+		return s.switchRoomMedia(ctx, ms, nextRec, now)
 
 	case "loadYouTube":
 		if !s.isHostOrOwner(ms) {
@@ -1393,12 +1565,7 @@ func (s *Store) ApplyCommand(ctx context.Context, ms Membership, cmd RoomCommand
 		if err != nil {
 			return err
 		}
-		if ms.Room.mediaID == rec.ID {
-			return nil
-		}
-		s.switchRoomMedia(ctx, ms.Room, rec, now)
-		s.hub.BroadcastState(ms.Room.id)
-		return nil
+		return s.switchRoomMedia(ctx, ms, rec, now)
 
 	case "syncDuration":
 		if !s.isHostOrOwner(ms) || ms.Room.mediaID != cmd.MediaID {
@@ -1410,6 +1577,78 @@ func (s *Store) ApplyCommand(ctx context.Context, ms Membership, cmd RoomCommand
 		return nil
 
 	case "play", "pause", "seek":
+		return s.movePlayback(ctx, ms, cmd)
+
+	case "setControlMode":
+		if !ValidControlMode(cmd.ControlMode) {
+			return newRoomError(http.StatusBadRequest, "bad_control_mode", "Choose default, strict_host, or shared.")
+		}
+		return s.setRule(ctx, ms, "control_mode", string(cmd.ControlMode), "Only the host can change control permissions.")
+
+	case "setPin":
+		if err := s.setRule(ctx, ms, "pin_hash", pinHash(cmd.Pin), "Only the host can change the room PIN."); err != nil {
+			return err
+		}
+		s.pins.forgetRoom(ms.Room.id)
+		return nil
+
+	case "setRequireApproval":
+		on := cmd.On
+		if cmd.RequireApproval != nil {
+			on = *cmd.RequireApproval
+		}
+		return s.setRule(ctx, ms, "require_approval", on, "Only the host can change guest approval settings.")
+
+	case "allowBack":
+		if !s.isHostOrOwner(ms) {
+			return newRoomError(http.StatusForbidden, "host_only", "Only the host can allow someone back.")
+		}
+		return s.AllowBack(ctx, ms.Room.id, cmd.MemberID)
+
+	case "approveMember":
+		if !s.isHostOrOwner(ms) {
+			return newRoomError(http.StatusForbidden, "host_only", "Only the host can approve or deny guests.")
+		}
+		if cmd.MemberID == "" {
+			return newRoomError(http.StatusBadRequest, "bad_member", "Missing member ID.")
+		}
+		if !cmd.Approve && !ms.IsOwner && s.isOwnersPlace(ctx, ms.Room.id, cmd.MemberID) {
+			return newRoomError(http.StatusForbidden, "bad_member", "The owner can't be removed from their own room.")
+		}
+		if !cmd.Approve {
+			return s.KickMember(ctx, ms.Room.id, cmd.MemberID, false)
+		}
+		return s.ApproveMember(ctx, ms.Room.id, cmd.MemberID)
+
+	case "kickMember":
+		if !s.isHostOrOwner(ms) {
+			return newRoomError(http.StatusForbidden, "host_only", "Only the host can remove members.")
+		}
+		if cmd.MemberID == "" || cmd.MemberID == ms.Member.ID {
+			return newRoomError(http.StatusBadRequest, "bad_member", "Select another member to remove.")
+		}
+		if !ms.IsOwner && s.isOwnersPlace(ctx, ms.Room.id, cmd.MemberID) {
+			return newRoomError(http.StatusForbidden, "bad_member", "The owner can't be removed from their own room.")
+		}
+		return s.KickMember(ctx, ms.Room.id, cmd.MemberID, false)
+
+	case "transferHost":
+		if !s.isHostOrOwner(ms) {
+			return newRoomError(http.StatusForbidden, "host_only", "Only the host can transfer host control.")
+		}
+		return s.TransferHost(ctx, ms.Room.id, cmd.MemberID)
+
+	default:
+		return newRoomError(http.StatusBadRequest, "unknown_command", "Unknown room command.")
+	}
+}
+
+// movePlayback plays, pauses or seeks. Presses that arrive together are taken one
+// after the other, each from where the last one left the video, so no two share
+// a revision and none is lost.
+func (s *Store) movePlayback(ctx context.Context, ms Membership, cmd RoomCommand) error {
+	pausedBy, moved := int64(0), false
+	err := s.inRoom(ctx, ms, func(ms Membership) error {
 		isHost := s.isHostOrOwner(ms)
 		switch ms.Room.controlMode {
 		case ControlStrictHost:
@@ -1431,12 +1670,8 @@ func (s *Store) ApplyCommand(ctx context.Context, ms Membership, cmd RoomCommand
 		if dur <= 0 {
 			dur = 1e9
 		}
-		prior := Playback{
-			Playing:  ms.Room.playing,
-			Position: ms.Room.position,
-			AnchorAt: ms.Room.anchorAt,
-			Revision: ms.Room.revision,
-		}
+		now := NowMS()
+		prior := Playback{Playing: ms.Room.playing, Position: ms.Room.position, AnchorAt: ms.Room.anchorAt, Revision: ms.Room.revision}
 		curPos := PlaybackPosition(prior, now, dur)
 		if cmd.Type == "play" && prior.Playing && !cmd.Restart && curPos < dur-0.5 {
 			return nil
@@ -1457,143 +1692,70 @@ func (s *Store) ApplyCommand(ctx context.Context, ms Membership, cmd RoomCommand
 		} else if playing && prior.AnchorAt > now {
 			anchorAt = prior.AnchorAt
 		}
-		playInt := 0
-		if playing {
-			playInt = 1
-		}
-		nextRev := ms.Room.revision + 1
-		s.writeMu.Lock()
-		_, err := s.db.ExecContext(ctx, `
+		if _, err := s.db.ExecContext(ctx, `
 			UPDATE rooms SET playing = ?, position = ?, anchor_at = ?, last_active_at = ?, revision = ? WHERE id = ?
-		`, playInt, nextPos, anchorAt, now, nextRev, ms.Room.id)
-		if err == nil && media.Kind != "youtube" {
+		`, playing, nextPos, anchorAt, now, prior.Revision+1, ms.Room.id); err != nil {
+			return err
+		}
+		moved = true
+		if media.Kind != "youtube" {
 			_, _ = s.db.ExecContext(ctx, `UPDATE media SET last_watched_at = ? WHERE id = ?`, now, media.ID)
 		}
-		s.writeMu.Unlock()
-		if err != nil {
-			return err
-		}
-		s.saveProgress(ctx, ms.Room.id, media.ID, nextPos, media.Duration, now)
+		s.saveProgressLocked(ctx, ms.Room.id, media.ID, nextPos, media.Duration, now)
 		if cmd.Type == "pause" && !isHost {
-			s.hub.SetPausedBy(ms.Room.id, ms.Member.ID, nextRev)
+			pausedBy = prior.Revision + 1
 		}
-		s.hub.BroadcastState(ms.Room.id)
 		return nil
-
-	case "setControlMode":
-		if !s.isHostOrOwner(ms) {
-			return newRoomError(http.StatusForbidden, "host_only", "Only the host can change control permissions.")
-		}
-		if !ValidControlMode(cmd.ControlMode) {
-			return newRoomError(http.StatusBadRequest, "bad_control_mode", "Choose default, strict_host, or shared.")
-		}
-		s.writeMu.Lock()
-		_, err := s.db.ExecContext(ctx, `UPDATE rooms SET control_mode = ?, last_active_at = ?, revision = revision + 1 WHERE id = ?`, string(cmd.ControlMode), now, ms.Room.id)
-		s.writeMu.Unlock()
-		if err != nil {
-			return err
-		}
-		s.hub.BroadcastState(ms.Room.id)
-		return nil
-
-	case "setPin":
-		if !s.isHostOrOwner(ms) {
-			return newRoomError(http.StatusForbidden, "host_only", "Only the host can change the room PIN.")
-		}
-		s.writeMu.Lock()
-		_, err := s.db.ExecContext(ctx, `UPDATE rooms SET pin_hash = ?, last_active_at = ?, revision = revision + 1 WHERE id = ?`, pinHash(cmd.Pin), now, ms.Room.id)
-		s.writeMu.Unlock()
-		if err != nil {
-			return err
-		}
-		s.hub.BroadcastState(ms.Room.id)
-		return nil
-
-	case "setRequireApproval":
-		if !s.isHostOrOwner(ms) {
-			return newRoomError(http.StatusForbidden, "host_only", "Only the host can change guest approval settings.")
-		}
-		val := 0
-		if cmd.RequireApproval != nil && *cmd.RequireApproval {
-			val = 1
-		} else if cmd.RequireApproval == nil && cmd.On {
-			val = 1
-		}
-		s.writeMu.Lock()
-		_, err := s.db.ExecContext(ctx, `UPDATE rooms SET require_approval = ?, last_active_at = ?, revision = revision + 1 WHERE id = ?`, val, now, ms.Room.id)
-		s.writeMu.Unlock()
-		if err != nil {
-			return err
-		}
-		s.hub.BroadcastState(ms.Room.id)
-		return nil
-
-	case "approveMember":
-		if !s.isHostOrOwner(ms) {
-			return newRoomError(http.StatusForbidden, "host_only", "Only the host can approve or deny guests.")
-		}
-		if cmd.MemberID == "" {
-			return newRoomError(http.StatusBadRequest, "bad_member", "Missing member ID.")
-		}
-		if !cmd.Approve {
-			return s.KickMember(ctx, ms.Room.id, cmd.MemberID, false)
-		}
-		s.writeMu.Lock()
-		res, err := s.db.ExecContext(ctx, `UPDATE members SET approved = 1 WHERE room_id = ? AND id = ?`, ms.Room.id, cmd.MemberID)
-		s.writeMu.Unlock()
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return newRoomError(http.StatusNotFound, "no_member", "Guest not found.")
-		}
-		s.hub.PublishJSON(ms.Room.id, "approved", map[string]any{"memberId": cmd.MemberID}, cmd.MemberID)
-		s.hub.BroadcastState(ms.Room.id)
-		return nil
-
-	case "kickMember":
-		if !s.isHostOrOwner(ms) {
-			return newRoomError(http.StatusForbidden, "host_only", "Only the host can remove members.")
-		}
-		if cmd.MemberID == "" || cmd.MemberID == ms.Member.ID {
-			return newRoomError(http.StatusBadRequest, "bad_member", "Select another member to remove.")
-		}
-		return s.KickMember(ctx, ms.Room.id, cmd.MemberID, false)
-
-	case "transferHost":
-		if !s.isHostOrOwner(ms) {
-			return newRoomError(http.StatusForbidden, "host_only", "Only the host can transfer host control.")
-		}
-		return s.TransferHost(ctx, ms.Room.id, cmd.MemberID)
-
-	default:
-		return newRoomError(http.StatusBadRequest, "unknown_command", "Unknown room command.")
+	})
+	if err != nil || !moved {
+		return err
 	}
+	if pausedBy != 0 {
+		s.hub.SetPausedBy(ms.Room.id, ms.Member.ID, pausedBy)
+	}
+	s.hub.BroadcastState(ms.Room.id)
+	return nil
 }
 
-func (s *Store) switchRoomMedia(ctx context.Context, room roomRow, next MediaRecord, now int64) {
-	if prev, ok := s.GetMediaRecord(ctx, room.mediaID); ok {
-		prevDur := prev.Duration
-		if prevDur <= 0 {
-			prevDur = 1e9
+// switchRoomMedia puts another video on screen, where the room last left it.
+func (s *Store) switchRoomMedia(ctx context.Context, ms Membership, next MediaRecord, now int64) error {
+	changed := false
+	err := s.inRoom(ctx, ms, func(ms Membership) error {
+		room := ms.Room
+		if !s.isHostOrOwner(ms) {
+			return newRoomError(http.StatusForbidden, "host_only", "Only the host can choose the video.")
 		}
-		pos := PlaybackPosition(Playback{
-			Playing:  room.playing,
-			Position: room.position,
-			AnchorAt: room.anchorAt,
-			Revision: room.revision,
-		}, now, prevDur)
-		s.saveProgress(ctx, room.id, prev.ID, pos, prev.Duration, now)
+		if room.mediaID == next.ID {
+			return nil
+		}
+		// Deleted while it was being picked.
+		if _, ok := s.GetMediaRecord(ctx, next.ID); !ok {
+			return newRoomError(http.StatusNotFound, "media_not_found", "That video is not in the library.")
+		}
+		if prev, ok := s.GetMediaRecord(ctx, room.mediaID); ok {
+			prevDur := prev.Duration
+			if prevDur <= 0 {
+				prevDur = 1e9
+			}
+			pos := PlaybackPosition(Playback{Playing: room.playing, Position: room.position, AnchorAt: room.anchorAt}, now, prevDur)
+			s.saveProgressLocked(ctx, room.id, prev.ID, pos, prev.Duration, now)
+		}
+		resumePos := s.savedProgress(ctx, room.id, next.ID, next.Duration)
+		if _, err := s.db.ExecContext(ctx, `
+			UPDATE rooms SET media_id = ?, playing = 0, position = ?, anchor_at = ?, last_active_at = ?, revision = revision + 1 WHERE id = ?
+		`, next.ID, resumePos, now, now, room.id); err != nil {
+			return err
+		}
+		changed = true
+		if next.Kind != "youtube" {
+			_, _ = s.db.ExecContext(ctx, `UPDATE media SET last_watched_at = ? WHERE id = ?`, now, next.ID)
+		}
+		return nil
+	})
+	if err == nil && changed {
+		s.hub.BroadcastState(ms.Room.id)
 	}
-	resumePos := s.savedProgress(ctx, room.id, next.ID, next.Duration)
-	s.writeMu.Lock()
-	_, _ = s.db.ExecContext(ctx, `
-		UPDATE rooms SET media_id = ?, playing = 0, position = ?, anchor_at = ?, last_active_at = ?, revision = revision + 1 WHERE id = ?
-	`, next.ID, resumePos, now, now, room.id)
-	if next.Kind != "youtube" {
-		_, _ = s.db.ExecContext(ctx, `UPDATE media SET last_watched_at = ? WHERE id = ?`, now, next.ID)
-	}
-	s.writeMu.Unlock()
+	return err
 }
 
 func (s *Store) notifyMediaChanged(ctx context.Context, mediaID string) {
@@ -1687,9 +1849,9 @@ func (s *Store) ListOwnedRooms(ctx context.Context, token string, isOwner bool) 
 	if err != nil {
 		return nil
 	}
-	defer rows.Close()
 
 	var out []OwnedRoom
+	var media []string
 	for rows.Next() {
 		var (
 			id, pinH, mode, mediaID, creator string
@@ -1698,12 +1860,7 @@ func (s *Store) ListOwnedRooms(ctx context.Context, token string, isOwner bool) 
 		if err := rows.Scan(&id, &playing, &pinH, &reqApp, &mode, &mediaID, &creator, &people, &member); err != nil {
 			continue
 		}
-		videoTitle := ""
-		if mediaID != "" {
-			if rec, ok := s.GetMediaRecord(ctx, mediaID); ok {
-				videoTitle = rec.Title
-			}
-		}
+		media = append(media, mediaID)
 		cm := ControlMode(mode)
 		if !ValidControlMode(cm) {
 			cm = ControlDefault
@@ -1715,7 +1872,6 @@ func (s *Store) ListOwnedRooms(ctx context.Context, token string, isOwner bool) 
 			// Only who may close the room: a guest is listed here for joining one too.
 			Owned:           isOwner || (hash != "" && creator == hash),
 			Member:          member != 0,
-			VideoTitle:      videoTitle,
 			Playing:         playing != 0,
 			HasPin:          pinH != "",
 			RequireApproval: reqApp != 0,
@@ -1723,89 +1879,152 @@ func (s *Store) ListOwnedRooms(ctx context.Context, token string, isOwner bool) 
 		})
 	}
 	_ = rows.Err()
+	rows.Close()
+	// Only now: asking while the rows are open takes a second connection, and a few
+	// lobbies at once would each hold one and wait for another, for ever.
+	for i := range out {
+		if rec, ok := s.GetMediaRecord(ctx, media[i]); ok {
+			out[i].VideoTitle = rec.Title
+		}
+	}
 	return out
 }
 
-// TransferHost promotes memberID to host of roomID.
-func (s *Store) TransferHost(ctx context.Context, roomID, memberID string) error {
-	room, ok := s.getRoomRow(ctx, roomID)
-	if !ok {
-		return newRoomError(http.StatusNotFound, "room_not_found", "Room not found.")
-	}
-	var exists int
-	if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM members WHERE room_id = ? AND id = ? AND approved = 1`, roomID, memberID).Scan(&exists); err != nil {
-		return newRoomError(http.StatusNotFound, "no_member", "Member not found in room.")
-	}
-	if room.hostID == memberID {
-		return nil
-	}
-	now := NowMS()
-	s.writeMu.Lock()
-	_, err := s.db.ExecContext(ctx, `UPDATE rooms SET host_id = ?, last_active_at = ?, revision = revision + 1 WHERE id = ?`, memberID, now, roomID)
-	s.writeMu.Unlock()
+// ApproveMember lets a waiting guest in. In a room nobody runs, as when its
+// host has left, the guest becomes the host: otherwise nobody could press play.
+func (s *Store) ApproveMember(ctx context.Context, roomID, memberID string) error {
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE members SET approved = 1 WHERE room_id = ? AND id = ?`, roomID, memberID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return newRoomError(http.StatusNotFound, "no_member", "Guest not found.")
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE rooms SET host_id = ? WHERE id = ? AND host_id = ''`, memberID, roomID)
+		return err
+	})
 	if err != nil {
+		return err
+	}
+	s.hub.PublishJSON(roomID, "approved", map[string]any{"memberId": memberID}, memberID)
+	s.hub.BroadcastState(roomID)
+	return nil
+}
+
+// AllowBack lets someone the host removed come in again, or with no banID everyone.
+func (s *Store) AllowBack(ctx context.Context, roomID, banID string) error {
+	if _, err := s.exec(ctx, `DELETE FROM room_bans WHERE room_id = ? AND (id = ? OR ? = '')`, roomID, banID, banID); err != nil {
 		return err
 	}
 	s.hub.BroadcastState(roomID)
 	return nil
 }
 
-// KickMember removes memberID from roomID (or handles voluntary leave when byChoice is true).
-func (s *Store) KickMember(ctx context.Context, roomID, memberID string, byChoice bool) error {
-	room, ok := s.getRoomRow(ctx, roomID)
-	if !ok {
-		return newRoomError(http.StatusNotFound, "room_not_found", "Room not found.")
-	}
-	now := NowMS()
-	var empty bool
-	var nextHost string
-
-	s.writeMu.Lock()
-	tx, err := s.db.BeginTx(ctx, nil)
+// TransferHost makes memberID the host of roomID. They have to be in the room at
+// that very moment, or it would be left to someone who isn't there.
+func (s *Store) TransferHost(ctx context.Context, roomID, memberID string) error {
+	res, err := s.exec(ctx, `
+		UPDATE rooms SET host_id = ?1, last_active_at = ?2
+		WHERE id = ?3 AND EXISTS (SELECT 1 FROM members WHERE room_id = ?3 AND id = ?1 AND approved = 1)
+	`, memberID, NowMS(), roomID)
 	if err != nil {
-		s.writeMu.Unlock()
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	res, err := tx.ExecContext(ctx, `DELETE FROM members WHERE room_id = ? AND id = ?`, roomID, memberID)
-	if err != nil {
-		s.writeMu.Unlock()
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		s.writeMu.Unlock()
-		return newRoomError(http.StatusNotFound, "no_member", "Member not found.")
-	}
-	_, _ = tx.ExecContext(ctx, `DELETE FROM messages WHERE author_id = ?`, memberID)
-
-	err = tx.QueryRowContext(ctx, `SELECT id FROM members WHERE room_id = ? AND approved = 1 ORDER BY rowid ASC LIMIT 1`, roomID).Scan(&nextHost)
-	empty = err != nil
-	if !empty && room.hostID == memberID {
-		_, _ = tx.ExecContext(ctx, `UPDATE rooms SET host_id = ?, last_active_at = ?, revision = revision + 1 WHERE id = ?`, nextHost, now, roomID)
-	} else if empty && byChoice && room.ownerSessionHash != "" {
-		dur := 0.0
-		if media, ok := s.GetMediaRecord(ctx, room.mediaID); ok {
-			dur = media.Duration
+		if _, ok := s.getRoomRow(ctx, roomID); !ok {
+			return newRoomError(http.StatusNotFound, "room_not_found", "Room not found.")
 		}
-		pos := PlaybackPosition(Playback{
-			Playing:  room.playing,
-			Position: room.position,
-			AnchorAt: room.anchorAt,
-			Revision: room.revision,
-		}, now, dur)
-		_, _ = tx.ExecContext(ctx, `UPDATE rooms SET host_id = '', playing = 0, position = ?, anchor_at = ?, last_active_at = ?, revision = revision + 1 WHERE id = ?`, pos, now, now, roomID)
+		return newRoomError(http.StatusNotFound, "no_member", "Member not found in room.")
 	}
-	if err := tx.Commit(); err != nil {
-		s.writeMu.Unlock()
+	s.hub.BroadcastState(roomID)
+	return nil
+}
+
+// nextHost picks who runs a room after its host: the site's owner if they are in
+// it, else whoever has been in it longest of those connected, else of them all.
+func (s *Store) nextHost(ctx context.Context, tx *sql.Tx, roomID string) (string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, session_hash FROM members WHERE room_id = ? AND approved = 1 ORDER BY rowid ASC`, roomID)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	best, rank := "", 0
+	for rows.Next() {
+		var id, session string
+		if err := rows.Scan(&id, &session); err != nil {
+			return "", err
+		}
+		r := 1
+		if session == hashSecret(ownerSessionKey) {
+			r = 3
+		} else if s.hub.IsOnline(id) {
+			r = 2
+		}
+		if r > rank {
+			best, rank = id, r
+		}
+	}
+	return best, rows.Err()
+}
+
+// KickMember removes memberID from roomID (or handles voluntary leave when byChoice is true).
+// Someone removed can't come back until the host allows it; someone turned away
+// at the door can knock again after a while.
+func (s *Store) KickMember(ctx context.Context, roomID, memberID string, byChoice bool) error {
+	now := NowMS()
+	var empty, wasIn, creatorKnown bool
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		var hostID, creator string
+		if err := tx.QueryRowContext(ctx, `SELECT host_id, COALESCE(owner_session_hash, '') FROM rooms WHERE id = ?`, roomID).Scan(&hostID, &creator); err != nil {
+			return newRoomError(http.StatusNotFound, "room_not_found", "Room not found.")
+		}
+		creatorKnown = creator != ""
+		var session, name, addrHash string
+		if err := tx.QueryRowContext(ctx, `SELECT approved, session_hash, name, addr_hash FROM members WHERE room_id = ? AND id = ?`, roomID, memberID).Scan(&wasIn, &session, &name, &addrHash); err != nil {
+			return newRoomError(http.StatusNotFound, "no_member", "Member not found.")
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM members WHERE room_id = ? AND id = ?`, roomID, memberID); err != nil {
+			return err
+		}
+		if !byChoice && session != hashSecret(ownerSessionKey) {
+			until := int64(0)
+			if !wasIn {
+				until = now + deniedWaitMS
+			}
+			if err := ban(ctx, tx, roomID, session, name, addrHash, now, until); err != nil {
+				return err
+			}
+		}
+		next, err := s.nextHost(ctx, tx, roomID)
+		if err != nil {
+			return err
+		}
+		empty = next == ""
+		switch {
+		case !empty && hostID == memberID:
+			_, err = tx.ExecContext(ctx, `UPDATE rooms SET host_id = ?, last_active_at = ? WHERE id = ?`, next, now, roomID)
+		case empty && byChoice && creatorKnown:
+			// The last one out stops the film where it is.
+			var pos float64
+			if pos, err = positionNow(ctx, tx, roomID, now); err != nil {
+				return err
+			}
+			_, err = tx.ExecContext(ctx, `UPDATE rooms SET host_id = '', playing = 0, position = ?, anchor_at = ?, last_active_at = ?, revision = revision + 1 WHERE id = ?`, pos, now, now, roomID)
+		}
+		return err
+	})
+	if err != nil {
 		return err
 	}
-	s.writeMu.Unlock()
 
-	closed := empty && (!byChoice || room.ownerSessionHash == "")
+	// Turning away a guest at the door changes nothing for the room, even while
+	// everybody else is out.
+	closed := wasIn && empty && (!byChoice || !creatorKnown)
 	s.hub.PublishJSON(roomID, "kick", map[string]any{
 		"memberId": memberID,
 		"left":     byChoice,
+		"denied":   !byChoice && !wasIn,
 		"last":     closed,
 	}, memberID)
 	s.hub.ForgetMember(roomID, memberID)
@@ -1815,6 +2034,18 @@ func (s *Store) KickMember(ctx context.Context, roomID, memberID string, byChoic
 		s.hub.BroadcastState(roomID)
 	}
 	return nil
+}
+
+// positionNow is how far a room's video has got.
+func positionNow(ctx context.Context, tx *sql.Tx, roomID string, now int64) (float64, error) {
+	var p Playback
+	var dur float64
+	err := tx.QueryRowContext(ctx, `
+		SELECT r.playing, r.position, r.anchor_at, COALESCE(m.duration, y.duration, 0)
+		FROM rooms r LEFT JOIN media m ON m.id = r.media_id LEFT JOIN youtube_videos y ON y.id = r.media_id
+		WHERE r.id = ?
+	`, roomID).Scan(&p.Playing, &p.Position, &p.AnchorAt, &dur)
+	return PlaybackPosition(p, now, dur), err
 }
 
 // CloseRoom terminates a room, notifies all connected viewers, and deletes its rows.
@@ -1830,6 +2061,7 @@ func (s *Store) CloseRoom(ctx context.Context, roomID string) error {
 	}
 	s.hub.PublishJSON(roomID, "closed", map[string]any{"roomId": roomID}, "")
 	s.hub.ForgetRoom(roomID)
+	s.pins.forgetRoom(roomID)
 	return nil
 }
 
@@ -1988,6 +2220,7 @@ func (s *Store) ListAdminRooms(ctx context.Context) []AdminRoom {
 			Empty:           len(allMembers) == 0,
 			Stale:           stale,
 			Members:         allMembers,
+			Removed:         s.listBans(ctx, id),
 		})
 	}
 	return out
@@ -2029,16 +2262,20 @@ func (s *Store) AdminState(ctx context.Context) AdminState {
 	}
 }
 
+func (s *Store) mediaCount(ctx context.Context) (n int) {
+	_ = s.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM media) + (SELECT COUNT(*) FROM youtube_videos)`).Scan(&n)
+	return n
+}
+
 // Summary returns compact live metrics for the /hub Workspace dashboard.
 func (s *Store) Summary(ctx context.Context) Summary {
-	var roomsCount, mediaCount int
+	var roomsCount int
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rooms`).Scan(&roomsCount)
-	_ = s.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM media) + (SELECT COUNT(*) FROM youtube_videos)`).Scan(&mediaCount)
 	return Summary{
 		SiteLocked:    s.SiteLocked(ctx),
 		ActiveRooms:   roomsCount,
 		ActiveViewers: s.hub.TotalOnlineViewers(),
-		MediaCount:    mediaCount,
+		MediaCount:    s.mediaCount(ctx),
 		UsedBytes:     s.MediaUsedBytes(),
 		QuotaBytes:    s.QuotaBytes(),
 	}
@@ -2056,6 +2293,7 @@ func (s *Store) StartSweeper(ctx context.Context) {
 		case <-ticker.C:
 			now := NowMS()
 			s.hub.Sweep(now)
+			s.pins.sweep(now)
 			for _, roomID := range s.hub.ActiveRoomIDs() {
 				if room, ok := s.getRoomRow(ctx, roomID); ok && room.playing && room.mediaID != "" {
 					if rec, ok := s.GetMediaRecord(ctx, room.mediaID); ok {
@@ -2068,6 +2306,7 @@ func (s *Store) StartSweeper(ctx context.Context) {
 			}
 			if time.Since(lastPrune) >= 10*time.Minute {
 				lastPrune = time.Now()
+				s.cleanStaleIncoming()
 				s.PruneStaleRooms(ctx, now)
 			}
 		}

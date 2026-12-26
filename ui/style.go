@@ -303,7 +303,7 @@ var (
 	}}
 	// The skip link waits above the page until a keyboard reaches it (WCAG 2.4.1).
 	skipLink = &ds.Lazy{Build: func() css.Sheet {
-		return css.Style(css.Decls("position: absolute; inset-inline-start: var(--fw-space-md); top: calc(-1 * var(--fw-size-bar) - var(--fw-space-lg)); z-index: var(--fw-z-toast); padding: var(--fw-space-xs) var(--fw-space-sm); background: var(--fw-bg); color: var(--fw-fg); border: var(--fw-border-width) solid var(--fw-border-strong); border-radius: var(--fw-radius-sm)"),
+		return css.Style(css.Decls("position: absolute; inset-inline-start: var(--fw-space-md); top: calc(-1 * var(--fw-size-bar) - var(--fw-space-lg)); z-index: var(--fw-z-toast); box-sizing: border-box; display: inline-flex; align-items: center; min-block-size: 2.75rem; padding: var(--fw-space-xs) var(--fw-space-sm); background: var(--fw-bg); color: var(--fw-fg); border: var(--fw-border-width) solid var(--fw-border-strong); border-radius: var(--fw-radius-sm)"),
 			css.Focus(css.Decls("top: var(--fw-space-sm)")), ds.FocusRing)
 	}}
 	// Main takes focus only from the skip link, so it draws no ring.

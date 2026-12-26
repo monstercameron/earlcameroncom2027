@@ -51,7 +51,7 @@ func loadWatchAdmin(ctx context.Context, _ *router.Context) (watch.AdminState, e
 // or a half-typed number stays.
 type watchAdmin struct {
 	ctx                  context.Context
-	locked, busy         *rx.Signal[bool]
+	locked, busy, share  *rx.Signal[bool] // share: this device has a share sheet
 	rooms                *rx.Signal[[]watch.AdminRoom]
 	media                *rx.Signal[[]watch.MediaInfo]
 	used, quota          *rx.Signal[int64]
@@ -94,6 +94,7 @@ func (a *watchAdmin) act(in WatchAdminActIn, done string) {
 		return
 	}
 	a.busy.Set(true)
+	before := len(a.rooms.Peek())
 	app.Go(a.ctx, func(ctx context.Context) {
 		next, err := WatchAdminAct.Call(ctx, in)
 		a.busy.Set(false)
@@ -105,8 +106,48 @@ func (a *watchAdmin) act(in WatchAdminActIn, done string) {
 			return
 		}
 		a.take(next, in.Action == "setQuota" || in.Action == "setRetention")
+		if in.Action == "prune" {
+			done = watchPruned(before - len(next.Rooms))
+		}
 		a.done(done)
 	})
+}
+
+// watchPruned says what closing the unused rooms came to.
+func watchPruned(n int) string {
+	switch {
+	case n <= 0:
+		return "No room has been unused for long enough."
+	case n == 1:
+		return "Closed 1 unused room."
+	}
+	return fmt.Sprintf("Closed %d unused rooms.", n)
+}
+
+// The limits the server keeps to. It brings anything else into range without a
+// word, so the page asks for a number that will stay as it was typed.
+const (
+	watchQuotaMin, watchQuotaMax = 0.5, 500.0
+	watchEmptyMax, watchIdleMax  = 720, 2160
+)
+
+// watchQuotaOf reads a storage limit in GB; why says what is wrong with it.
+func watchQuotaOf(text string) (gb float64, why string) {
+	gb, err := strconv.ParseFloat(strings.TrimSpace(strings.Replace(text, ",", ".", 1)), 64)
+	if err != nil || !(gb >= watchQuotaMin && gb <= watchQuotaMax) { // written so that NaN fails too
+		return 0, "Enter a number of gigabytes from 0.5 to 500."
+	}
+	return gb, ""
+}
+
+// watchHoursOf reads the hours after which rooms close.
+func watchHoursOf(empty, idle string) (e, i int, why string) {
+	e, err1 := strconv.Atoi(strings.TrimSpace(empty))
+	i, err2 := strconv.Atoi(strings.TrimSpace(idle))
+	if err1 != nil || err2 != nil || e < 0 || i < 0 || e > watchEmptyMax || i > watchIdleMax {
+		return 0, 0, fmt.Sprintf("Enter whole hours, up to %d once everyone has left and up to %d while members are away. 0 means never.", watchEmptyMax, watchIdleMax)
+	}
+	return e, i, ""
 }
 
 // button is a small button that does one thing, asking first if sure is set.
@@ -130,12 +171,13 @@ func (a *watchAdmin) button(ctx context.Context, label, sure, name string, varia
 // WatchAdminPage runs the Screening Room, at /watch/admin inside cmd/private.
 func WatchAdminPage(ctx context.Context, _ *router.Context, data rx.Read[watch.AdminState]) h.Node {
 	a := &watchAdmin{
-		ctx: ctx, locked: rx.New(false), busy: rx.New(false),
+		ctx: ctx, locked: rx.New(false), busy: rx.New(false), share: rx.New(false),
 		rooms: rx.NewEqual(nil, func(x, y []watch.AdminRoom) bool { return reflect.DeepEqual(x, y) }),
 		media: rx.NewEqual(nil, func(x, y []watch.MediaInfo) bool { return reflect.DeepEqual(x, y) }),
 		used:  rx.New(int64(0)), quota: rx.New(int64(0)),
 		quotaGB: rx.New(""), empty: rx.New(""), idle: rx.New(""),
-		toaster: widgets.NewToaster(ctx, widgets.ToasterOpts{Position: widgets.ToastBottomEnd}),
+		// Notices are drawn next to the page, so they need telling its colour mode.
+		toaster: widgets.NewToaster(ctx, widgets.ToasterOpts{Position: widgets.ToastBottomEnd, Common: kit.Common{Mode: jobsMode(ctx)}}),
 	}
 	a.take(data.Peek(), true)
 	rx.Interval(ctx, watchAdminPoll, func() {
@@ -152,7 +194,7 @@ func WatchAdminPage(ctx context.Context, _ *router.Context, data rx.Read[watch.A
 	return workspaceShell(ctx, wsPage{Key: "watch", Title: "Watch Admin", Actions: func(ctx context.Context) h.Node {
 		return kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Open lobby"), Href: "/watch", Leading: cue("play"), Common: kit.Common{Size: kit.SizeSm, Attrs: []h.Item{cta.Sheet()}}})
 	}}, func(ctx context.Context) h.Node {
-		return h.Section(wsStack.Sheet(), h.Data("ec", "watch-admin"), h.Attr("aria-labelledby", "watch-admin-title"),
+		return h.Section(wsStack.Sheet(), h.Data("ec", "watch-admin"), h.OnMount(func(context.Context, *h.ElRef) { a.share.Set(watchCanShare()) }), h.Attr("aria-labelledby", "watch-admin-title"),
 			wsHeader(ctx, "watch-admin-title", "Watch Admin", "Who can come in, what is on, and what is in the library."),
 			h.Div(watchAdminLock.Sheet(),
 				h.P(watchZero.Sheet(), h.Text(func(t *rx.Track) string {
@@ -177,6 +219,11 @@ func WatchAdminPage(ctx context.Context, _ *router.Context, data rx.Read[watch.A
 	})
 }
 
+// watchAdminNone stands where a table would, while there is nothing to put in it.
+func watchAdminNone(ctx context.Context, icon, title, text string) h.Node {
+	return widgets.EmptyState(ctx, widgets.EmptyOpts{Leading: wiconSlot(icon), Title: kit.Lit(title), Text: kit.Lit(text), Bordered: true, Compact: true, HeadingLevel: 3})
+}
+
 func (a *watchAdmin) roomSection(ctx context.Context) h.Node {
 	return h.Section(watchAdminBox.Sheet(), h.Attr("aria-label", "Rooms"),
 		h.Div(watchAdminHead.Sheet(),
@@ -188,38 +235,56 @@ func (a *watchAdmin) roomSection(ctx context.Context) h.Node {
 			})),
 			h.If(func(t *rx.Track) bool { return len(a.rooms.Get(t)) > 0 }, func(ctx context.Context) h.Node {
 				return h.Div(watchRow.Sheet(),
-					a.button(ctx, "Close unused rooms", "", "", kit.Secondary, WatchAdminActIn{Action: "prune"}, "Unused rooms closed."),
+					a.button(ctx, "Close unused rooms", "", "", kit.Secondary, WatchAdminActIn{Action: "prune"}, ""),
 					a.button(ctx, "Close all", "Close every room?", "", kit.Ghost, WatchAdminActIn{Action: "closeAll"}, "All rooms closed."),
 				)
 			}),
 		),
-		widgets.Table(ctx, widgets.TableOpts[watch.AdminRoom]{
-			Common: kit.Common{AriaLabel: kit.Lit("Open rooms")}, Rows: a.rooms, Key: func(r watch.AdminRoom) string { return r.ID }, Stack: true, Ruled: true,
-			Empty: kit.Lit("No rooms are open. Open one from the lobby."),
-			Columns: []widgets.Column[watch.AdminRoom]{
-				{ID: "room", Title: kit.Lit("Room"), RowHeader: true, Value: func(r watch.AdminRoom) string { return r.ID }, Cell: func(_ context.Context, r watch.AdminRoom) h.Node {
-					return h.Div(watchAdminCell.Sheet(), h.Strong(h.T(r.ID)), h.Span(watchSmall.Sheet(), h.T(watchRoomRules(r))))
-				}},
-				{ID: "video", Title: kit.Lit("Video"), Value: func(r watch.AdminRoom) string { return r.Video }, Cell: func(_ context.Context, r watch.AdminRoom) h.Node {
-					if r.Video == "" {
-						return h.Span(watchQuiet.Sheet(), h.T("None yet"))
-					}
-					state := "Paused"
-					if r.Playing {
-						state = "Playing"
-					}
-					return h.Div(watchAdminCell.Sheet(), h.Span(h.T(r.Video)), h.Span(watchSmall.Sheet(), h.T(fmt.Sprintf("%s, %d of %d min", state, int(r.Position)/60, int(r.Duration+59)/60))))
-				}},
-				{ID: "people", Title: kit.Lit("People"), Value: func(r watch.AdminRoom) string { return strconv.Itoa(len(r.Members)) }, Cell: a.people},
-				{ID: "acts", Title: kit.Lit("Actions"), Value: func(watch.AdminRoom) string { return "" }, Cell: func(ctx context.Context, r watch.AdminRoom) h.Node {
-					return h.Div(watchRow.Sheet(),
-						kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Enter"), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Enter " + r.ID)}, OnClick: func() { loadPage("/watch/" + r.ID) }}),
-						a.button(ctx, "Close room", "Close it for everyone?", "", kit.Ghost, WatchAdminActIn{Action: "closeRoom", RoomID: r.ID}, "Closed "+r.ID+"."),
-					)
-				}},
-			},
+		// An empty table breaks its own roles (docs/workarounds.md), so there is none.
+		h.IfElse(func(t *rx.Track) bool { return len(a.rooms.Get(t)) > 0 }, func(ctx context.Context) h.Node {
+			return widgets.Table(ctx, widgets.TableOpts[watch.AdminRoom]{
+				Common: kit.Common{AriaLabel: kit.Lit("Open rooms")}, Rows: a.rooms, Key: func(r watch.AdminRoom) string { return r.ID }, Stack: true, Ruled: true,
+				Columns: []widgets.Column[watch.AdminRoom]{
+					{ID: "room", Title: kit.Lit("Room"), RowHeader: true, Value: func(r watch.AdminRoom) string { return r.ID }, Cell: func(_ context.Context, r watch.AdminRoom) h.Node {
+						return h.Div(watchAdminCell.Sheet(), h.Strong(h.T(r.ID)), h.Span(watchSmall.Sheet(), h.T(watchRoomRules(r))))
+					}},
+					{ID: "video", Title: kit.Lit("Video"), Value: func(r watch.AdminRoom) string { return r.Video }, Cell: func(_ context.Context, r watch.AdminRoom) h.Node {
+						if r.Video == "" {
+							return h.Span(watchQuiet.Sheet(), h.T("None yet"))
+						}
+						state := "Paused"
+						if r.Playing {
+							state = "Playing"
+						}
+						return h.Div(watchAdminCell.Sheet(), h.Span(h.T(r.Video)), h.Span(watchSmall.Sheet(), h.T(fmt.Sprintf("%s, %d of %d min", state, int(r.Position)/60, int(r.Duration+59)/60))))
+					}},
+					{ID: "people", Title: kit.Lit("People"), Value: func(r watch.AdminRoom) string { return strconv.Itoa(len(r.Members)) }, Cell: a.people},
+					{ID: "acts", Title: kit.Lit("Actions"), Value: func(watch.AdminRoom) string { return "" }, Cell: func(ctx context.Context, r watch.AdminRoom) h.Node {
+						return h.Div(watchRow.Sheet(),
+							kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Enter"), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeSm, AriaLabel: kit.Lit("Enter " + r.ID)}, OnClick: func() { loadPage("/watch/" + r.ID) }}),
+							kit.Button(ctx, kit.ButtonOpts{Label: a.linkLabel(""), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeSm, AriaLabel: a.linkLabel(" to " + r.ID)}, OnClick: func() {
+								watchInvite(langOf(ctx), r.ID, a.toaster, func(bool) {})
+							}}),
+							a.button(ctx, "Close room", "Close it for everyone?", "", kit.Ghost, WatchAdminActIn{Action: "closeRoom", RoomID: r.ID}, "Closed "+r.ID+"."),
+						)
+					}},
+				},
+			})
+		}, func(ctx context.Context) h.Node {
+			return watchAdminNone(ctx, "people", "No rooms are open", "Open one from the lobby, and it shows up here with everyone in it.")
 		}),
 	)
+}
+
+// linkLabel names the button that hands over a room's link: a phone opens its
+// share sheet for it.
+func (a *watchAdmin) linkLabel(rest string) kit.Text {
+	return kit.Fn(func(t *rx.Track) string {
+		if a.share.Get(t) {
+			return "Share link" + rest
+		}
+		return "Copy link" + rest
+	})
 }
 
 func watchRoomRules(r watch.AdminRoom) string {
@@ -238,7 +303,7 @@ func watchRoomRules(r watch.AdminRoom) string {
 
 func (a *watchAdmin) people(ctx context.Context, r watch.AdminRoom) h.Node {
 	if len(r.Members) == 0 {
-		return h.Span(watchQuiet.Sheet(), h.T("Nobody"))
+		return h.Div(watchAdminPeople.Sheet(), h.Span(watchQuiet.Sheet(), h.T("Nobody")), a.removed(ctx, r))
 	}
 	items := []h.Item{watchAdminPeople.Sheet()}
 	for _, m := range r.Members {
@@ -254,14 +319,30 @@ func (a *watchAdmin) people(ctx context.Context, r watch.AdminRoom) h.Node {
 		acts := h.None()
 		if !m.Host {
 			host := h.None()
-			if m.Approved {
+			if !m.Approved {
+				host = a.button(ctx, "Let in", "", m.Name, kit.Secondary, WatchAdminActIn{Action: "approve", RoomID: r.ID, MemberID: m.ID}, "Let "+m.Name+" into "+r.ID+".")
+			} else {
 				host = a.button(ctx, "Make host", "", m.Name, kit.Ghost, WatchAdminActIn{Action: "transferHost", RoomID: r.ID, MemberID: m.ID}, m.Name+" is now the host of "+r.ID+".")
 			}
 			acts = h.Fragment(host, a.button(ctx, "Remove", "Remove them?", m.Name, kit.Ghost, WatchAdminActIn{Action: "kick", RoomID: r.ID, MemberID: m.ID}, "Removed "+m.Name+"."))
 		}
 		items = append(items, h.Li(watchAdminPerson.Sheet(), h.Span(h.T(m.Name)), h.Span(watchSmall.Sheet(), h.T(state)), acts))
 	}
-	return h.Ul(items...)
+	return h.Div(watchAdminPeople.Sheet(), h.Ul(items...), a.removed(ctx, r))
+}
+
+// removed are the guests who can't come back until someone lets them. They stay
+// folded away, because the table is about who is here.
+func (a *watchAdmin) removed(ctx context.Context, r watch.AdminRoom) h.Node {
+	if len(r.Removed) == 0 {
+		return h.None()
+	}
+	items := []h.Item{watchAdminPeople.Sheet()}
+	for _, m := range r.Removed {
+		items = append(items, h.Li(watchAdminPerson.Sheet(), h.Span(h.T(m.Name)),
+			a.button(ctx, "Allow back", "", m.Name, kit.Secondary, WatchAdminActIn{Action: "allowBack", RoomID: r.ID, MemberID: m.ID}, m.Name+" can come back to "+r.ID+".")))
+	}
+	return h.Details(h.Data("ec", "watch-removed"), h.Summary(watchAdminRemoved.Sheet(), h.T(fmt.Sprintf("Removed (%d)", len(r.Removed)))), h.Ul(items...))
 }
 
 func (a *watchAdmin) librarySection(ctx context.Context) h.Node {
@@ -300,45 +381,48 @@ func (a *watchAdmin) librarySection(ctx context.Context) h.Node {
 				a.act(WatchAdminActIn{Action: "rescan"}, "Library rescanned.")
 			}}),
 		),
-		widgets.Table(ctx, widgets.TableOpts[watch.MediaInfo]{
-			Common: kit.Common{AriaLabel: kit.Lit("Library")}, Rows: a.media, Key: func(m watch.MediaInfo) string { return m.ID }, Stack: true, Ruled: true, SortBy: "title",
-			Empty: kit.Lit("No videos yet. Upload them from a room's Library tab."),
-			Columns: []widgets.Column[watch.MediaInfo]{
-				{ID: "title", Title: kit.Lit("Title"), RowHeader: true, Sortable: true, Value: func(m watch.MediaInfo) string { return m.Title }, Cell: func(_ context.Context, m watch.MediaInfo) h.Node {
-					return h.Div(watchAdminCell.Sheet(), h.Span(h.T(m.Title)), h.Div(watchNarrowOnly.Sheet(), h.Span(watchSmall.Sheet(), h.T(facts(m)))))
-				}},
-				{ID: "kind", Title: kit.Lit("Kind"), Value: func(m watch.MediaInfo) string { return kinds[m.Kind] }},
-				{ID: "length", Title: kit.Lit("Length"), Numeric: true, Sortable: true, Less: func(x, y watch.MediaInfo) int { return int(x.Duration - y.Duration) }, Value: func(m watch.MediaInfo) string {
-					if m.Duration <= 0 {
-						return "Unknown"
-					}
-					return watch.FormatDuration(m.Duration)
-				}},
-				{ID: "size", Title: kit.Lit("Size"), Numeric: true, Sortable: true, Less: func(x, y watch.MediaInfo) int { return int((x.Size - y.Size) >> 10) }, Value: func(m watch.MediaInfo) string {
-					if m.Size <= 0 {
+		h.IfElse(func(t *rx.Track) bool { return len(a.media.Get(t)) > 0 }, func(ctx context.Context) h.Node {
+			return widgets.Table(ctx, widgets.TableOpts[watch.MediaInfo]{
+				Common: kit.Common{AriaLabel: kit.Lit("Videos in the library")}, Rows: a.media, Key: func(m watch.MediaInfo) string { return m.ID }, Stack: true, Ruled: true, SortBy: "title",
+				Columns: []widgets.Column[watch.MediaInfo]{
+					{ID: "title", Title: kit.Lit("Title"), RowHeader: true, Sortable: true, Value: func(m watch.MediaInfo) string { return m.Title }, Cell: func(_ context.Context, m watch.MediaInfo) h.Node {
+						return h.Div(watchAdminCell.Sheet(), h.Span(h.T(m.Title)), h.Div(watchNarrowOnly.Sheet(), h.Span(watchSmall.Sheet(), h.T(facts(m)))))
+					}},
+					{ID: "kind", Title: kit.Lit("Kind"), Value: func(m watch.MediaInfo) string { return kinds[m.Kind] }},
+					{ID: "length", Title: kit.Lit("Length"), Numeric: true, Sortable: true, Less: func(x, y watch.MediaInfo) int { return int(x.Duration - y.Duration) }, Value: func(m watch.MediaInfo) string {
+						if m.Duration <= 0 {
+							return "Unknown"
+						}
+						return watch.FormatDuration(m.Duration)
+					}},
+					{ID: "size", Title: kit.Lit("Size"), Numeric: true, Sortable: true, Less: func(x, y watch.MediaInfo) int { return int((x.Size - y.Size) >> 10) }, Value: func(m watch.MediaInfo) string {
+						if m.Size <= 0 {
+							return "None"
+						}
+						return watch.FormatSize(m.Size)
+					}},
+					{ID: "subs", Title: kit.Lit("Subtitles"), Value: func(m watch.MediaInfo) string {
+						if s := subs(m); s != "" {
+							return s
+						}
 						return "None"
-					}
-					return watch.FormatSize(m.Size)
-				}},
-				{ID: "subs", Title: kit.Lit("Subtitles"), Value: func(m watch.MediaInfo) string {
-					if s := subs(m); s != "" {
-						return s
-					}
-					return "None"
-				}},
-				{ID: "acts", Title: kit.Lit("Actions"), Value: func(watch.MediaInfo) string { return "" }, Cell: func(ctx context.Context, m watch.MediaInfo) h.Node {
-					return a.button(ctx, "Delete", "Delete it for good?", m.Title, kit.Secondary, WatchAdminActIn{Action: "deleteMedia", MediaID: m.ID}, "Deleted "+m.Title+".")
-				}},
-			},
+					}},
+					{ID: "acts", Title: kit.Lit("Actions"), Value: func(watch.MediaInfo) string { return "" }, Cell: func(ctx context.Context, m watch.MediaInfo) h.Node {
+						return a.button(ctx, "Delete", "Delete it for good?", m.Title, kit.Secondary, WatchAdminActIn{Action: "deleteMedia", MediaID: m.ID}, "Deleted "+m.Title+".")
+					}},
+				},
+			})
+		}, func(ctx context.Context) h.Node {
+			return watchAdminNone(ctx, "film", "No videos yet", "Upload them from a room's Library tab, or put files in the media folder and rescan it.")
 		}),
 	)
 }
 
 func (a *watchAdmin) quotaForm(ctx context.Context) h.Node {
 	save := func() {
-		gb, err := strconv.ParseFloat(strings.TrimSpace(strings.Replace(a.quotaGB.Peek(), ",", ".", 1)), 64)
-		if err != nil || gb <= 0 {
-			a.failed("The limit wasn't saved", "Enter it as a number of gigabytes.")
+		gb, why := watchQuotaOf(a.quotaGB.Peek())
+		if why != "" {
+			a.failed("The limit wasn't saved", why)
 			return
 		}
 		a.act(WatchAdminActIn{Action: "setQuota", QuotaGB: gb}, "Storage limit saved.")
@@ -365,10 +449,9 @@ func (a *watchAdmin) quotaForm(ctx context.Context) h.Node {
 
 func (a *watchAdmin) retentionForm(ctx context.Context) h.Node {
 	save := func() {
-		empty, err1 := strconv.Atoi(strings.TrimSpace(a.empty.Peek()))
-		idle, err2 := strconv.Atoi(strings.TrimSpace(a.idle.Peek()))
-		if err1 != nil || err2 != nil || empty < 0 || idle < 0 {
-			a.failed("The hours weren't saved", "Enter whole hours, or 0 for never.")
+		empty, idle, why := watchHoursOf(a.empty.Peek(), a.idle.Peek())
+		if why != "" {
+			a.failed("The hours weren't saved", why)
 			return
 		}
 		a.act(WatchAdminActIn{Action: "setRetention", EmptyHours: empty, IdleHours: idle}, "Closing times saved.")

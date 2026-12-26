@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -30,9 +31,54 @@ type jobsProfile struct {
 	stored  map[string]*rx.Signal[string] // what the server has
 	editing *rx.Signal[int64]             // the entry that is open as a form
 	resume  *jobsResume
+	// What is typed into the form of an entry, by section and ID. Any other change
+	// draws the list again, and opening another entry closes this one.
+	drafts map[string]*jobsEntryDraft
+}
+
+type jobsEntryDraft struct {
+	old                                         JobProfileEntryDTO
+	title, org, place, url, bullets, start, end *rx.Signal[string]
+	on                                          *rx.Signal[bool]
+}
+
+func newJobsEntryDraft(e JobProfileEntryDTO) *jobsEntryDraft {
+	return &jobsEntryDraft{e, rx.New(e.Title), rx.New(e.Org), rx.New(e.Place), rx.New(e.URL), rx.New(e.Bullets), rx.New(e.Start), rx.New(e.End), rx.New(e.OnResume)}
+}
+
+// entry is what the form holds now.
+func (d *jobsEntryDraft) entry(t *rx.Track) JobProfileEntryDTO {
+	e := d.old
+	e.Title, e.Org, e.Place, e.URL, e.Bullets = d.title.Get(t), d.org.Get(t), d.place.Get(t), d.url.Get(t), d.bullets.Get(t)
+	e.Start, e.End, e.OnResume = d.start.Get(t), d.end.Get(t), d.on.Get(t)
+	return e
+}
+
+func (d *jobsEntryDraft) dirty(t *rx.Track) bool { return d != nil && d.entry(t) != d.old }
+
+func jobsDraftKey(section string, id int64) string { return section + "/" + strconv.FormatInt(id, 10) }
+
+func (p *jobsProfile) unsaved(t *rx.Track) bool {
+	for k, s := range p.fields {
+		if s.Get(t) != p.stored[k].Get(t) {
+			return true
+		}
+	}
+	for _, d := range p.drafts {
+		if d.dirty(t) {
+			return true
+		}
+	}
+	// A profile without a base résumé starts with one written from the facts.
+	return p.resume.dirty(t) && p.resume.text.Get(t) != p.data.Get(t).GeneratedText
 }
 
 func (p *jobsProfile) take(d JobProfileOut) {
+	// Until there is a base résumé, the editor shows one written from the facts.
+	// It follows them, or leaving the page would warn of words nobody typed.
+	if old := p.data.Peek().GeneratedText; p.resume != nil && p.resume.saved.Peek() == "" && p.resume.text.Peek() == old && old != d.GeneratedText {
+		p.resume.put(d.GeneratedText)
+	}
 	for _, group := range [][]JobProfileFieldDTO{d.Basics, d.Summary, d.Search, d.Accuracy} {
 		for _, f := range group {
 			if s := p.fields[f.Key]; s == nil {
@@ -124,6 +170,13 @@ func (p *jobsProfile) group(ctx context.Context, fields []JobProfileFieldDTO) h.
 			}
 			p.save(busy, "Profile saved", "The profile was not saved", func(ctx context.Context) error {
 				_, err := JobsProfileSaveFields.Call(ctx, vals)
+				if err == nil {
+					// The server can store a text tidied up. What it has then replaces
+					// this one, or the page would count as unsaved for good.
+					for k, v := range vals {
+						p.stored[k].Set(v)
+					}
+				}
 				return err
 			}, nil)
 		},
@@ -146,8 +199,17 @@ var jobsEntryKinds = []jobsEntryKind{
 
 // form edits an entry, or makes a new one when it has no ID.
 func (p *jobsProfile) form(ctx context.Context, k jobsEntryKind, e JobProfileEntryDTO, closed func()) h.Node {
-	title, org, place, url, bullets := rx.New(e.Title), rx.New(e.Org), rx.New(e.Place), rx.New(e.URL), rx.New(e.Bullets)
-	start, end, on, busy := rx.New(e.Start), rx.New(e.End), rx.New(e.OnResume), rx.New(false)
+	key := jobsDraftKey(k.section, e.ID)
+	d := p.drafts[key]
+	if d == nil {
+		d = newJobsEntryDraft(e)
+		p.drafts[key] = d
+	}
+	title, org, place, url, bullets, start, end, on, busy := d.title, d.org, d.place, d.url, d.bullets, d.start, d.end, d.on, rx.New(false)
+	shut := func() {
+		delete(p.drafts, key)
+		closed()
+	}
 	grid := []h.Item{jobsFieldGrid.Sheet(), kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit(k.title), Required: true, Value: title})}
 	if k.org != "" {
 		grid = append(grid, kit.TextField(ctx, kit.TextFieldOpts{Label: kit.Lit(k.org), Value: org}))
@@ -176,7 +238,7 @@ func (p *jobsProfile) form(ctx context.Context, k jobsEntryKind, e JobProfileEnt
 		p.save(busy, "Profile saved", "The "+k.noun+" was not saved", func(ctx context.Context) error {
 			_, err := JobsProfileSaveEntry.Call(ctx, next)
 			if err == nil {
-				closed()
+				shut()
 			}
 			return err
 		}, undo)
@@ -187,7 +249,7 @@ func (p *jobsProfile) form(ctx context.Context, k jobsEntryKind, e JobProfileEnt
 		h.Div(jobsBetweenRow.Sheet(),
 			kit.Checkbox(ctx, kit.CheckboxOpts{Label: kit.Lit("Put it on the résumé"), Checked: on}),
 			h.Div(jobsInlineRow.Sheet(),
-				kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Cancel"), Variant: kit.Ghost, Common: kit.Common{Size: kit.SizeSm}, OnClick: closed}),
+				kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Cancel"), Variant: kit.Ghost, Common: kit.Common{Size: kit.SizeSm}, OnClick: shut}),
 				kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit(label), Leading: cue("check"), Type: kit.TypeSubmit, Busy: busy.Get, Common: kit.Common{Size: kit.SizeSm}}),
 			),
 		),
@@ -242,6 +304,10 @@ func (p *jobsProfile) entry(ctx context.Context, k jobsEntryKind, e JobProfileEn
 	return h.IfElse(func(t *rx.Track) bool { return p.editing.Get(t) == e.ID }, func(ctx context.Context) h.Node {
 		return p.form(ctx, k, e, func() { p.editing.Set(0) })
 	}, func(ctx context.Context) h.Node {
+		line := line
+		if p.drafts[jobsDraftKey(k.section, e.ID)].dirty(rx.Untracked()) {
+			line = append(slices.Clone(line), "changes not saved yet")
+		}
 		return h.Div(jobsEntry.Sheet(),
 			h.Div(jobsPart.Sheet(),
 				h.Div(h.H3(jobsSubTitle.Sheet(), h.T(e.Title)), h.WhenItem(len(line) > 0, h.P(jobsNote.Sheet(), h.T(strings.Join(line, ", "))))),
@@ -356,6 +422,7 @@ func (p *jobsProfile) base(ctx context.Context) h.Node {
 				h.Div(h.H2(jobsPanelTitle.Sheet(), h.T("Base résumé")), h.P(jobsNote.Sheet(), h.T("Every tailored résumé starts as a copy of this one."))),
 				h.Div(jobsInlineRow.Sheet(),
 					jobsResumeFiles(ctx, "/jobs/resume/base"),
+					jobsCopy(ctx, p.toaster, "base résumé", r.text),
 					// A draft in the editor: the saved résumé stays until it is saved.
 					kit.Button(ctx, kit.ButtonOpts{Label: kit.Lit("Write from profile"), Leading: cue("refresh"), Variant: kit.Secondary, Common: kit.Common{Size: kit.SizeSm}, OnClick: func() {
 						before := r.text.Peek()
@@ -384,7 +451,7 @@ func JobsProfilePage(ctx context.Context, rc *router.Context, data rx.Read[JobPr
 	d := data.Peek()
 	p := &jobsProfile{
 		ctx: ctx, data: rx.NewEqual(d, func(a, b JobProfileOut) bool { return false }), rev: rx.New(0), editing: rx.New(int64(0)),
-		toaster: widgets.NewToaster(ctx, widgets.ToasterOpts{Position: widgets.ToastBottomEnd}), fields: map[string]*rx.Signal[string]{}, stored: map[string]*rx.Signal[string]{},
+		toaster: widgets.NewToaster(ctx, widgets.ToasterOpts{Position: widgets.ToastBottomEnd}), fields: map[string]*rx.Signal[string]{}, stored: map[string]*rx.Signal[string]{}, drafts: map[string]*jobsEntryDraft{},
 	}
 	p.take(d)
 	check := d.BaseCheck
@@ -392,6 +459,7 @@ func JobsProfilePage(ctx context.Context, rc *router.Context, data rx.Read[JobPr
 	if strings.TrimSpace(d.BaseResume) == "" {
 		p.resume.saved.Set("")
 	}
+	jobsLeaveGuard(ctx, rc, p.unsaved)
 	tab := rx.New("facts")
 	if rc != nil && rc.PeekQuery("tab") == "resume" {
 		tab.Set("resume")

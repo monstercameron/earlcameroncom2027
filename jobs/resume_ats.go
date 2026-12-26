@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -98,10 +99,17 @@ type TermEvidence struct {
 type RequirementEvidence struct {
 	Requirement  string         `json:"requirement"`
 	Priority     string         `json:"priority"` // Required or Preferred
-	Status       string         `json:"status"`   // exact, alias, profile, partial, missing
+	Status       string         `json:"status"`   // exact, alias, profile, partial, review, missing
 	Lines        []TermEvidence `json:"evidence,omitempty"`
 	ProfileLines []TermEvidence `json:"profileEvidence,omitempty"`
 	Unmatched    []string       `json:"unmatchedTerms,omitempty"`
+	// Note explains a "review" status in a sentence.
+	Note string `json:"note,omitempty"`
+	// Count is set for wording such as "two of Go, Rust and C++".
+	Count *SkillCount `json:"skillCount,omitempty"`
+	// ContextFields names the places that mention the skill without showing it
+	// was used, such as "employer" or "link or email".
+	ContextFields []string `json:"mentionsOutsideSkillEvidence,omitempty"`
 }
 
 // Found reports whether the requirement is covered directly in the résumé.
@@ -265,6 +273,12 @@ func profileCorpus(p Profile) string {
 
 // CheckResume runs every ATS hard blocker, soft warning, passed rule, and skill evidence check.
 func CheckResume(text string, p Profile, required, preferred string) ResumeCheck {
+	return CheckResumeWith(text, p, required, preferred, ResumeCheckOptions{})
+}
+
+// CheckResumeWith is CheckResume with what else is known about the job: its
+// certifications and the years of experience it asks for.
+func CheckResumeWith(text string, p Profile, required, preferred string, opts ResumeCheckOptions) ResumeCheck {
 	c := ResumeCheck{
 		Errors:             []string{},
 		Warnings:           []string{},
@@ -286,7 +300,10 @@ func CheckResume(text string, p Profile, required, preferred string) ResumeCheck
 	}
 
 	lines := ParseResume(text)
-	c.Evidence = AnalyzeResume(text, required, preferred, p)
+	if opts.AsOf.IsZero() {
+		opts.AsOf = time.Now()
+	}
+	c.Evidence = analyzeResumeOn(text, required, preferred, p, opts.Credentials, reviewDay(opts.AsOf))
 	corpus := profileCorpus(p)
 
 	headings := map[string]bool{}
@@ -416,7 +433,11 @@ func CheckResume(text string, p Profile, required, preferred string) ResumeCheck
 	}
 
 	// Page count estimate using our real fpdf renderer
-	pages, lastLines := EstimatePDFPages(text)
+	layout, _ := layoutResumePDF(text, "Résumé", "")
+	pages, lastLines := 0, 0
+	if layout != nil {
+		pages, lastLines = layout.pages, layout.lastPageLines
+	}
 	c.Pages = pages
 	switch {
 	case pages > 2:
@@ -430,7 +451,17 @@ func CheckResume(text string, p Profile, required, preferred string) ResumeCheck
 	// Figures check against profile corpus
 	if corpus != "" {
 		seenFig := map[string]bool{}
-		for _, f := range figureRe.FindAllString(text, -1) {
+		// "20%" is no support for "up to 20%", nor percent for percentage points.
+		claims, rest := percentageClaims(text)
+		sources, _ := percentageClaims(corpus)
+		for _, claim := range claims {
+			key := strings.ToLower(claim.quote)
+			if !seenFig[key] && !percentageSupported(claim, sources) {
+				warnf("The Profile doesn't support %q with this unit and qualifier.", claim.quote)
+			}
+			seenFig[key] = true
+		}
+		for _, f := range figureRe.FindAllString(rest, -1) {
 			key := strings.ToLower(strings.TrimSpace(f))
 			if seenFig[key] {
 				continue
@@ -441,6 +472,14 @@ func CheckResume(text string, p Profile, required, preferred string) ResumeCheck
 			}
 		}
 	}
+
+	if missing := undrawableRunes(text); missing != "" {
+		warnf("The PDF can't draw these characters: %s. Spell them differently, or send the Word file.", missing)
+	}
+	more := reviewResume(text, p, required, c.Evidence, layout, opts)
+	c.Errors = append(c.Errors, more.errors...)
+	c.Warnings = append(c.Warnings, more.warnings...)
+	c.Passes = append(c.Passes, more.passes...)
 
 	if dutyWarns == 0 && longBulletWarns == 0 && pronounWarns == 0 {
 		passf("Bullets are concise, action-led, and free of first-person pronouns.")
@@ -482,12 +521,19 @@ func normalizeWording(s string) string {
 	return strings.ToLower(strings.Join(strings.Fields(norm.NFC.String(s)), " "))
 }
 
+// skillWording drops addresses, so github.com/example/react is no React
+// experience.
+func skillWording(line string) string {
+	wording, _ := skillLineParts(line)
+	return wording
+}
+
 func evidenceLines(text string) []evidenceLine {
 	var out []evidenceLine
 	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
 		line = strings.TrimSpace(line)
 		if line != "" {
-			out = append(out, evidenceLine{text: line, normalized: normalizeWording(line)})
+			out = append(out, evidenceLine{text: line, normalized: skillWording(line)})
 		}
 	}
 	return out
@@ -498,18 +544,25 @@ func profileEvidenceLines(p Profile) []evidenceLine {
 	for _, list := range [][]ProfileEntry{p.Experience, p.Education} {
 		for _, e := range list {
 			if e.OnResume {
-				parts = append(parts, e.Title, e.Bullets)
+				parts = append(parts, e.Title, strings.Join(achievementLines(e.Bullets), "\n"))
 			}
 		}
 	}
 	for _, e := range p.Skills {
-		if e.OnResume {
-			parts = append(parts, e.Title+": "+e.Bullets)
+		if !e.OnResume {
+			continue
+		}
+		if strings.TrimSpace(e.Bullets) == "" {
+			parts = append(parts, e.Title)
+			continue
+		}
+		for _, line := range achievementLines(e.Bullets) {
+			parts = append(parts, e.Title+": "+line)
 		}
 	}
 	for _, pr := range p.Projects {
 		if pr.OnResume {
-			parts = append(parts, pr.Bullets)
+			parts = append(parts, achievementLines(pr.Bullets)...)
 		}
 	}
 	return evidenceLines(strings.Join(parts, "\n"))
@@ -549,8 +602,7 @@ func supportsWording(text, term string) bool {
 		return false
 	}
 	for _, clause := range clauseBreakRe.Split(text, -1) {
-		c := normalizeWording(clause)
-		if !(strings.HasPrefix(c, "not ") && !strings.HasPrefix(c, "not only ")) && !unsupportedNeg.MatchString(c) && containsTerm(c, term) {
+		if positiveEvidenceClause(clause) && containsTerm(clause, term) {
 			return true
 		}
 	}
@@ -617,6 +669,23 @@ func skillAlternatives(phrase string) []string {
 }
 
 func matchRequirement(lines []evidenceLine, phrase string) RequirementEvidence {
+	return matchRecordedRequirement(lines, phrase, nil, reviewDay(time.Now()))
+}
+
+// matchRecordedRequirement also knows the certifications recorded for the job.
+// A named credential and an explicit count ("two of Go, Rust, C++") have their
+// own rules: preparing for an exam isn't holding it, and one language of two
+// isn't enough.
+func matchRecordedRequirement(lines []evidenceLine, phrase string, credentials []string, day time.Time) RequirementEvidence {
+	if c, ok := namedResumeCredential(phrase, credentials); ok {
+		return c.assess(lines, phrase, day)
+	}
+	if group := namedSkillMinimum(phrase); group != nil {
+		return group.compare(lines, phrase, credentials, day)
+	}
+	if skillCountStart.MatchString(phrase) {
+		return RequirementEvidence{Requirement: phrase, Status: "review"}
+	}
 	best := RequirementEvidence{Requirement: phrase, Status: "missing"}
 	if e, alias := findEvidence(lines, phrase); e.Line != "" && len(skillAlternatives(phrase)) == 1 && len(resumeAnd.Split(phrase, -1)) == 1 {
 		best.Lines = []TermEvidence{e}
@@ -633,7 +702,7 @@ func matchRequirement(lines []evidenceLine, phrase string) RequirementEvidence {
 		}
 		r := RequirementEvidence{Requirement: phrase, Status: "exact"}
 		for _, term := range resumeAnd.Split(alt, -1) {
-			ev, alias := findEvidence(lines, term)
+			ev, alias := credentialOption(lines, term, credentials, day)
 			if ev.Line == "" {
 				r.Unmatched = append(r.Unmatched, term)
 			} else {
@@ -658,30 +727,41 @@ func matchRequirement(lines []evidenceLine, phrase string) RequirementEvidence {
 	return best
 }
 
-// AnalyzeResume evaluates required & preferred skill strings against resume and profile.
-func AnalyzeResume(resume, required, preferred string, p Profile) ResumeEvidence {
-	resLines := evidenceLines(resume)
+// AnalyzeResume evaluates required and preferred skills against the résumé and
+// the profile. Pass the certifications recorded for the job, if any, so a short
+// name such as "CKA" is read as a credential.
+//
+// Only professional text counts as evidence: a skill that appears solely in an
+// employer's name, a project's name, a school or a link is reported in
+// ContextFields instead.
+func AnalyzeResume(resume, required, preferred string, p Profile, credentials ...string) ResumeEvidence {
+	return analyzeResumeOn(resume, required, preferred, p, credentials, reviewDay(time.Now()))
+}
+
+func analyzeResumeOn(resume, required, preferred string, p Profile, credentials []string, day time.Time) ResumeEvidence {
+	passages := resumeSkillEvidence(resume, p, false)
 	profLines := profileEvidenceLines(p)
 	report := ResumeEvidence{Requirements: []RequirementEvidence{}}
 	for _, grp := range []struct{ priority, terms string }{{"Required", required}, {"Preferred", preferred}} {
 		seen := map[string]bool{}
-		for _, phrase := range splitSkillPhrases(grp.terms) {
+		for _, phrase := range recordedSkillPhrases(grp.terms) {
 			key := normalizeWording(phrase)
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
-			r := matchRequirement(resLines, phrase)
+			r := matchRecordedRequirement(passages.professional, phrase, credentials, day)
 			r.Priority = grp.priority
 			if !r.Found() {
 				needed := []string{phrase}
-				if r.Status == "partial" && len(r.Unmatched) > 0 {
+				if (r.Status == "partial" || r.Count != nil) && len(r.Unmatched) > 0 {
 					needed = r.Unmatched
 				}
+				r.ContextFields = passages.mentionsOnlyIn(needed)
 				for _, term := range needed {
-					if pe := matchRequirement(profLines, term); pe.Found() {
+					if pe := matchRecordedRequirement(profLines, term, credentials, day); pe.Found() {
 						r.ProfileLines = append(r.ProfileLines, pe.Lines...)
-						if r.Status == "missing" {
+						if r.Status == "missing" && (r.Count == nil || len(r.ProfileLines) >= r.Count.Minimum) {
 							r.Status = "profile"
 						}
 					}
